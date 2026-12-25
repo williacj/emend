@@ -1,6 +1,7 @@
 # ABOUTME: Rigger's gate on the forge: on each event that can change a card's verdict, runs the gate
 # check from Rigger installed at the pinned commit, then posts `rigger/gate` on each head SHA it read,
-# with the gate App's token minted after the check, its state taken from the check's exit status.
+# with the gate App's token minted after the check. It posts success only where the check exited 0,
+# printed the line `admitted` and printed no line beginning `refused: `.
 
 # The forge runs this file from the default branch for every event below, whatever a pull
 # request's base, and never from its head. There is no `pull_request` trigger: that event runs the
@@ -27,7 +28,7 @@ defaults:
 
 env:
   # The commit of Rigger the gate runs. Changing it changes the live gate.
-  RIGGER_COMMIT: 1f3175411699244b137582e266606992c2eed599
+  RIGGER_COMMIT: 92a6d12d082efec60dd6e8672deeebc976db80a4
   # The Node major the gate runs on: one `engines` admits, and past no end of life.
   NODE_MAJOR: '24'
   # The gate check, inside the package installed under the runner's temporary directory.
@@ -162,6 +163,7 @@ jobs:
               unread=1
               continue
             fi
+            if [ "${status}" -eq 0 ] && { ! grep -qx 'admitted' "${ruled}" || grep -q '^refused: ' "${ruled}"; }; then status=1; fi
             reason="$(sed -n 's/^refused: //p' "${ruled}" | head -n 1)"
             printf '%s\t%s\t%s\n' "${head}" "${status}" "${reason}" >> "${RUNNER_TEMP}/rigger-gate-results"
           done
