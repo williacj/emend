@@ -96,10 +96,11 @@ Where you take any result from CI, the head you rule on needs every check the "m
 requires, which `gh api repos/williacj/emend/rulesets` lists, to have passed. Today those are:
 
 - `Lint (macos-latest)`, `Lint (ubuntu-latest)` and `Lint (windows-latest)`;
-- `Suites (macos-latest)` and `Suites (windows-latest)`, which run the suites;
+- `Suites (macos-latest)` and `Suites (windows-latest)`, which run the suites the run selected;
 - `Unsigned app build (macos-latest)` and `Unsigned app build (windows-latest)`;
 - `Test-matrix traceability`;
-- `Test-matrix execution evidence`, which proves each suite ran.
+- `Test-matrix execution evidence`, which proves each selected suite ran on both
+  systems.
 
 Only `Benchmark (stub)` may be `skipping`. A check that is `cancelled`, `pending`, `skipping` or
 missing is not a pass.
@@ -112,6 +113,16 @@ missing is not a pass.
 2. **Read the head and the results together.** After the wait, read both in one call:
    `gh pr view <number> --json headRefOid,statusCheckRollup`. `headRefOid` must equal the head you
    rule on. A result read for a newer head never counts for an older one.
+
+3. **Read which suites the run selected.** A run selects its suites as `docs/test-plan.md` §8b
+   says, and a required check passes even where nothing was selected for it. So a passed `Suites`
+   check is evidence only for the suites that run selected, and a passed `Lint` or
+   `Unsigned app build` check is evidence only where the run selected that job's work. The
+   `Select suites` job of the same run lists each suite as `selected` or `not selected` under
+   "Suite selection", in its summary and its log (`gh run view --job <job-id> --log`), and its log
+   then prints `lint=` and `build=` as `true` or `false`.
+4. **A suite the run did not select is not proven by it.** Where you need that suite, run it
+   yourself.
 
 Record which suites you ran locally and which you took from CI, naming each check and its
 result. Record exactly which required command you neither ran nor took from CI, and why. A check
