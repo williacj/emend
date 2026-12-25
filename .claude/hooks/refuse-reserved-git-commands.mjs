@@ -1,5 +1,5 @@
-// ABOUTME: Claude Code's PreToolUse gate on Bash. Refuses reserved git spellings and literal
-// pushes to the default branch, whose name it reads from the local remote HEAD.
+// ABOUTME: Claude Code's PreToolUse gate on Bash. Refuses reserved git and gh spellings and
+// literal pushes to the default branch, whose name it reads from the local remote HEAD.
 // Reads the hook payload on stdin; prints a deny decision, or nothing when it has no objection.
 
 import { spawnSync } from 'node:child_process';
@@ -378,7 +378,10 @@ const GIT_GLOBALS_TAKING_A_VALUE = new Set([
   '--work-tree',
 ]);
 
-/** Each subcommand's options that swallow the word after them, so a value is never read as a flag. */
+/**
+ * Each subcommand's options that swallow the word after them, so a value is never read as a flag. A
+ * gh command is keyed by its whole path, `gh pr merge`, and a git one by its subcommand.
+ */
 const VALUE_OPTIONS = {
   commit: {
     long: new Set([
@@ -422,12 +425,31 @@ const VALUE_OPTIONS = {
     long: new Set(),
     short: new Set(['m']),
   },
+  'gh pr close': {
+    long: new Set(['--comment', '--repo']),
+    short: new Set(['c', 'R']),
+  },
+  'gh pr merge': {
+    long: new Set([
+      '--author-email',
+      '--body',
+      '--body-file',
+      '--match-head-commit',
+      '--repo',
+      '--subject',
+    ]),
+    short: new Set(['A', 'b', 'F', 'R', 't']),
+  },
+  'gh pr update-branch': {
+    long: new Set(['--repo']),
+    short: new Set(['R']),
+  },
 };
 
 const isCluster = (token) => /^-[A-Za-z]+$/.test(token);
 
-// No git option's name holds `<` or `>`, and bash ends a word at either, so a redirection written
-// straight after an option (`--force>out`) is no part of its name.
+// No git or gh option's name holds `<` or `>`, and bash ends a word at either, so a redirection
+// written straight after an option (`--force>out`) is no part of its name.
 const longName = (token) => token.split(/[=<>]/)[0];
 
 /**
@@ -438,12 +460,17 @@ const longName = (token) => token.split(/[=<>]/)[0];
 const spells = (option, name) => option.startsWith('--') && name.startsWith(option);
 
 /**
- * Walk one git invocation, handing each option and each operand to the caller. Options after a bare
- * `--` are operands, as is every word after the first operand of `config`, and a value is never
- * offered as an option.
+ * Walk one git or gh invocation, handing each option and each operand to the caller. Options after a
+ * bare `--` are operands, as is every word after the first operand of `config`, and a value is
+ * never offered as an option.
  */
 function walkArguments(words, subcommand, onOption, onOperand) {
   const values = VALUE_OPTIONS[subcommand] ?? { long: new Set(), short: new Set() };
+  // gh takes a long option only in full, and its `--auto` begins `--author-email`, so matching a
+  // prefix there would read the option after `--auto` as a value.
+  const takesTheNextWord = subcommand.startsWith('gh ')
+    ? (word) => values.long.has(word)
+    : (word) => [...values.long].some((name) => spells(word, name));
   let operandsOnly = false;
 
   for (let i = 0; i < words.length; i++) {
@@ -462,12 +489,14 @@ function walkArguments(words, subcommand, onOption, onOperand) {
 
     if (word.startsWith('--')) {
       onOption(longName(word), word);
-      if ([...values.long].some((name) => spells(word, name))) i++;
+      if (takesTheNextWord(word)) i++;
       continue;
     }
 
     const letters = word.slice(1);
     for (let n = 0; n < letters.length; n++) {
+      // gh reads what follows an `=` as the value of the letter before it, as in `-m=true`.
+      if (letters[n] === '=') break;
       onOption(`-${letters[n]}`, word);
       if (!values.short.has(letters[n])) continue;
       // Everything after an option that takes a value is that value rather than more flags.
@@ -478,6 +507,11 @@ function walkArguments(words, subcommand, onOption, onOperand) {
     }
   }
 }
+
+const deletesTheHeadBranch = (option) =>
+  option === '--delete-branch' || option === '-d'
+    ? 'deleting a pull request\'s head branch (--delete-branch)'
+    : null;
 
 const RESERVED = {
   commit: (option) =>
@@ -506,6 +540,10 @@ const RESERVED = {
     spells(option, '--delete') || option === '-d'
       ? 'deleting a ref (update-ref -d)'
       : null,
+  'gh pr close': deletesTheHeadBranch,
+  'gh pr merge': deletesTheHeadBranch,
+  'gh pr update-branch': (option) =>
+    option === '--rebase' ? 'a force push (update-branch --rebase)' : null,
 };
 
 /** The operands that reach a reserved operation with no option, given each one's position. */
@@ -535,20 +573,48 @@ const CONFIG_SUBCOMMANDS = new Set([
 ]);
 
 /**
- * Refuse a `git config` that changes or removes `core.hooksPath`, or the `core` section that holds
- * it. The action is a subcommand in the first word, or else an option, or else the operand count:
- * `config <key>` reads and `config <key> <value>` sets.
+ * The words that are no redirection. For a caller that reads words by position or by count, because
+ * bash allows a redirection anywhere among them. A quoted word that begins with `<` or `>` lexes
+ * the same way and is lost with them, so a caller that can pair each option with its value from the
+ * words as given should.
  */
-function configObjection(given) {
-  // The operands are counted, so a redirection must not be one: `config core.hooksPath 2>/dev/null`
-  // is a read. A quoted value that begins with `<` or `>` lexes the same way and is lost with them.
+function withoutRedirections(given) {
   const words = [];
   for (let i = 0; i < given.length; i++) {
     const redirection = REDIRECTION.exec(given[i]);
     if (!redirection) words.push(given[i]);
     else if (redirection[0].length === given[i].length) i++;
   }
+  return words;
+}
 
+/**
+ * The gh command these words run, as `gh pr merge`: gh's group and the command in it.
+ *
+ * gh accepts a command's options ahead of the command itself, and finds the command by skipping
+ * them. An option it does not know there takes the word after it, unless it holds an `=` or is a
+ * cluster of letters. So `gh pr -b view merge 5` is a merge whose body is `view`.
+ */
+function ghCommand(given) {
+  const words = withoutRedirections(given);
+  const path = ['gh'];
+  for (let i = 0; i < words.length && path.length < 3; i++) {
+    const word = words[i];
+    if (!word.startsWith('-')) path.push(word);
+    else if (!word.includes('=') && (word.startsWith('--') || word.length === 2)) i++;
+  }
+  return path.join(' ');
+}
+
+/**
+ * Refuse a `git config` that changes or removes `core.hooksPath`, or the `core` section that holds
+ * it. The action is a subcommand in the first word, or else an option, or else the operand count:
+ * `config <key>` reads and `config <key> <value>` sets.
+ */
+function configObjection(given) {
+  // The operands are counted, so a redirection must not be one: `config core.hooksPath 2>/dev/null`
+  // is a read.
+  const words = withoutRedirections(given);
   const subcommand = CONFIG_SUBCOMMANDS.has(words[0]) ? words.shift() : null;
   const options = [];
   const operands = [];
@@ -901,6 +967,23 @@ function objectionTo(given, depth, cwd) {
       if (objection) return objection;
     }
     return null;
+  }
+
+  if (program === 'gh' || program === 'gh.exe') {
+    const command = ghCommand(words.slice(1));
+    const rule = RESERVED[command];
+    if (!rule) return null;
+
+    let objection = null;
+    walkArguments(
+      words.slice(1),
+      command,
+      (option) => {
+        objection ??= rule(option);
+      },
+      () => {},
+    );
+    return objection;
   }
 
   if (program !== 'git' && program !== 'git.exe') return null;
