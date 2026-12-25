@@ -50,9 +50,14 @@ const REF_DELETIONS = [
   "git update-ref -m 'a reason' -d refs/heads/x",
   "git update-ref -0d refs/heads/x",
   "git update-ref -d refs/remotes/origin/x",
+  "git update-ref -m '> quoted' -d refs/heads/x",
   // Git deletes a ref whose new value is the null object id.
   `git update-ref refs/heads/x ${ZERO}`,
   `git update-ref -m 'a reason' refs/heads/x ${ZERO} ${SHA}`,
+  `git update-ref refs/heads/x '${ZERO}'>/dev/null`,
+  `git update-ref refs/heads/x ${ZERO}>/dev/null`,
+  `git update-ref 2>/dev/null refs/heads/x ${ZERO}`,
+  `git update-ref refs/heads/x 2> /dev/null ${ZERO}`,
   "git -C ../elsewhere update-ref -d refs/heads/x",
   "env -u FOO git update-ref -d refs/heads/x",
 ];
@@ -128,6 +133,19 @@ const ORDINARY_COMMANDS = [
   "git commit -m 'refuse --mirror, --prune and core.hooksPath'",
   "git commit -am message",
   "git branch --list",
+  // Bash ends a word at `<` or `>`, so a file's name holds none of git's option letters.
+  "git push -q>/dev/null origin x",
+  "git push -u>/dev/null origin x",
+  "git branch -r>/dev/null",
+  "git branch -vv>branches-old.txt",
+  "git commit -q>/dev/null -m x",
+  "git commit -m x -v>notes.txt",
+  // Commit's `-S` and `-u` and branch's `-t` take an optional value, which is only ever attached.
+  "git branch -tdirect>/dev/null x origin/x",
+  "git commit -Sjane -m x",
+  "git commit -Sjane@example.com -m x",
+  "git commit -S'Jane Doe' -m x",
+  "git commit -uno -m x",
   "echo git push --mirror",
 ];
 
@@ -181,6 +199,16 @@ const OTHER_RESERVED_RESPELLINGS = [
   "git push --del origin x",
   "git push -4f origin x",
   "git push --force>/dev/null origin x",
+  "git push -d>/dev/null origin x",
+  "git branch -D>/dev/null x",
+  "git commit -m'> quoted' -n",
+  "git commit -S -n -m x",
+  "git commit -nSjane -m x",
+  // An abbreviation git may reject as ambiguous hides nothing that follows it.
+  "git branch --no -D x",
+  "git push --re --force origin x",
+  "git push --re origin +x",
+  "git config --f --unset core.hooksPath",
   "git branch --del x",
   "git commit --no-veri",
   "git commit -nm'two words'",

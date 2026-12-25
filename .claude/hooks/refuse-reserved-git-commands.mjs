@@ -381,6 +381,7 @@ const GIT_GLOBALS_TAKING_A_VALUE = new Set([
 /**
  * Each subcommand's options that swallow the word after them, so a value is never read as a flag. A
  * gh command is keyed by its whole path, `gh pr merge`, and a git one by its subcommand.
+ * `attached` holds the short options whose value is optional, and so is only ever in the same word.
  */
 const VALUE_OPTIONS = {
   commit: {
@@ -399,6 +400,7 @@ const VALUE_OPTIONS = {
       '--trailer',
     ]),
     short: new Set(['m', 'F', 'C', 'c', 't']),
+    attached: new Set(['S', 'u']),
   },
   push: {
     long: new Set(['--exec', '--push-option', '--receive-pack', '--repo']),
@@ -416,6 +418,7 @@ const VALUE_OPTIONS = {
       '--sort',
     ]),
     short: new Set(['u']),
+    attached: new Set(['t']),
   },
   config: {
     long: new Set(['--blob', '--comment', '--default', '--file', '--type', '--url', '--value']),
@@ -466,11 +469,6 @@ const spells = (option, name) => option.startsWith('--') && name.startsWith(opti
  */
 function walkArguments(words, subcommand, onOption, onOperand) {
   const values = VALUE_OPTIONS[subcommand] ?? { long: new Set(), short: new Set() };
-  // gh takes a long option only in full, and its `--auto` begins `--author-email`, so matching a
-  // prefix there would read the option after `--auto` as a value.
-  const takesTheNextWord = subcommand.startsWith('gh ')
-    ? (word) => values.long.has(word)
-    : (word) => [...values.long].some((name) => spells(word, name));
   let operandsOnly = false;
 
   for (let i = 0; i < words.length; i++) {
@@ -489,20 +487,30 @@ function walkArguments(words, subcommand, onOption, onOperand) {
 
     if (word.startsWith('--')) {
       onOption(longName(word), word);
-      if (takesTheNextWord(word)) i++;
+      // Only `config` is ruled on by which operand is which, so only there must an abbreviated
+      // option's value be skipped. Skipping it never hides an option, because git may reject the
+      // abbreviation as ambiguous where this list holds only one name it could be.
+      const abbreviates =
+        subcommand === 'config' &&
+        !words[i + 1]?.startsWith('-') &&
+        [...values.long].some((name) => spells(word, name));
+      if (values.long.has(word) || abbreviates) i++;
       continue;
     }
 
-    const letters = word.slice(1);
+    // Bash ends the word at a `<` or `>`, so what follows one is a file's name and no option.
+    const letters = word.slice(1).split(/[<>]/)[0];
     for (let n = 0; n < letters.length; n++) {
       // gh reads what follows an `=` as the value of the letter before it, as in `-m=true`.
       if (letters[n] === '=') break;
       onOption(`-${letters[n]}`, word);
+      if (values.attached?.has(letters[n])) break;
       if (!values.short.has(letters[n])) continue;
       // Everything after an option that takes a value is that value rather than more flags.
       // `-m"a message"` lexes to one token, and the letters of the message are not options.
-      // Where the option is the last letter, the value is the word after it instead.
-      if (n === letters.length - 1) i++;
+      // Where the option ends the word, the value is the word after it instead. A `<` or `>` after
+      // the option may have been quoted, and so its value, so the next word is still read.
+      if (n === word.length - 2) i++;
       break;
     }
   }
@@ -546,37 +554,16 @@ const RESERVED = {
     option === '--rebase' ? 'a force push (update-branch --rebase)' : null,
 };
 
-/** The operands that reach a reserved operation with no option, given each one's position. */
-const RESERVED_OPERAND = {
-  push: (word) =>
-    word.startsWith('+')
-      ? 'a force push (the +refspec form)'
-      : word.startsWith(':') && word.length > 1
-        ? 'deleting a remote branch (the :branch form)'
-        : null,
-  // `update-ref <ref> <new> [<old>]` deletes the ref where the new value is the null object id. A
-  // null old value only asserts that the ref does not exist yet.
-  'update-ref': (word, position) =>
-    position === 1 && /^0{40,}$/.test(word)
-      ? 'deleting a ref (update-ref to the null object id)'
-      : null,
-};
-
-const CONFIG_SUBCOMMANDS = new Set([
-  'edit',
-  'get',
-  'list',
-  'remove-section',
-  'rename-section',
-  'set',
-  'unset',
-]);
+const PUSH_RESERVED_OPERAND = (word) =>
+  word.startsWith('+')
+    ? 'a force push (the +refspec form)'
+    : word.startsWith(':') && word.length > 1
+      ? 'deleting a remote branch (the :branch form)'
+      : null;
 
 /**
- * The words that are no redirection. For a caller that reads words by position or by count, because
- * bash allows a redirection anywhere among them. A quoted word that begins with `<` or `>` lexes
- * the same way and is lost with them, so a caller that can pair each option with its value from the
- * words as given should.
+ * The words that are no redirection, for a rule that reads words by position or by count. A quoted
+ * word that begins with `<` or `>` lexes the same way and is lost with them.
  */
 function withoutRedirections(given) {
   const words = [];
@@ -587,6 +574,16 @@ function withoutRedirections(given) {
   }
   return words;
 }
+
+const CONFIG_SUBCOMMANDS = new Set([
+  'edit',
+  'get',
+  'list',
+  'remove-section',
+  'rename-section',
+  'set',
+  'unset',
+]);
 
 /**
  * The gh command these words run, as `gh pr merge`: gh's group and the command in it.
@@ -1023,7 +1020,7 @@ function objectionTo(given, depth, cwd) {
   if (!rule) return null;
 
   let objection = null;
-  let position = 0;
+  const operands = [];
   walkArguments(
     words.slice(i),
     subcommand,
@@ -1031,9 +1028,20 @@ function objectionTo(given, depth, cwd) {
       objection ??= rule(option);
     },
     (operand) => {
-      objection ??= RESERVED_OPERAND[subcommand]?.(operand, position++) ?? null;
+      operands.push(operand);
+      if (subcommand === 'push') objection ??= PUSH_RESERVED_OPERAND(operand);
     },
   );
+  // `update-ref <ref> <new> [<old>]` deletes the ref where the new value is the null object id. A
+  // null old value only asserts that the ref does not exist yet.
+  if (subcommand === 'update-ref') {
+    // Digits before a `<` or `>` are a file descriptor to bash, unless they were quoted. The lexer
+    // drops the quoting, so a null id written straight before one is read as the id.
+    const values = operands.map((operand) => operand.replace(/^(0{40,})[<>].*$/, '$1'));
+    if (/^0{40,}$/.test(withoutRedirections(values)[1])) {
+      objection ??= 'deleting a ref (update-ref to the null object id)';
+    }
+  }
   if (!objection && subcommand === 'push' && literalCwd) {
     objection = literalDefaultPush(words.slice(i), literalCwd);
   }
