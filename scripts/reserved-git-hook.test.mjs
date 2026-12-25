@@ -1,0 +1,267 @@
+// ABOUTME: Drives the real .claude/hooks/refuse-reserved-git-commands.mjs with PreToolUse payloads on stdin.
+// ABOUTME: Proves it refuses the git spellings AGENTS.md reserves to the owner and lets ordinary ones through.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HOOK = join(
+  dirname(fileURLToPath(import.meta.url)), "..", ".claude", "hooks", "refuse-reserved-git-commands.mjs",
+);
+const SHA = "1".repeat(40);
+const ZERO = "0".repeat(40);
+
+// The commands below are only ever text in a payload: the hook rules on them and nothing runs them.
+
+const MIRROR_PUSHES = [
+  "git push --mirror",
+  "git push --mirror origin",
+  "git push origin --mirror",
+  "git push --mirror https://example.invalid/repo.git",
+  "git push --repo=origin --mirror",
+  "git push --mir origin",
+  "git push --mirror>/dev/null origin",
+  "git -C ../elsewhere push --mirror origin",
+  "git --attr-source HEAD push --mirror origin",
+  "cd ../elsewhere && git push --mirror origin",
+  "FOO=1 git push --mirror origin",
+  "bash -c 'git push --mirror origin'",
+  "sudo -n git push --mirror origin",
+  "eval git push --mirror origin",
+];
+
+const PRUNING_PUSHES = [
+  "git push --prune",
+  "git push --prune origin",
+  "git push origin --prune 'refs/heads/*:refs/heads/*'",
+  "git push --pru origin",
+  "git -C ../elsewhere push -u --prune origin",
+  "bash -lc 'git push --prune origin'",
+];
+
+const REF_DELETIONS = [
+  "git update-ref -d refs/heads/x",
+  "git update-ref --delete refs/heads/x",
+  `git update-ref -d refs/heads/x ${SHA}`,
+  "git update-ref --no-deref -d refs/heads/x",
+  "git update-ref -m 'a reason' -d refs/heads/x",
+  "git update-ref -0d refs/heads/x",
+  "git update-ref -d refs/remotes/origin/x",
+  // Git deletes a ref whose new value is the null object id.
+  `git update-ref refs/heads/x ${ZERO}`,
+  `git update-ref -m 'a reason' refs/heads/x ${ZERO} ${SHA}`,
+  "git -C ../elsewhere update-ref -d refs/heads/x",
+  "env -u FOO git update-ref -d refs/heads/x",
+];
+
+const HOOKS_PATH_SETTINGS = [
+  "git config core.hooksPath x",
+  "git config --local core.hooksPath x",
+  "git config --global core.hooksPath x",
+  "git config --system core.hooksPath x",
+  "git config --worktree core.hooksPath x",
+  "git config core.hooksPath ''",
+  "git config CORE.HOOKSPATH x",
+  "git config --add core.hooksPath x",
+  "git config --replace-all core.hooksPath x",
+  "git config --file .git/config core.hooksPath x",
+  "git config --fil .git/config core.hooksPath x",
+  "git config --file=.git/config core.hooksPath x",
+  "git config -f .git/config core.hooksPath x",
+  "git config --type path core.hooksPath x",
+  // Once git has read the key, the next word is the value however it is spelled.
+  "git config core.hooksPath --get",
+  "git config >/dev/null core.hooksPath x",
+  "git config core.hooksPath x 2>/dev/null",
+  "git config set core.hooksPath x",
+  "git config set --global core.hooksPath x",
+  "git config set --comment why --all core.hooksPath x",
+  "git -C ../elsewhere config core.hooksPath x",
+  "bash -c 'git config core.hooksPath x'",
+];
+
+const HOOKS_PATH_REMOVALS = [
+  "git config --unset core.hooksPath",
+  "git config --unset-all core.hooksPath",
+  "git config --global --unset core.hooksPath",
+  "git config --unset --global core.hooksPath",
+  "git config --unset-a core.hooksPath",
+  "git config --unset core.hooksPath '^x$'",
+  "git config --unset core.hooksPath>/dev/null",
+  "git config unset core.hooksPath",
+  "git config unset --all --global core.hooksPath",
+  "git config unset --value x core.hooksPath",
+  "git config --remove-section core",
+  "git config --remove-sec core",
+  "git config --global --remove-section CORE",
+  "git config remove-section core",
+  "git config remove-section --local core",
+  "git config --rename-section core other",
+  "git config rename-section core other",
+  "git config rename-section other core",
+  "git -C ../elsewhere config --unset core.hooksPath",
+];
+
+const ORDINARY_COMMANDS = [
+  "git push origin rigger-123",
+  "git push -u origin rigger-123",
+  "git push --progress origin rigger-123",
+  "git push --no-prune origin rigger-123",
+  "git push -o --mirror origin rigger-123",
+  `git update-ref refs/heads/x ${SHA}`,
+  // A null old value asserts that the ref does not exist yet, so this only creates.
+  `git update-ref refs/heads/x ${SHA} ${ZERO}`,
+  `git update-ref -m -d refs/heads/x ${SHA}`,
+  `git update-ref --no-deref refs/heads/x ${SHA}`,
+  "git config user.email x",
+  "git config --global user.email x",
+  "git config set user.email x",
+  "git config --unset user.email",
+  "git config unset user.email",
+  "git config user.name core.hooksPath",
+  "git config --remove-section branch.x",
+  "git config rename-section branch.x branch.y",
+  "git config --list",
+  "git commit -m 'refuse --mirror, --prune and core.hooksPath'",
+  "git commit -am message",
+  "git branch --list",
+  "echo git push --mirror",
+];
+
+const HOOKS_PATH_READS = [
+  "git config core.hooksPath",
+  "git config core.hooksPath 2>/dev/null",
+  "git config core.hooksPath 2> /dev/null || true",
+  "git config --global core.hooksPath",
+  "git config --type=path core.hooksPath",
+  "git config --default x core.hooksPath",
+  "git config --get core.hooksPath",
+  "git config --get core.hooksPath '^x$'",
+  "git config --get-all --show-origin core.hooksPath",
+  "git config --get-regexp core.hooksPath x",
+  "git config get core.hooksPath",
+  "git config get --all --show-origin core.hooksPath",
+];
+
+const OTHER_RESERVED_COMMANDS = [
+  "git push --force",
+  "git push -f origin x",
+  "git push -uf origin x",
+  "git push --force-with-lease origin x",
+  "git push --force-with-lease=x origin x",
+  "git push --force-if-includes origin x",
+  "git push origin +x",
+  "git push --no-verify origin x",
+  "git push --delete origin x",
+  "git push -d origin x",
+  "git push origin :x",
+  "git push origin main",
+  "git push origin HEAD:refs/heads/main",
+  "git branch -d x",
+  "git branch -D x",
+  "git branch --delete x",
+  "git commit -n",
+  "git commit -nm message",
+  "git commit --no-verify -m message",
+  "git -c core.hooksPath=x commit",
+  "git -c core.hookspath= commit",
+  "git --config-env core.hooksPath=X commit",
+  "git --config-env=core.hooksPath=X commit",
+  "{ git push --force; }",
+  "nohup git push --force",
+  "bash -c 'git branch -D x'",
+];
+
+const OTHER_RESERVED_RESPELLINGS = [
+  "git push --force-w origin x",
+  "git push --no-veri origin x",
+  "git push --del origin x",
+  "git push -4f origin x",
+  "git push --force>/dev/null origin x",
+  "git branch --del x",
+  "git commit --no-veri",
+  "git commit -nm'two words'",
+];
+
+/** A repository whose `origin` names `main` as its default branch, which the push rule reads. */
+function createRepository(t) {
+  const cwd = mkdtempSync(join(tmpdir(), "emend-reserved-git-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  // An inherited GIT_DIR, set while a Git hook runs, would point git at another repository.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  for (const args of [
+    ["init", "-q"],
+    ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+  ]) {
+    const result = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+    assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.error ?? result.stderr}`);
+  }
+  return { cwd, env };
+}
+
+/** What the hook decided: `refused`, `allowed`, or the raw result when it did neither cleanly. */
+function ruling(command, { cwd, env }) {
+  const input = JSON.stringify({
+    hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd,
+  });
+  const { status, stdout, stderr } = spawnSync(process.execPath, [HOOK], { cwd, env, input, encoding: "utf8" });
+  if (status === 0 && stdout === "") return "allowed";
+  if (status === 2) {
+    const decision = JSON.parse(stdout).hookSpecificOutput;
+    // The hook also denies what it cannot read, which would not show that it recognised the command.
+    if (
+      decision.hookEventName === "PreToolUse" &&
+      decision.permissionDecision === "deny" &&
+      decision.permissionDecisionReason.startsWith("AGENTS.md reserves this to the owner: ")
+    ) return "refused";
+  }
+  return `exit ${status}: ${stdout}${stderr}`;
+}
+
+/** Rules on every command before failing, so one run lists each command that got the wrong ruling. */
+function assertRulings(t, commands, expected) {
+  const repository = createRepository(t);
+  const wrong = commands
+    .map((command) => ({ command, ruling: ruling(command, repository) }))
+    .filter((result) => result.ruling !== expected);
+  assert.deepEqual(wrong, [], `every command should be ${expected}`);
+}
+
+test("the reserved-git hook refuses a mirror push", (t) => {
+  assertRulings(t, MIRROR_PUSHES, "refused");
+});
+
+test("the reserved-git hook refuses a pruning push", (t) => {
+  assertRulings(t, PRUNING_PUSHES, "refused");
+});
+
+test("the reserved-git hook refuses an update-ref that deletes", (t) => {
+  assertRulings(t, REF_DELETIONS, "refused");
+});
+
+test("the reserved-git hook refuses git config setting core.hooksPath", (t) => {
+  assertRulings(t, HOOKS_PATH_SETTINGS, "refused");
+});
+
+test("the reserved-git hook refuses git config removing core.hooksPath", (t) => {
+  assertRulings(t, HOOKS_PATH_REMOVALS, "refused");
+});
+
+test("the reserved-git hook allows ordinary git commands", (t) => {
+  assertRulings(t, ORDINARY_COMMANDS, "allowed");
+});
+
+test("the reserved-git hook allows reading core.hooksPath", (t) => {
+  assertRulings(t, HOOKS_PATH_READS, "allowed");
+});
+
+test("the reserved-git hook refuses force pushes, branch deletions, default-branch pushes and hook skips", (t) => {
+  assertRulings(t, OTHER_RESERVED_COMMANDS, "refused");
+});
+
+test("the reserved-git hook refuses abbreviated and clustered spellings of the other reserved options", (t) => {
+  assertRulings(t, OTHER_RESERVED_RESPELLINGS, "refused");
+});

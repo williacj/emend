@@ -370,6 +370,7 @@ const basename = (word) => word.split(/[\\/]/).pop();
 const GIT_GLOBALS_TAKING_A_VALUE = new Set([
   '-c',
   '-C',
+  '--attr-source',
   '--config-env',
   '--exec-path',
   '--git-dir',
@@ -413,14 +414,33 @@ const VALUE_OPTIONS = {
     ]),
     short: new Set(['u']),
   },
+  config: {
+    long: new Set(['--blob', '--comment', '--default', '--file', '--type', '--url', '--value']),
+    short: new Set(['f', 't']),
+  },
+  'update-ref': {
+    long: new Set(),
+    short: new Set(['m']),
+  },
 };
 
 const isCluster = (token) => /^-[A-Za-z]+$/.test(token);
-const longName = (token) => token.split('=')[0];
+
+// No git option's name holds `<` or `>`, and bash ends a word at either, so a redirection written
+// straight after an option (`--force>out`) is no part of its name.
+const longName = (token) => token.split(/[=<>]/)[0];
+
+/**
+ * Whether a written option is this long one. Git resolves an unambiguous prefix of a long option to
+ * that option, so `--mir` is `--mirror`. A prefix git rejects as ambiguous matches here too, which
+ * refuses only a command git would not have run.
+ */
+const spells = (option, name) => option.startsWith('--') && name.startsWith(option);
 
 /**
  * Walk one git invocation, handing each option and each operand to the caller. Options after a bare
- * `--` are operands, and a value is never offered as an option.
+ * `--` are operands, as is every word after the first operand of `config`, and a value is never
+ * offered as an option.
  */
 function walkArguments(words, subcommand, onOption, onOperand) {
   const values = VALUE_OPTIONS[subcommand] ?? { long: new Set(), short: new Set() };
@@ -431,6 +451,8 @@ function walkArguments(words, subcommand, onOption, onOperand) {
 
     if (operandsOnly || word === '-' || !word.startsWith('-')) {
       onOperand(word);
+      // Git stops reading options at `config`'s first operand: `config <key> --get` sets the key.
+      if (subcommand === 'config') operandsOnly = true;
       continue;
     }
     if (word === '--') {
@@ -440,22 +462,19 @@ function walkArguments(words, subcommand, onOption, onOperand) {
 
     if (word.startsWith('--')) {
       onOption(longName(word), word);
-      if (values.long.has(word)) i++;
+      if ([...values.long].some((name) => spells(word, name))) i++;
       continue;
     }
 
-    onOption(word, word);
-    if (isCluster(word)) {
-      const letters = word.slice(1);
-      for (let n = 0; n < letters.length; n++) {
-        onOption(`-${letters[n]}`, word);
-        if (!values.short.has(letters[n])) continue;
-        // Everything after an option that takes a value is that value rather than more flags.
-        // `-m"a message"` lexes to one token, and the letters of the message are not options.
-        // Where the option is the last letter, the value is the word after it instead.
-        if (n === letters.length - 1) i++;
-        break;
-      }
+    const letters = word.slice(1);
+    for (let n = 0; n < letters.length; n++) {
+      onOption(`-${letters[n]}`, word);
+      if (!values.short.has(letters[n])) continue;
+      // Everything after an option that takes a value is that value rather than more flags.
+      // `-m"a message"` lexes to one token, and the letters of the message are not options.
+      // Where the option is the last letter, the value is the word after it instead.
+      if (n === letters.length - 1) i++;
+      break;
     }
   }
 }
@@ -464,29 +483,97 @@ const RESERVED = {
   commit: (option) =>
     // -n is git's own short spelling of --no-verify on commit. On push it means --dry-run, which is
     // why this rule is bound to the subcommand rather than to the flag.
-    option === '--no-verify' || option === '-n'
+    spells(option, '--no-verify') || option === '-n'
       ? 'a commit that skips the hooks (--no-verify)'
       : null,
   push: (option) =>
-    option === '--no-verify'
+    spells(option, '--no-verify')
       ? 'a push that skips the hooks (--no-verify)'
-      : option === '--force' || option === '-f' || longName(option) === '--force-with-lease' || longName(option) === '--force-if-includes'
+      : spells(option, '--force-with-lease') || spells(option, '--force-if-includes') || option === '-f'
         ? 'a force push'
-        : option === '--delete' || option === '-d'
-          ? 'deleting a remote branch'
-          : null,
+        : spells(option, '--mirror')
+          ? 'a force push of every ref (--mirror)'
+          : spells(option, '--delete') || option === '-d'
+            ? 'deleting a remote branch'
+            : spells(option, '--prune')
+              ? 'deleting remote branches (--prune)'
+              : null,
   branch: (option) =>
-    option === '--delete' || option === '-d' || option === '-D'
+    spells(option, '--delete') || option === '-d' || option === '-D'
       ? 'deleting a branch'
+      : null,
+  'update-ref': (option) =>
+    spells(option, '--delete') || option === '-d'
+      ? 'deleting a ref (update-ref -d)'
       : null,
 };
 
-const PUSH_RESERVED_OPERAND = (word) =>
-  word.startsWith('+')
-    ? 'a force push (the +refspec form)'
-    : word.startsWith(':') && word.length > 1
-      ? 'deleting a remote branch (the :branch form)'
+/** The operands that reach a reserved operation with no option, given each one's position. */
+const RESERVED_OPERAND = {
+  push: (word) =>
+    word.startsWith('+')
+      ? 'a force push (the +refspec form)'
+      : word.startsWith(':') && word.length > 1
+        ? 'deleting a remote branch (the :branch form)'
+        : null,
+  // `update-ref <ref> <new> [<old>]` deletes the ref where the new value is the null object id. A
+  // null old value only asserts that the ref does not exist yet.
+  'update-ref': (word, position) =>
+    position === 1 && /^0{40,}$/.test(word)
+      ? 'deleting a ref (update-ref to the null object id)'
+      : null,
+};
+
+const CONFIG_SUBCOMMANDS = new Set([
+  'edit',
+  'get',
+  'list',
+  'remove-section',
+  'rename-section',
+  'set',
+  'unset',
+]);
+
+/**
+ * Refuse a `git config` that changes or removes `core.hooksPath`, or the `core` section that holds
+ * it. The action is a subcommand in the first word, or else an option, or else the operand count:
+ * `config <key>` reads and `config <key> <value>` sets.
+ */
+function configObjection(given) {
+  // The operands are counted, so a redirection must not be one: `config core.hooksPath 2>/dev/null`
+  // is a read. A quoted value that begins with `<` or `>` lexes the same way and is lost with them.
+  const words = [];
+  for (let i = 0; i < given.length; i++) {
+    const redirection = REDIRECTION.exec(given[i]);
+    if (!redirection) words.push(given[i]);
+    else if (redirection[0].length === given[i].length) i++;
+  }
+
+  const subcommand = CONFIG_SUBCOMMANDS.has(words[0]) ? words.shift() : null;
+  const options = [];
+  const operands = [];
+  walkArguments(
+    words,
+    'config',
+    (option) => options.push(option),
+    // Git reads section names and keys without regard to case.
+    (operand) => operands.push(operand.split(/[<>]/)[0].toLowerCase()),
+  );
+  const acts = (action) =>
+    subcommand ? subcommand === action : options.some((option) => spells(option, `--${action}`));
+
+  if (acts('remove-section') || acts('rename-section')) {
+    return operands.includes('core')
+      ? 'removing or renaming the config section that holds core.hooksPath'
       : null;
+  }
+  if (operands[0] !== 'core.hookspath') return null;
+  if (acts('unset') || acts('unset-all')) return 'unsetting core.hooksPath';
+  const sets = subcommand
+    ? subcommand === 'set'
+    : operands.length > 1 && !options.some((option) => option.startsWith('--get'));
+  return sets ? 'changing core.hooksPath' : null;
+}
 
 /** Refuse a refspec that spells the local remote's default branch as its destination. */
 function literalDefaultPush(words, cwd) {
@@ -848,10 +935,12 @@ function objectionTo(given, depth, cwd) {
   }
 
   if (subcommand === null) return null;
+  if (subcommand === 'config') return configObjection(words.slice(i));
   const rule = RESERVED[subcommand];
   if (!rule) return null;
 
   let objection = null;
+  let position = 0;
   walkArguments(
     words.slice(i),
     subcommand,
@@ -859,7 +948,7 @@ function objectionTo(given, depth, cwd) {
       objection ??= rule(option);
     },
     (operand) => {
-      if (subcommand === 'push') objection ??= PUSH_RESERVED_OPERAND(operand);
+      objection ??= RESERVED_OPERAND[subcommand]?.(operand, position++) ?? null;
     },
   );
   if (!objection && subcommand === 'push' && literalCwd) {
