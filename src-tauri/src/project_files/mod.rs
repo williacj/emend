@@ -74,11 +74,18 @@ pub enum EntryKind {
 pub struct PlatformFileId {
     scope: u128,
     object: u128,
+    /// Whatever else a platform needs to tell apart two objects with the same numbers; empty where
+    /// the pair is already enough.
+    extra: Vec<u8>,
 }
 
 impl PlatformFileId {
     pub fn opaque(scope: u128, object: u128) -> Self {
-        Self { scope, object }
+        Self {
+            scope,
+            object,
+            extra: Vec::new(),
+        }
     }
 }
 
@@ -958,7 +965,60 @@ fn platform_file_id_at(path: &Path, kind: EntryKind) -> Option<PlatformFileId> {
     })
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+/// Linux filesystems hand a deleted file's inode number to the next new file, so identity also
+/// holds the kernel's file handle, which carries the inode's generation. A filesystem that issues
+/// no handles gets no identity, and therefore never a reported move.
+#[cfg(target_os = "linux")]
+fn platform_file_id_at(path: &Path, kind: EntryKind) -> Option<PlatformFileId> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    /// `struct file_handle` with its trailing array sized to the kernel's `MAX_HANDLE_SZ`.
+    #[repr(C)]
+    struct FileHandle {
+        handle_bytes: libc::c_uint,
+        handle_type: libc::c_int,
+        f_handle: [u8; libc::MAX_HANDLE_SZ as usize],
+    }
+
+    if matches!(
+        kind,
+        EntryKind::Symlink | EntryKind::Other | EntryKind::Unknown
+    ) {
+        return None;
+    }
+    let metadata = fs::symlink_metadata(path).ok()?;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut handle = FileHandle {
+        handle_bytes: libc::MAX_HANDLE_SZ as libc::c_uint,
+        handle_type: 0,
+        f_handle: [0; libc::MAX_HANDLE_SZ as usize],
+    };
+    let mut mount_id = 0;
+    // SAFETY: `c_path` is NUL-terminated, `handle` has the C layout with `handle_bytes` naming the
+    // capacity of its buffer, and `mount_id` is writable.
+    let status = unsafe {
+        libc::name_to_handle_at(
+            libc::AT_FDCWD,
+            c_path.as_ptr(),
+            (&mut handle as *mut FileHandle).cast(),
+            &mut mount_id,
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let mut extra = handle.handle_type.to_le_bytes().to_vec();
+    extra.extend_from_slice(handle.f_handle.get(..handle.handle_bytes as usize)?);
+    Some(PlatformFileId {
+        scope: u128::from(metadata.dev()),
+        object: u128::from(metadata.ino()),
+        extra,
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn platform_file_id_at(_path: &Path, _kind: EntryKind) -> Option<PlatformFileId> {
     None
 }
