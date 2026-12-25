@@ -166,7 +166,12 @@ The suites are the four `scripts/suite-classifier.mjs` selects between: Rust, to
 | `Unsigned app build` | When the selection includes Rust or frontend; a selection of tooling alone does not run it | Always |
 | `Test-matrix traceability` | Always | Always |
 
-**An uncertain selection runs every suite.** A pull request's selection is uncertain when the classifier does not recognize a changed path, when the list of changed paths is empty or cannot be read, or when the classifier itself fails. That pull request also runs the `Lint` and `Unsigned app build` jobs.
+**An uncertain selection runs every suite.** A pull request whose selection is uncertain also runs the `Lint` and `Unsigned app build` jobs. A pull request's selection is uncertain when any of these holds:
+
+- The classifier does not recognize a changed path.
+- The list of changed paths is empty.
+- The list of changed paths cannot be read.
+- The classifier itself fails.
 
 **The daily run.** Once a day, CI runs on `main`, on both the Windows and macOS runners, what the pull request and push runs leave out: the property suites (§2) at full iteration count, and the e2e cases quarantined out of the per-PR gate. When it fails and no open card covers the failure, the owner files a card for it.
 
