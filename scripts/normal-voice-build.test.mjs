@@ -23,7 +23,7 @@ test('hosted Ubuntu lint installs CPAL ALSA headers before default-feature clipp
   const lint = workflow.slice(workflow.indexOf('\n  lint:\n'), workflow.indexOf('\n  suites:\n'));
   const linuxDeps = namedStep(lint, 'Install Linux deps');
   assert.ok(linuxDeps);
-  assert.match(linuxDeps[0], /^\s*if: matrix\.os == 'ubuntu-latest'$/m);
+  assert.match(linuxDeps[0], /^\s*if: matrix\.os == 'ubuntu-latest' && needs\.select\.outputs\.lint != 'false'$/m);
   const install = linuxDeps[0].match(/sudo apt-get install -y(?:[^\n]*\\\r?\n)*[^\n]*/)?.[0];
   assert.ok(install, 'Linux dependency step must run apt-get install');
   assert.match(install, /\blibasound2-dev\b/);

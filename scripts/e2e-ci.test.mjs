@@ -76,12 +76,12 @@ test('the e2e gate is failure-visible inside each per-OS merge check',() => {
 
   assert.doesNotMatch(acceptance, /continue-on-error/);
   assert.doesNotMatch(acceptance, /\|\|\s*true/);
-  // Runs once setup succeeded, whatever an earlier suite did: no path classifier or OS condition
-  // can skip the suite.
-  assert.deepEqual(acceptance.match(/^\s+if:.*$/gm)?.map((line) => line.trim()), ["if: ${{ !cancelled() && steps.deps.outcome == 'success' }}"]);
+  // Runs once setup succeeded and the e2e suite is selected, whatever an earlier suite did: no OS
+  // condition can skip the suite.
+  assert.deepEqual(acceptance.match(/^\s+if:.*$/gm)?.map((line) => line.trim()), ["if: ${{ !cancelled() && steps.deps.outcome == 'success' && needs.select.outputs.e2e != 'false' }}"]);
   assert.match(job, /name: Suites \(\$\{\{ matrix\.os \}\}\)/);
   assert.doesNotMatch(job, /continue-on-error/);
-  assert.doesNotMatch(job, /\n    if:/);
+  assert.deepEqual(job.match(/^    if:.*$/gm), ['    if: ${{ !cancelled() }}']);
 });
 
 test('the required e2e gate makes retry masking impossible',() => {
