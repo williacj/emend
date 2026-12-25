@@ -8,7 +8,7 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 # 2026-12-25 — williacj/emend#123: the reserved-git hook covers mirror, prune, update-ref and git config
 
 - **Technical Insights: git reaches these operations by spellings its usage text does not suggest** (measured on git 2.55). `git update-ref <ref> <forty zeros>` deletes the ref with no `-d`, while a null *old* value only asserts that the ref does not exist. The option form of `git config` stops reading options at the key, so `git config core.hooksPath --get` sets the value `--get`. Git also accepts any unambiguous prefix of a long option, so `git push --mir` is a mirror push.
-- **Deferred Fixes: spellings the hook still cannot see.** `git update-ref --stdin` takes its deletions from input the hook does not read. `git config --edit`, `include.path`, `GIT_CONFIG_*` variables, git aliases and `remote.<name>.mirror` reach the same operations indirectly. `AGENTS.md` still reserves them.
+- **Deferred Fixes: spellings the hook still cannot see.** `git update-ref --stdin` takes its deletions from input the hook does not read. `git config --edit`, `include.path`, `GIT_CONFIG_*` variables, git aliases and `remote.<name>.mirror` reach the same operations indirectly. The lexer drops quoting, so `git config core.hooksPath '<x'` reads as a redirection after a read of the key. `AGENTS.md` still reserves them.
 
 # 2026-11-16 — williacj/emend#127: a rail click that straddles an automatic refresh activated nothing
 
