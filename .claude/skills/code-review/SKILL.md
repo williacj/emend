@@ -93,9 +93,9 @@ investigated as possibly the work's, and is never skipped as the sandbox's.
 **Taking a result from CI.** CI is the forge's own run, not the maker's report, so it counts as
 evidence where a maker's report does not. A failed check is evidence, as a failed local run is.
 Where you take any result from CI, the head you rule on needs every check the "main" ruleset
-requires, except `rigger/gate`, to have passed. `gh api repos/williacj/emend/rulesets` lists them.
-`rigger/gate` waits for the judges' verdicts, yours included, so it need not have passed. Today the
-others are:
+requires, except `rigger/gate`, to have passed. `gh api repos/williacj/emend/rulesets/27139015`
+lists them. `rigger/gate` waits for the judges' verdicts, yours included, so it need not have
+passed. Its failure is not evidence about the work. Today the others are:
 
 - `Lint (macos-latest)`, `Lint (ubuntu-latest)` and `Lint (windows-latest)`;
 - `Suites (macos-latest)` and `Suites (windows-latest)`, which run the suites the run selected;
@@ -110,8 +110,9 @@ Only `Benchmark (stub)` may be `skipping`. For any other check these rules need,
 1. **Wait for CI to finish.** `gh pr checks <number> --watch` waits for the checks that exist.
    `Test-matrix execution evidence` appears only once both `Suites` checks finish, so the watch can
    end before it exists. While any check is pending, `gh pr checks` exits 8, which is not an
-   error. If the watch ends or times out before every required check has completed, run it again,
-   or poll `gh pr view <number> --json headRefOid,statusCheckRollup`, until all of them complete.
+   error. If the watch ends or times out before every required check except `rigger/gate` has
+   completed, run it again, or poll `gh pr view <number> --json headRefOid,statusCheckRollup`,
+   until all of them complete.
 2. **Read the head and the results together.** After the wait, read both in one call:
    `gh pr view <number> --json headRefOid,statusCheckRollup`. `headRefOid` must equal the head you
    rule on. A result read for a newer head never counts for an older one.
