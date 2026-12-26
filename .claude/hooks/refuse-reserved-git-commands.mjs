@@ -1034,11 +1034,19 @@ const WRITE_IT_OUT = 'the shell works out some of its words, so quote each value
 /** What bash puts into a word while leaving it one word, as the lexer marks it. */
 const EXPANDED_IN_QUOTES = /[\uFDDD-\uFDDF]/;
 /**
- * Whether bash may make several words of this one. A `{owner}` that gh fills in, and the `[]` that
- * ends a field's name, are no expansions to bash.
+ * This word without what bash leaves alone in it: `{}`, a `{owner}` that gh fills in, and the `[]`
+ * that ends a field's name.
  */
-const maySplit = (word) =>
-  /[$`*?[{]/.test(word.replace(/\{[a-z]+\}/g, '').replace(/^([^[\]]*)\[\]([^[\]]*)$/, '$1$2'));
+const withoutPlaceholders = (word) =>
+  word.replace(/\{[a-z]*\}/g, '').replace(/^([^[\]]*)\[\]([^[\]]*)$/, '$1$2');
+/** Whether bash may make several words of this one. */
+const maySplit = (word) => /[$`*?[{]/.test(withoutPlaceholders(word));
+/**
+ * Whether it may make several with nothing written ahead of the first, so that any of them may be an
+ * option, or is a list of words by design, as `"$@"` is. An expansion further into a word is read as
+ * completing the endpoint or the value the word began.
+ */
+const mayBeOptions = (word) => /^[$`*?[{]|\$@|\$\{[^}]*@/.test(withoutPlaceholders(word));
 const isExpanded = (word) => EXPANDED_IN_QUOTES.test(word) || maySplit(word);
 /** The same for this shell or an outer one, which leaves its `$` here as text, where gh has no use for one. */
 const isExpandedByAnyShell = (word) => isExpanded(word) || /[$`]/.test(asWritten(word));
@@ -1216,10 +1224,14 @@ function apiObjection(given, session) {
   let overridden = false;
   let unresolved = words.some(maySplit) ? WRITE_IT_OUT : null;
   let optionsUnknown = false;
+  let endsInAnOption = false;
   walkArguments(
     words,
     'gh api',
-    (option, _word, value = '') => {
+    (option, _word, given) => {
+      const value = given ?? '';
+      const { long, short } = VALUE_OPTIONS['gh api'];
+      endsInAnOption ||= given === undefined && (long.has(option) || short.has(option.slice(1)));
       if (option === '-X' || option === '--method') method = value;
       else if (option === '--hostname') hostname = value.toLowerCase();
       else if (option === '--input') input = value !== '';
@@ -1240,14 +1252,21 @@ function apiObjection(given, session) {
   );
   operands.splice(operands.indexOf('api'), 1);
 
-  // gh takes one endpoint, so an expansion beside it can only be an option, quoted or not. An unquoted
-  // one in the endpoint's place may be several words, options among them.
-  if (optionsUnknown || (operands.length > 1 && operands.some(isExpandedByAnyShell)) || /^[$`]/.test(operands[0])) {
+  // gh takes one endpoint, so an expansion beside it can only be an option, quoted or not.
+  if (optionsUnknown || (operands.length > 1 && operands.some(isExpandedByAnyShell))) {
     return couldNotCheckRequest(WRITE_IT_OUT);
   }
   method = method === null ? (sendsFields || input ? 'POST' : 'GET') : method.toUpperCase();
-  if (['', 'GET', 'HEAD'].includes(method) && !overridden) return null;
-  if (session.addsWords) unresolved ??= session.addsWords;
+  if (['', 'GET', 'HEAD'].includes(method) && !overridden) {
+    // A word this hook has not read makes a write of a read only where it may be an option.
+    if (words.some(mayBeOptions)) return couldNotCheckRequest(WRITE_IT_OUT);
+    if (session.appendsWords && (operands.length || endsInAnOption)) {
+      return couldNotCheckRequest(session.appendsWords);
+    }
+    return null;
+  }
+  unresolved ??= session.addsWords ?? session.appendsWords;
+  if (!operands.length) return couldNotCheckRequest('it writes, and names no endpoint');
 
   for (const endpoint of operands) {
     const path = endpointPath(asWritten(endpoint));
@@ -1517,6 +1536,53 @@ function commandsCarriedInAWord(words, option) {
   return texts;
 }
 
+const XARGS_LONG_OPTIONS_TAKING_A_VALUE = [
+  'arg-file', 'delimiter', 'max-args', 'max-chars', 'max-procs', 'process-slot-var',
+];
+
+/**
+ * How this `xargs` gives its command the words it reads: at the end, or in place of a string that
+ * `-I`, `-i` or `--replace` names. The later of those and a limit on words, `-n` or `-L`, wins. An
+ * option not known here leaves the answer that they go at the end, which allows less.
+ */
+function xargsPlacement(words) {
+  let replaced = null;
+  let appends = true;
+  for (let i = 1; i < words.length && /^-./.test(words[i]) && words[i] !== '--'; i++) {
+    const word = words[i];
+    if (word.startsWith('--')) {
+      const name = longName(word).slice(2);
+      const value = word.slice(name.length + 3);
+      if ('replace'.startsWith(name)) {
+        replaced = value || '{}';
+        appends = false;
+      } else if (/^max-[al]/.test(name)) appends = true;
+      if (!word.includes('=') && XARGS_LONG_OPTIONS_TAKING_A_VALUE.some((long) => long.startsWith(name))) i++;
+      continue;
+    }
+    const [, letter, rest] = /^-[0-9oprtx]*(.?)([^]*)$/.exec(word);
+    const takesTheNextWord = 'adEILnPsJRS'.includes(letter) && letter !== '' && rest === '';
+    if (letter === 'I' || letter === 'i') {
+      replaced = rest || (letter === 'I' ? (words[i + 1] ?? null) : '{}');
+      appends = false;
+    } else if ('nLlJ'.includes(letter) && letter !== '') appends = true;
+    if (takesTheNextWord) i++;
+  }
+  return { replaced, appends: appends || !replaced || isExpanded(replaced) };
+}
+
+/** These words with each `replaced`, however it was quoted, as what the lexer makes of `"$X"`. */
+function withUnknownFor(replaced, words) {
+  const spelled = asWritten(replaced).split('').map((ch) => {
+    const either = SHELL_CHARACTERS.includes(ch) ? ch + literal(ch) : ch;
+    return `[${either.replace(/[\]\\^-]/g, '\\$&')}]`;
+  });
+  return words.map((word) => word.replace(new RegExp(spelled.join(''), 'g'), `${QUOTED_VARIABLE}X`));
+}
+
+/** This word quoted, so that shell text holding it gives the word back. */
+const quoted = (word) => `'${asWritten(word).replaceAll("'", "'\\''")}'`;
+
 /**
  * Inspect shell text under every reading of it, and return the first reason to refuse, or null. No
  * one reading reaches every command, and a reading can only add a refusal.
@@ -1526,9 +1592,10 @@ function commandsCarriedInAWord(words, option) {
  *
  * `session` is what the text runs in, which a pull request edit is ruled on by: the session's
  * directory as `cwd`, `unknown` as the reason an edit here could not be checked, `repositorySelected` when
- * GH_REPO is set, `mentionsHost` when GH_HOST is written anywhere in the command, `addsWords` as the
- * reason a command here may be given words not written, and `isOnlyCommand` for whether anything else
- * runs beside it. `wholeExpansions` is the reading.
+ * GH_REPO is set, and `mentionsHost` when GH_HOST is written anywhere in the command. `addsWords` is
+ * the reason the words here may not be the ones a command gets, `appendsWords` the reason it may get
+ * more after them, and `isOnlyCommand` whether nothing else runs beside it. `wholeExpansions` is the
+ * reading.
  */
 function objectionToText(text, depth, cwd, outer) {
   const bashReading = text.replaceAll('&>', '>');
@@ -1577,7 +1644,8 @@ function objectionTo(given, depth, cwd, outer) {
   if (PREFIX_THAT_CHANGES_THE_COMMAND.has(program)) {
     session.unknown ??= `${program} may change where the edit runs, or what it is given`;
   }
-  if (program === 'xargs') session.addsWords = 'xargs gives it words from standard input';
+  const placement = program === 'xargs' ? xargsPlacement(words) : null;
+  if (placement?.appends) session.appendsWords = 'xargs gives it words this hook cannot read';
   // Text carried in a word is not fully known when the shell around it expands part of that word.
   const carried = (text) =>
     mayBecomeOtherWords(text) || text.includes(QUOTED_VARIABLE)
@@ -1594,7 +1662,9 @@ function objectionTo(given, depth, cwd, outer) {
     const flag = words.findIndex((word) => word === '-c' || (isCluster(word) && word.includes('c')));
     const script = flag === -1 ? undefined : words[flag + 1];
     if (script !== undefined) {
-      return objectionToText(asWritten(script), depth + 1, undefined, carried(script));
+      // Words added after the script are the shell's own parameters, which the script must name.
+      const within = { ...carried(script), appendsWords: null };
+      return objectionToText(asWritten(script), depth + 1, undefined, within);
     }
     return null;
   }
@@ -1618,15 +1688,39 @@ function objectionTo(given, depth, cwd, outer) {
       if (objection) return objection;
     }
   }
+  // `env` splits the word and runs the words after it as more arguments of the same command.
+  if (program === 'env') {
+    for (const [at, word] of words.entries()) {
+      const [, attached] = /^(?:-[A-Za-z0-9]*?S|--s[a-z-]*(?:=|$))([^]*)$/.exec(word) ?? [];
+      if (attached === undefined) continue;
+      const [text = '', ...rest] = attached ? [attached, ...words.slice(at + 1)] : words.slice(at + 1);
+      if (!rest.length) continue;
+      const whole = [asWritten(text), ...rest.map(quoted)].join(' ');
+      const objection = objectionToText(whole, depth, undefined, carried([text, ...rest].join(' ')));
+      if (objection) return objection;
+    }
+  }
+  // The shell that `sudo -s` or `-i` runs expands a `$` this one left as text.
+  if (
+    program === 'sudo' &&
+    COMMANDS_CARRIED_IN_A_WORD.get(program).some((option) => commandsCarriedInAWord(words, option).length) &&
+    words.some((word) => /[$`]/.test(asWritten(word)))
+  ) {
+    session.addsWords = WRITE_IT_OUT;
+  }
 
   // A program that runs a command named in its arguments. Every word after it is read as a
   // possible command, and each read is of a strictly shorter list, so a chain of prefixes ends.
   // The depth is passed on unchanged, because a prefix is not a shell and must not spend the
   // budget for looking inside one: `sudo bash -c '…'` has to reach the script.
   if (PREFIX_PROGRAMS.has(program)) {
-    for (let at = 1; at < words.length; at++) {
-      const objection = objectionTo(words.slice(at), depth, undefined, session);
-      if (objection) return objection;
+    const readings = [words];
+    if (placement?.replaced) readings.push(withUnknownFor(placement.replaced, words));
+    for (const reading of readings) {
+      for (let at = 1; at < reading.length; at++) {
+        const objection = objectionTo(reading.slice(at), depth, undefined, session);
+        if (objection) return objection;
+      }
     }
     return null;
   }
@@ -1733,6 +1827,7 @@ function main() {
       repositorySelected: false,
       mentionsHost: /\bGH_HOST\b/.test(command),
       addsWords: null,
+      appendsWords: null,
       isOnlyCommand: () => true,
     });
   } catch (error) {

@@ -9,6 +9,7 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 - **Technical Insights: a GitHub path or id does not always say it is a pull request.** GitHub serves a pull request under `issues/<number>` too, so the hook asks `gh api` for that issue and refuses one that has a `pull_request` member. GraphQL's labelable, assignable and project mutations take either kind, and there the node id's own prefix (`PR_` or `I_`) tells them apart.
 - **Technical Insights: an outer shell expands what the inner one quotes.** In `bash -c "gh api … '$X'"` the inner text reads as a literal `$X`, so a write there is refused as one the hook could not check.
+- **Failed Approaches: ruling on unread words one spelling at a time.** Two reviews each found another way for a word the hook had not read to become an option that makes a read a write. The routes are an expansion, an outer shell, `xargs` and the words after `env -S`. The hook now reads an `xargs` replacement string as the expansion it amounts to, so one rule covers both.
 - **Deferred Fixes: routes to a pull request edit the hook still cannot see.** `gh project item-add`, another HTTP client such as `curl`, and the gaps #228 lists: a gh alias, a program named by a variable, and a request inside a subshell or substitution (#84). `AGENTS.md` still reserves them.
 
 # 2026-12-25 — williacj/emend#228: the reserved-git hook holds gh pr edit to the session's own body
