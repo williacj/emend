@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { namedStep } from './workflow-step-assertions.mjs';
+import { namedStep, simulateRun } from './workflow-step-assertions.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORKFLOW_PATH = join(HERE, '..', '.github', 'workflows', 'ci.yml');
@@ -184,6 +184,60 @@ test('rustfmt keeps its Ubuntu Lint leg, so the format check cannot silently sto
   const fmt = lint.match(/- name: Rust fmt check\n([\s\S]*?)(?=\n\s+- name:|$)/)?.[1];
   assert.ok(fmt, 'expected the fmt step');
   assert.match(fmt, /if: matrix\.os == 'ubuntu-latest' && needs\.select\.outputs\.lint != 'false'$/m);
+});
+
+const APP_UPLOADS = [
+  {
+    step: 'Upload unsigned Windows installer', os: 'windows-latest', platform: 'windows',
+    path: 'src-tauri/target/release/bundle/nsis/*-setup.exe',
+  },
+  {
+    step: 'Upload unsigned macOS app', os: 'macos-latest', platform: 'macos',
+    path: '${{ runner.temp }}/Emend.app.tar.gz',
+  },
+];
+
+test('each app build leg keeps what it built under a name giving unsigned, platform and commit, for 30 days (#284)', () => {
+  const build = job(readFileSync(WORKFLOW_PATH, 'utf8'), 'build-app');
+  for (const { step: name, platform, path } of APP_UPLOADS) {
+    const step = namedStep(build, name)?.[1];
+    assert.ok(step, `expected the ${name} step`);
+    assert.match(step, /^        uses: actions\/upload-artifact@[0-9a-f]{40} /m);
+    const lines = step.split('\n').map((line) => line.trim());
+    // `github.sha` is the commit the default checkout builds.
+    assert.ok(lines.includes(`name: emend-unsigned-${platform}-\${{ github.sha }}`), name);
+    assert.ok(lines.includes(`path: ${path}`), name);
+    assert.ok(lines.includes('if-no-files-found: error'), name);
+    assert.ok(lines.includes('retention-days: 30'), name);
+    assert.doesNotMatch(step, /continue-on-error/);
+  }
+});
+
+test('the macOS app is packed with tar before upload, which keeps its executable permission (#284)', () => {
+  const build = job(readFileSync(WORKFLOW_PATH, 'utf8'), 'build-app');
+  // Artifact upload drops POSIX permissions, so the app goes up inside a tarball.
+  const pack = namedStep(build, 'Pack unsigned macOS app')?.[1];
+  assert.ok(pack, 'expected the packing step');
+  assert.match(pack, /run: tar -czf "\$RUNNER_TEMP\/Emend\.app\.tar\.gz" -C src-tauri\/target\/release\/bundle\/macos Emend\.app$/m);
+  assert.ok(build.indexOf('- name: Pack unsigned macOS app') < build.indexOf('- name: Upload unsigned macOS app'));
+});
+
+test('app artifacts are uploaded by the leg that built them, and only when the app build is selected (#284)', () => {
+  const workflow = readFileSync(WORKFLOW_PATH, 'utf8');
+  const names = APP_UPLOADS.map(({ step }) => step);
+  const uploads = (run) => run.ran.filter((entry) => names.includes(entry.step))
+    .map((entry) => `${entry.leg}: ${entry.step}`).sort();
+  assert.deepEqual(uploads(simulateRun(workflow, { outputs: { build: 'true' } })),
+    APP_UPLOADS.map(({ step, os }) => `${os}: ${step}`).sort());
+
+  const skipped = simulateRun(workflow, { outputs: { build: 'false' } });
+  assert.deepEqual(skipped.ran.filter((entry) => entry.job === 'build-app' && /upload-artifact/.test(entry.text)), []);
+  for (const { os } of APP_UPLOADS) assert.equal(skipped.checks.get(`Unsigned app build (${os})`), 'success');
+});
+
+test('the app build job reads no secret (#284)', () => {
+  const build = job(readFileSync(WORKFLOW_PATH, 'utf8'), 'build-app');
+  assert.doesNotMatch(build, /secrets\b|github\.token|GITHUB_TOKEN|permissions:/);
 });
 
 test('test:scripts uses no shell glob, so node:test discovery works the same through cmd.exe on Windows (#388)', () => {

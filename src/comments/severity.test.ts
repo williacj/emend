@@ -1,6 +1,6 @@
 // ABOUTME: Tests for the free-form severity string → display letter mapping (P2b-5b, FR-REVIEW-2)
 // ABOUTME: `CommentThreadCard`'s severity chip renders — kept separate from `batchAddress.ts`'s
-// ABOUTME: `severityRank`, whose ranking deliberately excludes "critical" (a different question).
+// ABOUTME: `severityRank`, which orders severities for filtering (a different question).
 import { describe, expect, it } from "vitest";
 import { isFindingProvenance, ratifiedSeverityLetter, severityLetter } from "./severity";
 

@@ -9,8 +9,8 @@
 export default {
   repo: 'williacj/emend',
   board: { project: 13, columns: { ready: 'Ready', coding: 'Coding', review: 'Review', owner: 'Owner', done: 'Done' }, priority: { field: 'Priority', options: ['High', 'Normal', 'Low'] } },
-  // Three live Engineers at once: Rigger M8 step 2.
-  concurrency: 3,
+  // Two cards at once: three overload the engine host's disk, and suites then fail on timeouts.
+  concurrency: 2,
   // The engine's workspaces live apart from the hand worktrees in ../emend-worktrees (the default
   // root), so the engine and a person never share one.
   worktrees: { root: '../emend-engine-worktrees', topic: 'rigger-{number}' },
@@ -30,7 +30,7 @@ export default {
       select: { labels: ['type:change'] },
       maker: 'engineer',
       judges: [{ role: 'reviewer', provider: { claude: 'codex', codex: 'claude' } }],
-      provisioning: ['npm-ci', 'cargo-build'],
+      provisioning: ['npm-ci', 'e2e-browser', 'cargo-build'],
     },
     // A requirements proposal: the PM makes it, a panel of agent judges rules concurrently, and
     // the owner rules last. The PM reviewer reads it as product requirements (#17).
@@ -60,8 +60,14 @@ export default {
   // A card carrying this label is an epic: no kind selects it, whatever else it carries, so Rigger
   // never pulls it (`R-SCHED-11`). No kind may select this label itself.
   epicLabel: 'type:epic',
+  // Rigger never starts a maker on a card carrying this label: a person does the work, such as a
+  // change under .claude/, which a headless maker cannot write. Its judges still run.
+  handLabels: ['hand-work'],
   provisioning: {
     'npm-ci': { run: 'npm ci', required: true },
+    // The browser suite's Chromium, at the version package-lock.json asks for. Workspaces share one
+    // download. It is not required, so a failed download never closes admission.
+    'e2e-browser': { run: 'npx playwright install chromium', timeout: 600000 },
     // The Cargo workspace lives in src-tauri/, so the build runs there. It is not required: a
     // judge provisions the pull request's head, and a head that does not compile is the work's
     // failure for the judge to rule on, not an environment failure that closes admission.

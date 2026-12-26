@@ -10,7 +10,7 @@ use textops::Revision;
 
 use crate::agent::project::SharedOpenProject;
 use crate::store::service::{AdoptionLandingError, SidecarError, SidecarStore};
-use crate::store::{adoption, project_identity, transcript};
+use crate::store::{adoption, atomic, project_identity, transcript};
 
 use super::path_confine::{confine, identity_relative};
 
@@ -179,16 +179,21 @@ pub fn land_adoption_on(
         phase_pending: bool,
     }
 
+    // Taken before the docs-map writer lock that `land_adoption_with` holds across the save below:
+    // a delivery takes the two in this order.
+    let delivered = atomic::hold_document_writes();
     let landing = SidecarStore::new(root_path)
         .land_adoption_with(doc_id, &destination, |claimed_destination| {
             adoption::mark_landing_started(&event_path, &adoption_id, claimed_destination)
                 .map_err(|error| super::document::CommandError::Io(error.to_string()))?;
-            let revision = super::document::save_document_on(
+            let revision = super::document::save_held_document_on(
+                &delivered,
                 session,
                 root.clone(),
                 claimed_destination.to_string(),
                 content,
                 false,
+                None,
             )?;
             // Keep phase durability inside the same identity-lock boundary as the file landing.
             // If map publication fails, a racing claimant cannot enter before reconciliation has
@@ -432,6 +437,74 @@ mod tests {
             .unwrap()
             .published
             .is_empty());
+    }
+
+    #[test]
+    fn an_adoption_landing_during_a_delivery_lets_both_finish() {
+        use std::sync::{mpsc, Arc, Mutex};
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a.md"), "hello\n").unwrap();
+        let root_string = root.to_string_lossy().into_owned();
+        let coordinator = Arc::new(AdoptionCoordinator::new(dir.path().join("app-data")));
+        let content = "adopted\n";
+        prepare_adoption_on(
+            &coordinator,
+            root_string.clone(),
+            "a1".into(),
+            "old.md".into(),
+            "new.md".into(),
+            SidecarStore::new(&root).mint_doc_id().to_string(),
+            false,
+            content.into(),
+            "2026-08-27T00:00:00.000Z".into(),
+        )
+        .unwrap();
+
+        // Once the delivery holds the write-hold, start the adoption, and let the delivery go on
+        // only when the adoption has reached the same hold.
+        let (adopted_tx, adopted_rx) = mpsc::channel();
+        let mut ctx = crate::agent::state::McpContext::new(root.clone(), vec![]);
+        ctx.between_read_and_write = Some(Box::new(move || {
+            let (at_hold_tx, at_hold_rx) = mpsc::channel();
+            let coordinator = Arc::clone(&coordinator);
+            let root = root_string.clone();
+            let adopted_tx = Mutex::new(adopted_tx.clone());
+            std::thread::spawn(move || {
+                crate::store::atomic::before_next_document_write_hold(move || {
+                    at_hold_tx.send(()).unwrap();
+                });
+                let landed = land_adoption_on(
+                    &coordinator,
+                    &crate::commands::project::new_session(),
+                    root,
+                    "a1".into(),
+                    content.into(),
+                );
+                adopted_tx.lock().unwrap().send(landed.is_ok()).unwrap();
+            });
+            at_hold_rx.recv().unwrap();
+        }));
+
+        let (delivered_tx, delivered_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let delivered = ctx.propose_changes(&serde_json::json!({
+                "doc": "a.md",
+                "revision": Revision::of("hello\n").as_str(),
+                "edits": [{ "range": { "offset": 0, "length": 0 }, "replacement": "brave " }],
+                "summary": "s",
+            }));
+            delivered_tx.send(delivered.is_ok()).unwrap();
+        });
+
+        // The bound only turns a deadlock into a failure; the channels above order the threads.
+        let bound = Duration::from_secs(30);
+        assert_eq!(delivered_rx.recv_timeout(bound), Ok(true), "delivery");
+        assert_eq!(adopted_rx.recv_timeout(bound), Ok(true), "adoption");
+        assert_eq!(fs::read_to_string(root.join("new.md")).unwrap(), content);
     }
 
     #[test]

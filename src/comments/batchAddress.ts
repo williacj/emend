@@ -47,6 +47,9 @@ export function severityRank(severity: string | null): number | null {
     case "high":
     case "h":
       return 2;
+    case "critical":
+    case "c":
+      return 3;
     default:
       return null;
   }

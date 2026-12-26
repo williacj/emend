@@ -35,6 +35,38 @@ section; how the engine itself works is Rigger's
 2. **Comment → AI addresses** — anchored comments any provenance, addressed by you or delegated to the agent (tracked changes + explanations).
 3. **Collaborative review** — GitHub-backed, git-invisible review: reviewers use Emend in a git-free mode, redline and suggest; the author (or the agent) addresses.
 
+## Test builds
+
+There is no release yet. CI keeps the Windows installer and the macOS app it builds, so you can try Emend without building it. **These are unsigned test builds, not releases:** nothing vouches for who made them, and they do not update themselves.
+
+### Download one
+
+1. Sign in to GitHub and open the [CI workflow's runs](https://github.com/williacj/emend/actions/workflows/ci.yml).
+2. Open a run whose `Unsigned app build` jobs built the app. Every run for a push to `main` does. A pull request's run does only when the change calls for an app build ([test plan](docs/test-plan.md) §8b).
+3. Under **Artifacts**, download `emend-unsigned-windows-<commit>` or `emend-unsigned-macos-<commit>`. GitHub delivers a `.zip` and deletes the artifact after 30 days.
+
+`<commit>` is the commit that was built. On a pull request run it is GitHub's merge of the branch into `main`, not the branch's head.
+
+With the GitHub CLI, `gh run download <run-id> --repo williacj/emend --pattern 'emend-unsigned-*'` downloads and unzips both.
+
+### Open it the first time
+
+**Windows.** Unzip, then run the `-setup.exe` installer. Microsoft Defender SmartScreen is expected to show **Windows protected your PC**, naming an unknown publisher. Choose **More info**, then **Run anyway**. A PC with Smart App Control turned on may block the installer with no way to run it.
+
+**macOS (Apple silicon).** Unzip, unpack the app, and move it to Applications:
+
+```sh
+tar -xzf Emend.app.tar.gz
+mv Emend.app /Applications/
+```
+
+macOS is expected to refuse to open it, saying either that **“Emend” is damaged and can’t be opened** or that Apple could not verify it is free of malware. Do not move it to the Trash. If you trust the run you downloaded it from, remove the download quarantine mark and open it:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Emend.app
+open /Applications/Emend.app
+```
+
 ## Development
 
 Emend is a [Tauri 2](https://tauri.app) desktop app: a Rust backend (`src-tauri/`) with a React + TypeScript + Vite frontend (`src/`). Module homes are defined in [`docs/tech-design.md`](docs/tech-design.md) §3.1.

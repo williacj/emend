@@ -13,6 +13,7 @@ use tempfile::TempDir;
 
 use emend_lib::agent::birth::{DocumentBirthNotice, DocumentBirthObserver};
 use emend_lib::agent::mcp::ProjectMcpServer;
+use emend_lib::store::service::SidecarStore;
 
 mod common;
 use common::mcp_call_ok;
@@ -73,6 +74,45 @@ fn a_created_document_over_the_wire_reaches_the_app_as_one_birth_notice() {
     assert_eq!(
         seen[0].size,
         "# Outline\n\nOnce upon a time.\n".len() as u64
+    );
+}
+
+/// #289: a refused `create_document` over the wire leaves the existing file and the sidecar map as
+/// they were, and raises no birth notice — so the app opens no tab and shows no card.
+#[test]
+fn a_create_document_over_an_existing_file_is_refused_and_leaves_no_trace() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("notes.md"), "the author's words\n").unwrap();
+    let observer = RecordingBirthObserver::new();
+    let server = ProjectMcpServer::open_observing_births(
+        dir.path(),
+        Arc::clone(&observer) as Arc<dyn DocumentBirthObserver>,
+    )
+    .expect("bind the project's MCP server");
+    let token = server.mcp_server().token;
+
+    let response = mcp_call_ok(
+        server.local_addr(),
+        &token,
+        "create_document",
+        json!({ "path": "notes.md", "content": "an agent replacement\n" }),
+    );
+
+    let message = response["error"]["message"]
+        .as_str()
+        .expect("the call is refused");
+    assert!(message.contains("notes.md"), "{message}");
+    assert!(message.contains("a file already exists"), "{message}");
+    assert_eq!(
+        std::fs::read(dir.path().join("notes.md")).unwrap(),
+        b"the author's words\n"
+    );
+    assert!(observer.seen().is_empty());
+    assert_eq!(
+        SidecarStore::new(dir.path())
+            .doc_id_for_path("notes.md")
+            .unwrap(),
+        None
     );
 }
 

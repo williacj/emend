@@ -6114,8 +6114,10 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
       "false",
     );
 
+    // The bytes land before the rename, so the file holds them whenever it is seen at its new path.
+    // Written afterwards, the writer's own truncate could be what the moved tab reads.
+    project.overwrite("# Bytes read from the destination\n");
     renameSync(join(project.root, "notes.md"), join(project.root, "moved.md"));
-    project.overwrite("# Bytes read from the destination\n", "moved.md");
 
     const movedTab = page.getByRole("tab", { name: /moved\.md/ });
     await expect(movedTab).toHaveAttribute("aria-selected", "true");
@@ -6128,6 +6130,35 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     );
     await expect(rail.getByRole("treeitem", { name: "notes.md" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Missing on disk/ })).toHaveCount(0);
+  });
+
+  test("a file moved while its writer is still writing offers the finished bytes on Reload", async ({
+    page,
+  }) => {
+    project = createFixtureProject("# Before the move\n");
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setExternalChangePollMs(1_000));
+    await page.evaluate((root) => window.__EMEND_E2E__?.openProjectFolder(root), project.root);
+
+    const rail = page.getByRole("complementary", { name: "Project files" });
+    await rail.getByRole("treeitem", { name: "notes.md" }).click();
+    await expect(visibleEditor(page)).toContainText("Before the move");
+
+    // The writer has emptied the file and not yet filled it, and stays there until the moved tab
+    // has read it.
+    renameSync(join(project.root, "notes.md"), join(project.root, "moved.md"));
+    project.overwrite("", "moved.md");
+    const movedTab = page.getByRole("tab", { name: /moved\.md/ });
+    await expect(movedTab).toHaveAttribute("aria-selected", "true");
+    await expect(visibleEditor(page)).toHaveText("");
+
+    project.overwrite("# Bytes read from the destination\n", "moved.md");
+    await expect(page.getByText("This file changed outside the editor")).toBeVisible();
+    await page.getByRole("button", { name: "Reload" }).click();
+
+    await expect(visibleEditor(page)).toContainText("Bytes read from the destination");
+    await expect(movedTab).toHaveAttribute("data-dirty", "false");
+    expect(project.readSaved("moved.md")).toBe("# Bytes read from the destination\n");
   });
 
   test("a real directory rename carries an open descendant and its expanded folder", async ({

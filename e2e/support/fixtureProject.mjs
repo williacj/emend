@@ -44,10 +44,27 @@ async function bounded(work, budgetMs, describeStall) {
   }
 }
 
-/** The entries still in `root`, naming what a stalled removal was unable to delete. */
+/** Every file under `dir`, and every directory holding none, as paths relative to `root`. */
+function survivingPaths(root, dir = root) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    const relative = path.relative(root, full);
+    if (!entry.isDirectory()) return [relative];
+    try {
+      const inside = survivingPaths(root, full);
+      return inside.length > 0 ? inside : [`${relative}${path.sep}`];
+    } catch (error) {
+      // Gone since it was listed: the removal still running took it.
+      if (error?.code === "ENOENT") return [];
+      return [`${relative}${path.sep} (unreadable: ${error?.code ?? error?.message})`];
+    }
+  });
+}
+
+/** The paths still under `root`, naming what a stalled removal was unable to delete. */
 function describeEntries(root) {
   try {
-    const entries = readdirSync(root);
+    const entries = survivingPaths(root);
     if (entries.length === 0) return "(none)";
     const shown = entries.slice(0, REPORTED_ENTRIES).join(", ");
     return entries.length > REPORTED_ENTRIES ? `${shown} (${entries.length} total)` : shown;
@@ -65,7 +82,8 @@ function describeEntries(root) {
  * and a single `rm` call that never settles are bounded, so neither can spin unobserved (#1554).
  */
 async function removeDirectory(root, budgetMs) {
-  const deadline = Date.now() + budgetMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + budgetMs;
   let attempts = 0;
   let lastCode = "none";
   const stalled = () =>
@@ -77,11 +95,25 @@ async function removeDirectory(root, budgetMs) {
     try {
       // Each pass is bounded by what is left of the budget: `rm` retries this race internally too,
       // so a pass can spin inside one call and never come back to the loop's own deadline check.
-      await bounded(
-        rm(root, { recursive: true, force: true }),
-        Math.max(deadline - Date.now(), 0),
-        stalled,
+      const pass = rm(root, { recursive: true, force: true });
+      let overdue = false;
+      // A pass the budget gave up on keeps running. If it goes on to finish, say how long the
+      // removal took: that tells a slow removal from one that never ends.
+      pass.then(
+        () => {
+          if (!overdue) return;
+          console.warn(
+            `fixture cleanup: directory removal completed after ${Date.now() - startedAt}ms, ` +
+              `past its ${budgetMs}ms budget [root ${root}]`,
+          );
+        },
+        // A late failure is not a completion; `bounded` already handles the rejection.
+        () => {},
       );
+      await bounded(pass, Math.max(deadline - Date.now(), 0), () => {
+        overdue = true;
+        return stalled();
+      });
       return;
     } catch (error) {
       // The stall report carries no `code`, so it leaves by this same door, unretried.

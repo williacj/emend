@@ -1112,6 +1112,7 @@ describe("editor/TabbedEditor — dirty-close guard", () => {
         "a.md",
         expect.stringContaining("unsaved"),
         true,
+        "blake3:x",
       ),
     );
     await waitFor(() => expect(screen.queryByRole("tab")).not.toBeInTheDocument());
@@ -2176,6 +2177,7 @@ describe("editor/TabbedEditor — external path transitions", () => {
         "archive/a.md",
         "unsaved move\n# drafts/a.md\n",
         true,
+        "blake3:x",
       ),
     );
     expect(saveDocumentMock.mock.calls.some(([, path]) => path === "drafts/a.md")).toBe(false);
@@ -3274,6 +3276,7 @@ describe("editor/TabbedEditor — untitled document adoption (D12, FR-ED-8, #137
         moved,
         `${initial} after move`,
         true,
+        "blake3:new",
       ),
     );
     expect(saveDocumentMock.mock.calls.some(([, path]) => path === adopted)).toBe(false);
@@ -3305,7 +3308,7 @@ describe("editor/TabbedEditor — untitled document adoption (D12, FR-ED-8, #137
       ctrlKey: !/Mac/.test(navigator.platform),
     });
     await waitFor(() => expect(screen.getByRole("tab", { name: adopted })).toHaveAttribute("data-dirty", "false"));
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", adopted, saved, true);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", adopted, saved, true, "blake3:new");
     saveDocumentMock.mockClear();
 
     act(() => ref.current?.applyCompletedGeneration(generation([moved], [move(adopted, moved)])));
@@ -3337,7 +3340,7 @@ describe("editor/TabbedEditor — untitled document adoption (D12, FR-ED-8, #137
       ctrlKey: !/Mac/.test(navigator.platform),
     });
     await waitFor(() => expect(saveDocumentMock).toHaveBeenCalledWith(
-      "/project", destination, saved, true,
+      "/project", destination, saved, true, undefined,
     ));
     expect(saveDocumentMock.mock.calls.some(([, path]) => path === adopted)).toBe(false);
   });
@@ -3669,6 +3672,7 @@ describe("editor/TabbedEditor — untitled document adoption (D12, FR-ED-8, #137
         "drafts/crlf.md",
         `${crlfBuffer}third line`,
         true,
+        expect.any(String),
       ),
     );
   });
@@ -3735,6 +3739,7 @@ describe("editor/TabbedEditor — untitled document adoption (D12, FR-ED-8, #137
       destination,
       "OUTSIDE WRITER",
       true,
+      expect.any(String),
     ));
     expect(await screen.findByText("The version from disk is here, but it isn’t saved")).toBeInTheDocument();
     expect(activeTextboxView()).toBe(retainedView);
@@ -3767,6 +3772,7 @@ describe("editor/TabbedEditor — untitled document adoption (D12, FR-ED-8, #137
       destination,
       "OUTSIDE WRITER + local note",
       true,
+      expect.any(String),
     ));
     await waitFor(() => expect(screen.queryByText("The version from disk is here, but it isn’t saved")).not.toBeInTheDocument());
     expect(activeTextboxView()).toBe(retainedView);
