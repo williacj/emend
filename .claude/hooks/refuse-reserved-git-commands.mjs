@@ -1075,7 +1075,7 @@ const MUTATIONS_OF_A_PROJECT_ITEM = new Set(['deleteProjectCard', 'deleteProject
 const PULL_REQUEST_ID = /^(?:PR_|MDExOlB1bGxSZXF1ZXN0)/;
 const ISSUE_ID = /^(?:I_|MDU6SXNzdW)/;
 const QUERY_BEGINNINGS = new Set(['{', 'fragment', 'query', 'subscription']);
-const GRAPHQL_TOKEN = /"""(?:\\"""|[^])*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*|[A-Za-z_][A-Za-z0-9_]*|[^\s]/g;
+const GRAPHQL_TOKEN = /"""(?:\\"""|[^])*?"""|"(?:\\.|[^"\\\n])*"|#[^\n\r]*|[A-Za-z_][A-Za-z0-9_]*|[^\s]/g;
 
 /**
  * Whether the shell adds to this query outside all its braces, where another operation may stand. A
@@ -1095,6 +1095,33 @@ function expandsBetweenOperations(value) {
   return false;
 }
 
+/**
+ * Whether these tokens hold a mutation operation, and the names they select as fields. An alias, an
+ * argument, a variable, a directive and the name of an operation or fragment are none of those.
+ */
+function operationsAndFields(tokens) {
+  let braces = 0;
+  let parentheses = 0;
+  let mutates = false;
+  const fields = [];
+  tokens.forEach((token, at) => {
+    const before = tokens[at - 1];
+    if (token === '{') braces++;
+    else if (token === '}') braces--;
+    else if (token === '(') parentheses++;
+    else if (token === ')') parentheses--;
+    else if (parentheses > 0) return;
+    else if (braces > 0) {
+      // `.` ends the `...` of a fragment spread, and a name before `:` is an alias.
+      if (before !== '.' && before !== '@' && tokens[at + 1] !== ':') fields.push(token);
+    } else if (token === 'mutation') {
+      // An operation type begins a definition, or follows its description.
+      mutates ||= before === undefined || before === '}' || before.startsWith('"');
+    }
+  });
+  return { mutates, fields };
+}
+
 /** Rule on the GraphQL a request sends, given its fields. Only what is written on the line is known. */
 function graphqlObjection({ fields, input, unresolved }) {
   if (input) return couldNotCheckRequest('its GraphQL query is in a file or on standard input');
@@ -1104,9 +1131,14 @@ function graphqlObjection({ fields, input, unresolved }) {
     return couldNotCheckRequest('its GraphQL query is in a file or on standard input');
   }
 
-  const tokens = queries.flatMap(({ value }) => asWritten(value).match(GRAPHQL_TOKEN) ?? []);
-  const names = new Set(tokens);
-  const mutates = names.has('mutation');
+  // GraphQL ignores commas and comments.
+  const documents = queries.map(({ value }) =>
+    (asWritten(value).match(GRAPHQL_TOKEN) ?? []).filter((token) => token !== ',' && !token.startsWith('#')),
+  );
+  const tokens = documents.flat();
+  const operations = documents.map(operationsAndFields);
+  const names = new Set(operations.flatMap(({ fields: selected }) => selected));
+  const mutates = operations.some((operation) => operation.mutates);
   const some = (mutations) => mutates && [...mutations].some((name) => names.has(name));
   if (some(MUTATIONS_OF_A_PULL_REQUEST)) return API_EDIT;
   const mayNameAPullRequest = some(MUTATIONS_OF_AN_ISSUE_OR_PULL_REQUEST);
@@ -1117,7 +1149,7 @@ function graphqlObjection({ fields, input, unresolved }) {
   ];
   if (mayNameAPullRequest && ids.some((id) => PULL_REQUEST_ID.test(id))) return API_EDIT;
 
-  const begins = tokens.find((token) => !token.startsWith('#'));
+  const [begins] = tokens;
   const mayMutate = ({ value }) => (mutates ? isExpanded(value) : expandsBetweenOperations(value));
   if (queries.some(mayMutate) || (!mutates && !QUERY_BEGINNINGS.has(begins))) {
     return couldNotCheckRequest('the shell works out some of its GraphQL query, so write the query out');

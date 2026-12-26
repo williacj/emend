@@ -1140,6 +1140,14 @@ const GRAPHQL_EDITS = [
   "gh api graphql -f query='mutation($id: ID!) { addAssigneesToAssignable(input: {assignableId: $id, assigneeIds: []}) { clientMutationId } }' -f id=PR_x",
   "gh api graphql -f query='mutation { addProjectV2ItemById(input: {projectId: \"PVT_x\", contentId: \"MDExOlB1bGxSZXF1ZXN0MQ==\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { clearLabelsFromLabelable(input: {labelableId: \"\"\" PR_x \"\"\"}) { clientMutationId } }'",
+  // An alias, a fragment, a description or a comment does not hide the field or the operation.
+  "gh api graphql -f query='mutation { addComment: updatePullRequest(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { a , # c\n: , updatePullRequest(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { ...on } fragment on on Mutation { updatePullRequest(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { ... on Mutation { updatePullRequest(input: {}) { clientMutationId } } }'",
+  "gh api graphql -f query='mutation { ... @include(if: true) { updatePullRequest(input: {}) { clientMutationId } } }'",
+  "gh api graphql -f query='\"d\" mutation { updatePullRequest(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query='# c\rmutation { updatePullRequest(input: {}) { clientMutationId } }'",
 ];
 
 const API_READS = [
@@ -1163,6 +1171,10 @@ const API_READS = [
   "gh api -p PATCH repos/williacj/emend/pulls/5 -q '-f title=x'",
   "gh api graphql -f query='query { viewer { login } }'",
   "gh api graphql -f query='{ updatePullRequest: viewer { login } }'",
+  // Aliases, operation names, variables and directives are not operation types or invoked fields.
+  "gh api graphql -f query='query { mutation: viewer { login } updatePullRequest: viewer { login } }'",
+  "gh api graphql -f query='query mutation { updatePullRequest: viewer { login } }'",
+  "gh api graphql -f query='query Q($mutation: Int) @mutation { viewer { ...mutation } } fragment mutation on User { login }'",
   "gh api graphql -F n=$PR -f owner=\"$OWNER\" -f query='query($n: Int!, $owner: String!) { repository(owner: $owner, name: \"emend\") { pullRequest(number: $n) { title } } }'",
   "gh api graphql -f query=\"query { repository(owner: \\\"$OWNER\\\", name: \\\"emend\\\") { id } }\"",
   "gh api graphql -f query='query { search(query: \"mutation updatePullRequest\", type: ISSUE, first: 1) { issueCount } }'",
@@ -1215,6 +1227,10 @@ const OTHER_API_WRITES = [
   "gh api graphql -f query='mutation { updateProjectV2ItemFieldValue(input: {itemId: \"PVTI_x\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { addLabelsToLabelable(input: {labelableId: \"I_x\", labelIds: [\"LA_x\"]}) { clientMutationId } }'",
   "gh api graphql -f query='mutation($id: ID!) { addProjectV2ItemById(input: {projectId: \"PVT_x\", contentId: $id}) { clientMutationId } }' -f id=I_x",
+  // The names of editing mutations where they are not the field a mutation invokes.
+  "gh api graphql -f query='mutation { updatePullRequest: addComment(input: {subjectId: \"PR_x\", body: \"x\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation updatePullRequest($requestReviews: String!) { addLabelsToLabelable: addComment(input: {subjectId: \"PR_x\", body: $requestReviews}) { deleteProjectCard: clientMutationId } }' -f requestReviews=x",
+  "gh api graphql -f query='mutation { ...updatePullRequest } fragment updatePullRequest on Mutation { addComment(input: {subjectId: \"PR_x\", body: \"x\"}) { clientMutationId } }'",
 ];
 
 // 9 is an issue in the stand-in's answers.
