@@ -2900,7 +2900,7 @@ mod fold_properties {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
+        #![proptest_config(crate::property_cases::property_config(512))]
 
         // fold never panics on arbitrary (including malformed/dangling/cyclic-ish)
         // input — the whole point of buffer-until-parent + unknown-skip is that

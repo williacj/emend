@@ -28,7 +28,8 @@
     "test:scripts": "cd scripts && node --test",
     "test:scripts:ci": "npm run test:scripts -- --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./node-test-results-reporter.mjs --test-reporter-destination=stdout",
     "test:e2e": "playwright test",
-    "test:e2e:ci": "playwright test --grep-invert @quarantine"
+    "test:e2e:ci": "playwright test --grep-invert @quarantine",
+    "test:e2e:quarantined": "node scripts/run-quarantined-e2e.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.10.4",
