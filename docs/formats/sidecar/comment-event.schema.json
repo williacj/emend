@@ -3,7 +3,7 @@
   "$id": "https://emend.local/formats/sidecar/comment-event.schema.json",
   "schema_version": 1,
   "title": "Emend comment event",
-  "description": "One line of a `.emend/comments/<document-uuid>/<author>.jsonl` append-only event log (TD-4; `<document-uuid>` is the document's UUID from `.emend/docs.json`).Thread state is the causal fold of these events (test-plan P5): `create` starts a new thread whose id *is* this event's own `id`; `reply`/`revise`/`withdraw`/`resolve`/`reopen`/`re_anchor`/`address`/`link_changes`/`decide_linked_change` act on the thread named (transitively, via `parent_id`) by the event that `parent_id` references. `revise` and `withdraw` directly target the comment or reply named by `parent_id` and only apply when `author` matches that target's author (D24). `publish` directly names a root comment in `parent_id` and records that it reached an external review audience (D20/J10); the publication fact survives later withdrawal. `parent_id` is absent/null only for `create`. `address`/`address_stopped`/`address_failed`/`link_changes`/`decide_linked_change` (P2a-19, FR-CMT-2/7; `address_stopped`/`address_failed` added by issue #1381) are the \"Address with AI\" pending/conclusion/delivery/decision events: `address` starts a run (`addressed — pending review`), and — since issue #1778 — carries `started`, whether *this event itself* is genuine per-thread start evidence (`true` for the single-thread path; `false` for a batch's own per-thread dispatch, which cannot observe real per-thread progress yet) — absent on events written before this field existed, which always meant `true`; `address_stopped`/`address_failed` conclude a run that ended without delivering (stopped by the user, failed/crashed, or reconciled as failed because no live run answers to it any more) — each matched against its named pending run without clearing another, a no-op otherwise; `link_changes` lands its tracked-change delivery; `decide_linked_change` records a linked change's accept/reject outcome, which drives whether the thread auto-resolves or reopens. An unrecognized `type` value is forward-compatible by design (P5: unknown event types are skipped by the fold, not rejected) — this schema only checks the envelope fields for it, matching the drift tolerance of `docs/formats/provider-contract`'s stream-event schemas.",
+  "description": "One line of a `.emend/comments/<document-uuid>/<author>.jsonl` append-only event log (TD-4; `<document-uuid>` is the document's UUID from `.emend/docs.json`).Thread state is the causal fold of these events (test-plan P5): `create` starts a new thread whose id *is* this event's own `id`; `reply`/`revise`/`withdraw`/`resolve`/`dismiss`/`reopen`/`re_anchor`/`address`/`link_changes`/`decide_linked_change` act on the thread named (transitively, via `parent_id`) by the event that `parent_id` references. `revise` and `withdraw` directly target the comment or reply named by `parent_id` and only apply when `author` matches that target's author (D24). `publish` directly names a root comment in `parent_id` and records that it reached an external review audience (D20/J10); the publication fact survives later withdrawal. `resolve` and `dismiss` are the two closure outcomes and `reopen` is the inverse of both (D25/D28, TD-32): a thread has at most one current outcome, the later closure in fold order wins, and a closure applied while a linked change is undecided is skipped. `dismiss` applies whoever wrote it: unlike `revise`/`withdraw`, its `author` need not match the thread's author. `dismissal_note` directly names a `dismiss` event in `parent_id` and carries the optional note on that dismissal. `parent_id` is absent/null only for `create`. `address`/`address_stopped`/`address_failed`/`link_changes`/`decide_linked_change` (P2a-19, FR-CMT-2/7; `address_stopped`/`address_failed` added by issue #1381) are the \"Address with AI\" pending/conclusion/delivery/decision events: `address` starts a run (`addressed — pending review`), and — since issue #1778 — carries `started`, whether *this event itself* is genuine per-thread start evidence (`true` for the single-thread path; `false` for a batch's own per-thread dispatch, which cannot observe real per-thread progress yet) — absent on events written before this field existed, which always meant `true`; `address_stopped`/`address_failed` conclude a run that ended without delivering (stopped by the user, failed/crashed, or reconciled as failed because no live run answers to it any more) — each matched against its named pending run without clearing another, a no-op otherwise; `link_changes` lands its tracked-change delivery; `decide_linked_change` records a linked change's accept/reject outcome, which drives whether the thread auto-resolves or reopens. An unrecognized `type` value is forward-compatible by design (P5: unknown event types are skipped by the fold, not rejected) — this schema only checks the envelope fields for it, matching the drift tolerance of `docs/formats/provider-contract`'s stream-event schemas.",
   "type": "object",
   "required": ["schema_version", "id", "author", "timestamp", "type"],
   "properties": {
@@ -15,12 +15,12 @@
     },
     "parent_id": {
       "type": ["string", "null"],
-      "description": "The thread-or-reply this event acts on. Only null for `create`."
+      "description": "The thread-or-reply this event acts on, or the `dismiss` event a `dismissal_note` belongs to. Only null for `create`."
     },
     "author": { "type": "string", "minLength": 1 },
     "timestamp": {
       "type": "integer",
-      "description": "Milliseconds since the Unix epoch, stamped by the author's own clock. Cross-machine clock skew is expected — folds order by (timestamp, id) with buffer-until-parent, never by file-arrival order."
+      "description": "Milliseconds since the Unix epoch, stamped by the author's own clock. Cross-machine clock skew is expected — folds order by (timestamp, id) with buffer-until-parent, never by file-arrival order. A writer appending `resolve`, `dismiss`, `dismissal_note`, `reopen`, `link_changes` or `decide_linked_change` stamps the later of its own clock and one millisecond past the newest timestamp of any event it holds for that thread, events the fold skipped included, so the event sorts after everything its writer held (TD-32)."
     },
     "type": { "type": "string" }
   },
@@ -94,10 +94,44 @@
       }
     },
     {
+      "if": { "required": ["type"], "properties": { "type": { "const": "dismiss" } } },
+      "then": {
+        "required": ["parent_id"],
+        "properties": {
+          "parent_id": {
+            "type": "string",
+            "description": "Root comment id of the thread this event closes as dismissed: considered, not accepted, nothing changed (D25, FR-CMT-14). It closes the whole thread, never one reply: naming a reply closes that reply's thread, as `resolve` does. The event carries no note of its own; see `dismissal_note`."
+          }
+        }
+      }
+    },
+    {
+      "if": { "required": ["type"], "properties": { "type": { "const": "dismissal_note" } } },
+      "then": {
+        "required": ["parent_id", "body"],
+        "properties": {
+          "parent_id": {
+            "type": "string",
+            "description": "Id of the `dismiss` event this note belongs to, not the thread's root. A note that names anything else is skipped."
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The note, in the words of this event's `author`. The last note in (timestamp, id) order is the one shown."
+          }
+        }
+      }
+    },
+    {
       "if": { "required": ["type"], "properties": { "type": { "const": "reopen" } } },
       "then": {
         "required": ["parent_id"],
-        "properties": { "parent_id": { "type": "string" } }
+        "properties": {
+          "parent_id": {
+            "type": "string",
+            "description": "Root comment id of the closed thread a person reopened by hand (D28, FR-CMT-19). A thread that reopens because a linked change was rejected carries no `reopen` event: the fold derives that from `decide_linked_change`."
+          }
+        }
       }
     },
     {
