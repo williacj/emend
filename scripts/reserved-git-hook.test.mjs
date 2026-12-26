@@ -1,6 +1,6 @@
 // ABOUTME: Drives the real .claude/hooks/refuse-reserved-git-commands.mjs with PreToolUse payloads on stdin.
 // ABOUTME: Proves it refuses the git and gh spellings AGENTS.md reserves to the owner and lets ordinary ones through.
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -616,21 +616,39 @@ if (!windows || basename(process.execPath).toLowerCase() === "gh.exe") {
 }
 `;
 
+// Windows can hold an .exe for a moment after it exits, so removing one is retried.
+const REMOVE_EXECUTABLE = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
+
+let standIn;
+after(() => {
+  if (standIn) rmSync(dirname(standIn), REMOVE_EXECUTABLE);
+});
+
+/**
+ * The node.exe each stand-in `gh.exe` links to. It is a copy, because Node 20 cannot delete a link to
+ * the node.exe running these tests. It is one copy, already run once, because Windows may take seconds
+ * to start an .exe it has not seen, and the hook gives `gh` only a few.
+ */
+function standInExecutable() {
+  if (!standIn) {
+    standIn = join(mkdtempSync(join(tmpdir(), "emend-gh-copy-")), "node.exe");
+    copyFileSync(process.execPath, standIn);
+    assert.equal(spawnSync(standIn, ["--version"]).status, 0);
+  }
+  return standIn;
+}
+
 /** Puts a stand-in `gh` first on PATH. Windows runs only an .exe by name, so there it is node itself. */
 function installGh(t, env, pulls) {
   const directory = mkdtempSync(join(tmpdir(), "emend-gh-stub-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, REMOVE_EXECUTABLE));
   writeFileSync(join(directory, "pulls.json"), JSON.stringify(pulls));
   const pathName = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
   const stubbed = { ...env, [pathName]: `${directory}${delimiter}${env[pathName]}` };
   if (process.platform === "win32") {
     const preload = join(directory, "stub.cjs");
     writeFileSync(preload, GH_STUB);
-    try {
-      linkSync(process.execPath, join(directory, "gh.exe"));
-    } catch {
-      copyFileSync(process.execPath, join(directory, "gh.exe"));
-    }
+    linkSync(standInExecutable(), join(directory, "gh.exe"));
     stubbed.NODE_OPTIONS = `--require "${preload.replaceAll("\\", "/")}"`;
   } else {
     writeFileSync(join(directory, "gh"), `#!${process.execPath}\n${GH_STUB}`, { mode: 0o755 });
