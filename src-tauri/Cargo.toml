@@ -70,6 +70,11 @@ reqwest = { version = "0.13.4", default-features = false, features = ["blocking"
 # TD-3's embedded Git backend. HTTPS and OpenSSL are vendored so packaged macOS builds do not
 # link a developer-machine dylib (SPIKE-2); the same library serves local repository operations.
 git2 = { version = "=0.20.4", default-features = false, features = ["https", "vendored-libgit2", "vendored-openssl"] }
+# TD-8 checkpoint: libgit2's object-fsync option (tech-design §3.2c (2) step 5), which `git2` does
+# not wrap. The version is the one `git2` above already links.
+libgit2-sys = { version = "0.18", default-features = false }
+# TD-8 checkpoint: the digest of the index bytes validated before publishing (tech-design §3.2c).
+sha2 = "0.10"
 # Cross-platform child process-group spawn/kill (P2a-15, TD-5 "stop = kill child process group") —
 # POSIX process group on Unix, job object on Windows, via one `std::process::Command` extension
 # rather than hand-rolled per-OS signal/job-object code.
