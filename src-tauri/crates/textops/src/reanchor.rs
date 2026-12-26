@@ -652,7 +652,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(128))]
+        #![proptest_config(crate::property_cases::property_config(128))]
 
         // A uniquely-occurring span, moved behind arbitrary filler that shares no
         // tokens with it, is always found and placed at its exact new position —

@@ -771,7 +771,7 @@ mod properties {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
+        #![proptest_config(crate::property_cases::property_config(512))]
 
         // Clean domain (P6 happy path, TD-11 base case): a batch whose live text and
         // replacements carry no delimiters always delivers whole, and the delivered

@@ -1,0 +1,101 @@
+# ABOUTME: The daily run (test-plan §8b): what pull request and push runs leave out, on both shipped OSes.
+# ABOUTME: Property suites at full iteration count and the quarantined e2e cases. Never a required check.
+# Third-party actions are pinned to commit SHAs, as in ci.yml.
+
+name: Daily
+
+on:
+  schedule:
+    # A scheduled workflow runs on the default branch, `main`. Times are UTC.
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# ggml's CMake project independently auto-detects sccache; see ci.yml.
+env:
+  GGML_CCACHE: "OFF"
+
+jobs:
+  daily:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    name: Daily (${{ matrix.os }})
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable @ 2026-07-09
+        with:
+          toolchain: 1.97.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Provision Windows Whisper tools
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: ./scripts/provision-whisper-windows.ps1
+
+      - name: Verify macOS Whisper tools
+        if: matrix.os == 'macos-latest'
+        run: |
+          cmake --version
+          clang_dir="$(dirname "$(dirname "$(xcrun --find clang)")")/lib"
+          test -f "$clang_dir/libclang.dylib"
+          echo "LIBCLANG_PATH=$clang_dir" >> "$GITHUB_ENV"
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        id: deps
+        run: npm ci
+
+      # The whole workspace, so no property test can be left out by a name filter. A failing
+      # property prints its minimal failing input, and the step fails.
+      - name: Cargo test
+        env:
+          PROPTEST_CASES: "10000"
+          # proptest's cap on `prop_assume!` rejects does not scale with the case count. This keeps
+          # its default ratio of 1024 rejects to 256 cases.
+          PROPTEST_MAX_GLOBAL_REJECTS: "40000"
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --no-fail-fast
+
+      - name: Install Playwright Chromium
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npx playwright install chromium
+
+      - name: Pre-build the headless test driver
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: cargo build --manifest-path src-tauri/Cargo.toml -p test-driver
+
+      - name: Quarantined e2e cases
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        env:
+          EMEND_E2E_DIAGNOSTICS_DIR: ${{ runner.temp }}/e2e-diagnostics
+        run: npm run test:e2e:quarantined
+
+      - name: Upload Playwright report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: daily-playwright-report-${{ matrix.os }}
+          path: |
+            playwright-report/
+            test-results/
+            ${{ runner.temp }}/e2e-diagnostics/
+          retention-days: 7

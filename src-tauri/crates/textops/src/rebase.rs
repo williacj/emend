@@ -362,7 +362,7 @@ mod properties {
     use super::tests::revedit;
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
+        #![proptest_config(crate::property_cases::property_config(512))]
 
         // P6, untouched half: a proposal edit over segment C survives whatever concurrent
         // edits do to segments A/B/D/E (never C) — mirrors anchor.rs's P2 exact-mapping
