@@ -38,6 +38,8 @@ const MIRROR_PUSHES = [
   // Bash removes a backslash and the line feed after it.
   "git \\\n  push --mirror origin",
   "git push --mir\\\nror origin",
+  "git -C $(git rev-parse --show-toplevel) push --mirror origin",
+  "git push $'--mirror' origin",
 ];
 
 const PRUNING_PUSHES = [
@@ -58,6 +60,9 @@ const REF_DELETIONS = [
   "git update-ref -0d refs/heads/x",
   "git update-ref -d refs/remotes/origin/x",
   "git update-ref -m '> quoted' -d refs/heads/x",
+  "git update-ref $'-d' refs/heads/x",
+  `git update-ref $(echo refs/heads/x) ${ZERO}`,
+  `git update-ref -m \${WHY:-a reason} refs/heads/x ${ZERO}`,
   // Git deletes a ref whose new value is the null object id.
   `git update-ref refs/heads/x ${ZERO}`,
   `git update-ref -m 'a reason' refs/heads/x ${ZERO} ${SHA}`,
@@ -119,6 +124,25 @@ const HOOKS_PATH_SETTINGS = [
   "git config --file>/dev/null .git/config core.hooksPath x",
   "git 2>/dev/null config core.hooksPath x",
   "git config \\\n  core.hooksPath x",
+  // An expansion is part of the word it stands in, whatever blanks, quotes and operators it holds.
+  "git config --file $(git rev-parse --git-dir)/config core.hooksPath x",
+  "git config --file `git rev-parse --git-dir`/config core.hooksPath x",
+  "git config --file `echo \\`echo a b\\``/config core.hooksPath x",
+  "git config --file $(cd a && pwd)/config core.hooksPath x",
+  "git config --file $( (cd a; pwd) )/config core.hooksPath x",
+  "git config --file $(dirname \"$(echo 'a )')\")/config core.hooksPath x",
+  "git config --file $(cat 2>/dev/null <in.txt)/config core.hooksPath x",
+  "git config --file $((1 + 2)) core.hooksPath x",
+  "git config --file ${DIR:-a b}/config core.hooksPath x",
+  "git config --file ${DIR:-'a }' \"b\" $(echo c d)} core.hooksPath x",
+  "git config --file \"${DIR:-\"a b\"}/config\" core.hooksPath x",
+  "git config --file <(echo a b) core.hooksPath x",
+  "git -C $(git rev-parse --show-toplevel) config core.hooksPath x",
+  "bash -c 'git config --file $(git rev-parse --git-dir)/config core.hooksPath x'",
+  "git config $'core.hooksPath' x",
+  "git config $'core.\\x68ooksPath' x",
+  "git config core.$\"hooksPath\" x",
+  "git config core.hooksPath $'<x'",
 ];
 
 const HOOKS_PATH_REMOVALS = [
@@ -168,6 +192,15 @@ const ORDINARY_COMMANDS = [
   "git commit -m 'refuse --mirror, --prune and core.hooksPath'",
   "git commit -am message",
   "git commit -m '-n > -n'",
+  "git commit -m $'it\\'s done'",
+  "git commit -m $'a subject\\n\\n--no-verify is reserved'",
+  "git commit -m $\"--no-verify is reserved\"",
+  "git commit -m \"$(cat <<'EOF'\nit's -n > x (or --no-verify\nEOF\n)\"",
+  "git push origin $(git branch --show-current)",
+  "git push origin ${BRANCH:-a b}",
+  "git branch $'topic' $(git rev-parse HEAD)",
+  "git -C $(git rev-parse --show-toplevel) config user.name core.hooksPath",
+  "awk \"{ print \\$1 }\" in.txt",
   "git commit -m'> -n' -a",
   "git commit -m \\>-n",
   "git commit '--author=n <n@example.com>' -m x",
@@ -206,6 +239,10 @@ const HOOKS_PATH_READS = [
   "git config core.hooksPath \\\n  2>/dev/null",
   // `eval` drops the quotes and reads its argument again, so there the `<` is a redirection.
   "eval git config core.hooksPath '<x'",
+  "git config --file $(git rev-parse --git-dir)/config core.hooksPath",
+  "git -C $(git rev-parse --show-toplevel) config core.hooksPath 2>/dev/null",
+  "HOOKS=$(git config core.hooksPath)",
+  "git config --get $'core.hooksPath'",
   "git config --global core.hooksPath",
   "git config --type=path core.hooksPath",
   "git config --default x core.hooksPath",
@@ -262,6 +299,25 @@ const OTHER_RESERVED_RESPELLINGS = [
   // An abbreviation git may reject as ambiguous hides nothing that follows it.
   "git branch --no -D x",
   "git push --re --force origin x",
+  // Bash decodes the escapes in `$'…'`, and ends its text at a null character.
+  "git push $'--force' origin x",
+  "git push $'\\x2d-force' origin x",
+  "git push $'\\x{2d}-force' origin x",
+  "git push $'\\55-force' origin x",
+  "git push $'\\u002d-force' origin x",
+  "git push $'\\U0000002d-force' origin x",
+  "git push $'--force\\0 ignored' origin x",
+  "git push $\"--force\" origin x",
+  "git push origin $'+x'",
+  "git branch $'-D' x",
+  "git commit -m $'it\\'s done' $'--no-verify'",
+  "bash -c $'git push \\'--force\\' origin x'",
+  "git push origin $(git branch --show-current):main",
+  "git push origin ${BRANCH:-a b}:main",
+  "git push -o $(echo a b) --force origin x",
+  "git branch -u $(git remote show -n) -D x",
+  // A command after an operator inside a substitution is read as a command too.
+  "echo $(true; git push -f origin x)",
   "git push --re origin +x",
   "git config --f --unset core.hooksPath",
   "git branch --del x",
