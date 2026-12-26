@@ -1,14 +1,12 @@
 // ABOUTME: Free-form severity string → display letter (P2b-5b, FR-REVIEW-2, ux-design §2's
 // ABOUTME: "colour + letter, never colour alone" chip). Distinct from `batchAddress.ts`'s
-// ABOUTME: `severityRank`, which orders severities for batch-floor filtering and deliberately
-// ABOUTME: leaves "critical" unrankable — a different question from what letter a chip shows.
+// ABOUTME: `severityRank`, which orders severities for batch-floor filtering — a different
+// ABOUTME: question from what letter a chip shows.
 import type { CommentThread } from "./types";
 
 /**
  * The ratified spellings a severity chip's four letters (`C`/`H`/`M`/`L`) recognize — the same
- * long-form spellings `severityRank` does, plus `"critical"`/`"c"` (the ranking helper leaves
- * critical unrankable by design, since it never needs comparing for a batch floor, but the
- * *display* chip has no such abstinence to keep). Keyed by the trimmed, lowercased input so every
+ * long-form and short spellings `severityRank` does. Keyed by the trimmed, lowercased input so every
  * lookup site (`severityLetter`'s guessing fallback, `batchChangeSetCard.ts`'s no-guessing chip)
  * shares one definition of "ratified" rather than each re-deriving it (review finding, #537:
  * `commentSeverity` used to filter `severityLetter`'s *output* letter, which let any unranked

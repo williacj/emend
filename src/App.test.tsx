@@ -4993,6 +4993,12 @@ describe("App — agent comments appear as they arrive (#292, FR-REVIEW-2/FR-AGE
   beforeEach(() => {
     resetAppMocks();
     stored = {};
+    // An open document absent from the project's files counts as deleted, and takes no delivery.
+    refreshProjectFilesMock.mockResolvedValue({
+      generation: 1,
+      moves: [],
+      entries: ["a.md", "b.md"].map((path) => ({ path, name: path, kind: "file", children: [], warning: null })),
+    });
     openDocumentMock.mockResolvedValue({ content: CONTENT, revision: "r1" });
     saveDocumentMock.mockResolvedValue("r2");
     loadCommentThreadsMock.mockReset().mockImplementation(async (_root: string, path: string) => stored[path] ?? []);

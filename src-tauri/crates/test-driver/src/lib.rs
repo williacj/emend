@@ -32,7 +32,7 @@ use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
 use emend_lib::commands::diagnostics::{report_render_failure_on, RenderFailureDiagnosticInput};
 use emend_lib::commands::document::{
     capture_anchor, open_document, recreate_missing_document_capability_on,
-    recreate_missing_document_on, resolve_anchor, save_document_as_on, save_document_on,
+    recreate_missing_document_on, resolve_anchor, save_document_as_on, save_document_over_on,
     AnchorPosition, CommandError,
 };
 use emend_lib::commands::project::{
@@ -82,6 +82,7 @@ struct SaveArgs {
     // omitted by a caller means the editor default, normalization on (FR-ED-2).
     #[serde(default = "normalize_on_by_default")]
     normalize_line_endings: bool,
+    base_revision: Option<String>,
 }
 
 fn normalize_on_by_default() -> bool {
@@ -1710,25 +1711,41 @@ fn serve_with_queue_in(
         adoptions,
         trace: ConnectionTrace::from_env().map(Arc::new),
     });
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => handle(stream, &state),
-            Err(_) => continue,
+    // Each request is read off the command lane: a browser holds spare connections that send
+    // nothing, and waiting on them in turn would add their bounds up ahead of a real command.
+    let (ready, lane) = std::sync::mpsc::channel();
+    let trace = state.trace.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let span = trace.as_ref().map(|trace| trace.accepted(&stream));
+            let ready = ready.clone();
+            std::thread::spawn(move || {
+                let parsed = read_request(&stream);
+                if let Some(span) = &span {
+                    span.request(&parsed);
+                }
+                // The lane only closes when the process is ending.
+                let _ = ready.send((stream, span, parsed));
+            });
         }
+    });
+    for (stream, span, parsed) in lane {
+        handle(stream, span, parsed, &state);
     }
 }
 
-fn handle(mut stream: TcpStream, state: &Arc<DriverState>) {
+/// Answers one request that has already been read, on the serial command lane.
+fn handle(
+    mut stream: TcpStream,
+    span: Option<TraceSpan>,
+    parsed: std::io::Result<(String, String, String)>,
+    state: &Arc<DriverState>,
+) {
     // The dev-mode e2e caller (`src/editor/ipc.ts`, D23) is the Vite dev server's page fetching
     // this driver's *different* origin — the browser preflights that cross-origin POST with an
     // OPTIONS request, and refuses the real response too unless it carries the same CORS headers.
     // A loopback test-only surface has no meaningful "origin" to restrict, so it allows any.
     //
-    let span = state.trace.as_ref().map(|trace| trace.accepted(&stream));
-    let parsed = read_request(&stream);
-    if let Some(span) = &span {
-        span.request(&parsed);
-    }
     let request = match parsed {
         Ok((method, _, _)) if method == "OPTIONS" => (204, String::new()),
         Ok((method, _, _)) if method != "POST" => (405, error_body("method not allowed")),
@@ -1780,7 +1797,7 @@ const TRACE_ENV: &str = "EMEND_TEST_DRIVER_TRACE";
 /// An opt-in, append-only record of every connection this driver accepts, one JSON object per line
 /// (#72). Hosted Windows e2e runs lost document actions to "Failed to fetch" or to a request that
 /// never answered, and the driver kept no evidence of either. Each connection writes three events:
-/// `accepted` (when the serial lane took it, and from which client port), `request` (what it asked
+/// `accepted` (when the driver took it, and from which client port), `request` (what it asked
 /// for, or why reading it failed), and `response` (the status sent and whether the write
 /// succeeded). Every event carries `t_ms`, milliseconds since the driver started, and
 /// `since_accept_ms`, so a stalled lane, a silent connection or a failed write can be told apart
@@ -2099,7 +2116,14 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
             Ok::<Option<AnchorPosition>, CommandError>(resolve_anchor(a.content, a.anchor))
         }),
         "/save_document" => run(body, |a: SaveArgs| {
-            save_document_on(session, a.root, a.path, a.content, a.normalize_line_endings)
+            save_document_over_on(
+                session,
+                a.root,
+                a.path,
+                a.content,
+                a.normalize_line_endings,
+                a.base_revision,
+            )
         }),
         "/save_document_as" => run(body, |a: SaveAsArgs| {
             save_document_as_on(
@@ -2571,14 +2595,10 @@ fn error_body(message: &str) -> String {
     serde_json::json!({ "kind": "DriverError", "message": message }).to_string()
 }
 
-/// How long an accepted connection may stay silent before the serial accept loop gives up on it and
-/// moves to the next one (#1554). Connections are served one at a time, so a client that opens one
-/// and sends nothing holds every later request behind it: in a traced acceptance run one such
-/// connection held the loop for 37.7 seconds while the e2e fixture teardown's `close_project`
-/// waited, and that test exhausted Playwright's 30-second bound. Chosen against the measured
-/// population — across 9,040 traced connections in four full runs, all six silent ones aside, every
-/// request-bearing connection parsed within 21ms — and against the teardown's own 8-second
-/// `close_project` budget, which one silent connection can then no longer consume.
+/// How long an accepted connection may stay silent before the driver gives up on it (#1554). In a
+/// traced acceptance run one silent connection stayed open for 37.7 seconds; across 9,040 traced
+/// connections in four full runs, all six silent ones aside, every request-bearing connection parsed
+/// within 21ms.
 const REQUEST_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long the rest of a request may take once its first line has arrived. A client that has
@@ -2743,9 +2763,9 @@ impl Write for EventResponseWriter {
     }
 }
 
-/// The serial accept loop's head-of-line bound (#1554). A real acceptance run does produce
-/// connections that are accepted and then stay silent; one held this loop for 37.7 seconds while
-/// the e2e fixture teardown's `close_project` waited behind it and the test exhausted Playwright's
+/// Head-of-line blocking (#1554, #288). A real acceptance run does produce connections that are
+/// accepted and then stay silent; one held a serial accept loop for 37.7 seconds while the e2e
+/// fixture teardown's `close_project` waited behind it and the test exhausted Playwright's
 /// 30-second bound. These cells drive the real `serve` loop over real loopback sockets.
 #[cfg(test)]
 mod head_of_line_tests {
@@ -2796,6 +2816,36 @@ mod head_of_line_tests {
             started.elapsed()
         );
         drop(silent);
+    }
+
+    /// A browser holds several spare connections open at once. A per-connection bound alone lets
+    /// their waits add up past the teardown's 8s `close_project` budget, so none of them may be
+    /// waited out before a later request is served.
+    #[test]
+    fn a_later_request_is_served_while_several_silent_connections_are_still_open() {
+        let address = start_driver();
+        let silent: Vec<TcpStream> = (0..4)
+            .map(|_| TcpStream::connect(address).expect("open a silent connection"))
+            .collect();
+
+        let mut client = TcpStream::connect(address).expect("open a later connection");
+        client
+            .set_read_timeout(Some(REQUEST_START_TIMEOUT * 8))
+            .expect("bound this client's own wait");
+        let response = request(&mut client, "/close_project");
+
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        // None of them has been timed out yet, so the request did not queue behind their reads.
+        for connection in &silent {
+            connection
+                .set_nonblocking(true)
+                .expect("poll the silent connection");
+            let answered = connection.peek(&mut [0u8; 1]);
+            assert!(
+                matches!(&answered, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+                "the later request waited for a silent connection: {answered:?}"
+            );
+        }
     }
 
     /// The silent connection is answered too, and with the status that says what happened to it —
