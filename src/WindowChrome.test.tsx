@@ -12,6 +12,7 @@ const windowCommands = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => windowCommands }));
 
+import emendGlyph from "../docs/design/icons/emend-glyph.svg";
 import { WindowChrome } from "./WindowChrome";
 
 describe("WindowChrome", () => {
@@ -44,6 +45,16 @@ describe("WindowChrome", () => {
     expect(windowCommands.toggleMaximize).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Maximize or restore window" }));
     expect(windowCommands.toggleMaximize).toHaveBeenCalledOnce();
+  });
+
+  it("draws the design folder's Emend glyph in the Windows title bar and no app icon on macOS", () => {
+    const { rerender } = render(<WindowChrome platform="win" title="Emend" />);
+    const mark = document.querySelector(".app-header__icon");
+    expect(mark?.getAttribute("src")).toBe(emendGlyph);
+    expect(mark).toHaveAttribute("alt", "");
+    rerender(<WindowChrome platform="mac" title="notes.md" />);
+    expect(document.querySelector(".app-header__icon")).toBeNull();
+    expect(screen.getByRole("banner").querySelector("img")).toBeNull();
   });
 
   it("reserves the macOS native traffic-light lane and renders no duplicate web controls", () => {

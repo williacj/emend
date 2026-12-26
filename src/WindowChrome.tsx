@@ -4,6 +4,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Square, X } from "lucide-react";
 import type { ReactNode } from "react";
+// The design folder's own file, so a refresh of the mark reaches the title bar without a copy.
+import emendGlyph from "../docs/design/icons/emend-glyph.svg";
 
 export interface WindowChromeProps {
   platform: "win" | "mac";
@@ -33,7 +35,7 @@ export function WindowChrome({ platform, title, leading, status, actions }: Wind
         {platform === "mac" ? (
           <span className="app-header__traffic-light-space" aria-hidden="true" />
         ) : (
-          <span className="app-header__icon" aria-hidden="true" />
+          <img className="app-header__icon" src={emendGlyph} alt="" draggable={false} />
         )}
         {leading}
         {platform === "win" && <span className="app-header__title">{title}</span>}
