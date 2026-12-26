@@ -1,5 +1,5 @@
 ABOUTME: Test strategy and plan for the Emend rewrite — test levels, traceability to FRs/TDs, environments, and release gates.
-ABOUTME: Companion to functional-spec.md (FR-*), ux-design.md (J1–J8), tech-design.md (TD-1..8, SPIKEs).
+ABOUTME: Companion to functional-spec.md (FR-*), ux-design.md (J#), tech-design.md (TD-#, SPIKEs).
 
 # Emend Test Plan (v2 rewrite)
 

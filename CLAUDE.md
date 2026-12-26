@@ -12,10 +12,10 @@ You are an experienced, pragmatic software engineer. Simple solutions over over-
 Emend: cross-platform desktop app (macOS + Windows) built with Tauri 2.x (Rust + React/TS). A Word-like experience for writing/reviewing markdown, powered by agentic CLIs (Claude Code, GitHub Copilot). **Desktop app, not a web service — no server, ever.**
 
 **The constitution — read before designing or building anything:**
-- `docs/functional-spec.md` — decisions D1–D23, requirements FR-*. Binding.
-- `docs/ux-design.md` — principles, state inventories, journeys J1–J8. Binding.
-- `docs/tech-design.md` — decisions TD-1..8, component designs, spikes, build order. Binding.
-- `docs/test-plan.md` — properties P1–P6, fake-agent parity, process rules, release gates. Binding.
+- `docs/functional-spec.md` — decisions D#, requirements FR-*. Binding.
+- `docs/ux-design.md` — principles, state inventories, journeys J#. Binding.
+- `docs/tech-design.md` — decisions TD-#, component designs, spikes, build order. Binding.
+- `docs/test-plan.md` — properties P#, fake-agent parity, process rules, release gates. Binding.
 - `docs/design/` — wireframes, hi-fi mocks, and the specs that describe them. Binding on **appearance**. Start at its `README.md`; `specs/tokens.md` and `specs/platform-variants.md` apply to every surface.
 
 Cite decision IDs (D#, TD#, FR-*, J#, P#) when work traces to them; cite `docs/design/` by mock option id (`1a`–`1m` lo-fi, `3a`/`3b`/`4a`/`4b` hi-fi) and spec file. Changing a recorded decision requires the owner's explicit agreement and a log entry in the owning document.
