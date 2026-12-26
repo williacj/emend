@@ -216,6 +216,79 @@ describe("editor/structuralDecorations — lists (ordered/unordered/nested)", ()
   });
 });
 
+describe("editor/structuralDecorations — visible list bullets and numbers (#294)", () => {
+  const mounted: EditorView[] = [];
+  afterEach(() => {
+    for (const view of mounted.splice(0)) view.destroy();
+  });
+
+  function mount(doc: string): EditorView {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.length },
+        extensions: [...viewModeExtensions(), ...structuralMarkdownExtensions()],
+      }),
+      parent: document.createElement("div"),
+    });
+    forceParsing(view, doc.length, 5_000);
+    mounted.push(view);
+    return view;
+  }
+
+  const markers = (view: EditorView): (string | null)[] =>
+    Array.from(view.contentDOM.querySelectorAll(".cm-listMarker"), (el) => el.getAttribute("data-marker"));
+
+  it("marks every bulleted item with a bullet and every numbered item with its written number", () => {
+    const doc = `- dash\n\n* star\n\n+ plus\n\n7. seven\n7. again\n\n3) paren${NEUTRAL_LINE}`;
+    const view = mount(doc);
+
+    expect(markers(view)).toEqual(["•", "•", "•", "7.", "7.", "3)"]);
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
+  it("gives each nested item its own bullet or number after its source indentation", () => {
+    const view = mount(`- top\n  1. mid\n     - deep${NEUTRAL_LINE}`);
+
+    expect(markers(view)).toEqual(["•", "1.", "•"]);
+    const lines = Array.from(view.contentDOM.querySelectorAll(".cm-line")).slice(0, 3);
+    expect(lines.map((line) => line.textContent?.match(/^ */)?.[0].length)).toEqual([0, 2, 5]);
+  });
+
+  it("keeps the marker outside the hidden source span so hiding cannot take it away", () => {
+    const view = mount(`- item${NEUTRAL_LINE}`);
+    const marker = view.contentDOM.querySelector(".cm-listMarker");
+
+    expect(marker).not.toBeNull();
+    expect(marker?.closest(".cm-markupHidden")).toBeNull();
+    expect(marker?.querySelector(".cm-markupHidden")?.textContent).toBe("- ");
+  });
+
+  it("shows both markers when one item opens another on the same line", () => {
+    expect(markers(mount(`1. - both${NEUTRAL_LINE}`))).toEqual(["1. •"]);
+  });
+
+  it("shows the raw marker instead on the revealed line and nothing in source view", () => {
+    const view = mount(`- one\n- two${NEUTRAL_LINE}`);
+    view.dispatch({ effects: setRevealAtCursorEnabled.of(true), selection: { anchor: 0 } });
+    expect(markers(view)).toEqual(["•"]);
+
+    view.dispatch({ effects: setSourceView.of(true) });
+    expect(markers(view)).toEqual([]);
+  });
+
+  it("adds no bullet to list-shaped text in frontmatter or a code block", () => {
+    const view = mount(
+      `---\ntags:\n- a\n---\n\n\`\`\`\n- fenced\n1. fenced\n\`\`\`\n\n    - indented code${NEUTRAL_LINE}`,
+    );
+    view.dispatch({ effects: setFrontmatterExpanded.of(true) });
+
+    expect(view.contentDOM).toHaveTextContent("- fenced");
+    expect(view.contentDOM).toHaveTextContent("- a");
+    expect(markers(view)).toEqual([]);
+  });
+});
+
 describe("editor/structuralDecorations — blockquotes (incl. nesting)", () => {
   it("hides the quote marker and depth-tags the line deeper for nested quotes", () => {
     const doc = `> level one\n> > level two${NEUTRAL_LINE}`;

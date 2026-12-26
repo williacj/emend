@@ -46,6 +46,11 @@ const HIDDEN = Decoration.mark({ class: "cm-markupHidden", attributes: { "aria-h
 const REVEALED = Decoration.mark({ class: "cm-markupRevealed" });
 const EMPHASIS = Decoration.mark({ class: "cm-emphasis" });
 const STRONG = Decoration.mark({ class: "cm-strong" });
+/** Wraps a collapsed list marker with the bullet or written number that stands in for it. The text
+ * is CSS generated content outside the flow, so it is no part of the document, of a copy, or of the
+ * horizontal positions vertical cursor motion reads. */
+const listMarker = (text: string) =>
+  Decoration.mark({ class: "cm-listMarker", attributes: { "data-marker": text } });
 
 /**
  * TD-26's app-global reveal preference. Display mode is an independent projection input: this
@@ -313,6 +318,8 @@ function activeLineNumber(state: EditorState): number {
 interface StructuralDecorationRanges {
   all: Range<Decoration>[];
   hidden: Range<Decoration>[];
+  /** List stand-ins, kept apart because they must wrap the hidden marker (`outerDecorations`). */
+  markers: Range<Decoration>[];
 }
 
 /** A half-open offset range — the shape both `EditorView.viewport`/`.visibleRanges` and this
@@ -346,7 +353,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   // Source view (P2a-8, §3.3 "Source view = decorations off"): raw markdown shown verbatim, no
   // marker hiding/reveal, no emphasis/strong styling, no blockquote lines — a pure early return, the
   // doc itself is never touched.
-  if (!decorationsEnabled(state)) return { all: [], hidden: [] };
+  if (!decorationsEnabled(state)) return { all: [], hidden: [], markers: [] };
   const { doc } = state;
   const tree = syntaxTree(state);
   const fmEnd = frontmatterEndFromState(state);
@@ -357,6 +364,8 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const all: Range<Decoration>[] = [];
   const hidden: Range<Decoration>[] = [];
   const blockquoteLineDepth = new Map<number, number>();
+  // One stand-in per line: `- - item` opens two items at one text position, so their markers join.
+  const listMarkerLines = new Map<number, { from: number; to: number; text: string }>();
 
   // Reveal is per-line (§3.3 Typora convention) and gated by the suppression hook above — when
   // suppressed, nothing is ever "active" and every construct stays hidden regardless of the cursor.
@@ -378,11 +387,12 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     }
     if (isActiveAt(node.from)) {
       all.push(REVEALED.range(node.from, end));
-      return;
+      return end;
     }
     const range = HIDDEN.range(node.from, end);
     all.push(range);
     hidden.push(range);
+    return end;
   };
 
   for (const { from, to } of scopes) {
@@ -414,9 +424,17 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
           case "EmphasisMark":
             hideMark(node.node);
             return;
-          case "ListMark":
-            hideMark(node.node, { trailingSpace: true });
+          case "ListMark": {
+            const to = hideMark(node.node, { trailingSpace: true });
+            if (isActiveAt(node.from)) return;
+            const written = doc.sliceString(node.from, node.to);
+            const text = /^\d/.test(written) ? written : "•";
+            const lineFrom = doc.lineAt(node.from).from;
+            const earlier = listMarkerLines.get(lineFrom);
+            if (earlier) earlier.text += ` ${text}`;
+            else listMarkerLines.set(lineFrom, { from: node.from, to, text });
             return;
+          }
           case "Blockquote":
             blockquoteDepth++;
             return;
@@ -446,11 +464,14 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     );
   }
 
-  return { all, hidden };
+  const markers = Array.from(listMarkerLines.values(), ({ from, to, text }) =>
+    listMarker(text).range(from, to),
+  );
+  return { all, hidden, markers };
 }
 
-/** The decorations the view renders: hidden/revealed markup marks, emphasis/strong styling, and
- * blockquote line decorations, walked over the whole document. See `buildStructural` for the shared
+/** The decorations the view renders, list stand-ins aside: hidden/revealed markup marks,
+ * emphasis/strong styling, and blockquote line decorations, walked over the whole document. See `buildStructural` for the shared
  * (optionally range-scoped) tree walk `structuralDecorationsPlugin` uses for its viewport-scoped
  * build. */
 export function buildStructuralDecorations(state: EditorState): DecorationSet {
@@ -486,6 +507,8 @@ interface StructuralDecorationState {
   /** The exact hidden-marker ranges `EditorView.atomicRanges` (wired below) must treat as a single
    * cursor-motion unit — arrow-key/click-based movement across one must never land inside it. */
   atomic: DecorationSet;
+  /** The list bullets and numbers, fed to `EditorView.outerDecorations`. */
+  markers: DecorationSet;
 }
 
 /** Builds `StructuralDecorationState` scoped to `ranges` (defaults to the whole doc — see
@@ -494,8 +517,12 @@ function computeStructuralDecorationState(
   state: EditorState,
   ranges?: readonly OffsetRange[],
 ): StructuralDecorationState {
-  const { all, hidden } = buildStructural(state, ranges);
-  return { view: Decoration.set(all, true), atomic: Decoration.set(hidden, true) };
+  const { all, hidden, markers } = buildStructural(state, ranges);
+  return {
+    view: Decoration.set(all, true),
+    atomic: Decoration.set(hidden, true),
+    markers: Decoration.set(markers, true),
+  };
 }
 
 /**
@@ -539,11 +566,13 @@ function structuralInputsChanged(update: ViewUpdate): boolean {
 class StructuralDecorationsPluginValue {
   view: DecorationSet;
   atomic: DecorationSet;
+  markers: DecorationSet;
 
   constructor(editorView: EditorView) {
     const state = computeStructuralDecorationState(editorView.state, editorView.visibleRanges);
     this.view = state.view;
     this.atomic = state.atomic;
+    this.markers = state.markers;
   }
 
   update(update: ViewUpdate) {
@@ -551,6 +580,7 @@ class StructuralDecorationsPluginValue {
     const state = computeStructuralDecorationState(update.state, update.view.visibleRanges);
     this.view = state.view;
     this.atomic = state.atomic;
+    this.markers = state.markers;
   }
 }
 
@@ -637,6 +667,17 @@ const structuralTheme = EditorView.baseTheme({
   },
   ".cm-markupHidden": { maxWidth: "0px", opacity: "0", whiteSpace: "pre" },
   ".cm-markupRevealed": { maxWidth: "12ch", opacity: "1" },
+  ".cm-listMarker": { position: "relative" },
+  ".cm-listMarker::before": {
+    content: "attr(data-marker)",
+    position: "absolute",
+    top: "0",
+    right: "0",
+    marginRight: "0.35em",
+    whiteSpace: "pre",
+  },
+  // A display mode that collapses a tracked change nests a second hidden span around the marker.
+  ".cm-listMarker:has(.cm-markupHidden .cm-markupHidden)::before": { display: "none" },
   ".cm-blockquoteLine": {
     borderLeft: "3px solid #a0a0a0",
     paddingLeft: "0.6em",
@@ -682,6 +723,9 @@ export function structuralMarkdownExtensions(
     revealAtCursorEnabledField,
     ...frontmatterFoldExtensions(platform),
     structuralDecorationsPlugin,
+    EditorView.outerDecorations.of(
+      (view) => view.plugin(structuralDecorationsPlugin)?.markers ?? Decoration.none,
+    ),
     EditorView.atomicRanges.of((view) => view.plugin(structuralDecorationsPlugin)?.atomic ?? Decoration.none),
     structuralTheme,
   ];

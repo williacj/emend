@@ -4684,7 +4684,7 @@ button.comment-thread-card__anchor--withdrawn {
 }
 
 .untitled-document__buffer .cm-content {
-  padding: 18px 20px;
+  padding: 18px 20px 18px 40px;
   font-family: "Source Serif 4", Georgia, serif;
   font-size: 15px;
   line-height: 1.7;
@@ -5039,10 +5039,11 @@ button.comment-thread-card__anchor--withdrawn {
   background-color: var(--color-editor-canvas-bg);
 }
 
-@media (max-width: 1000px) {
-  .editor-shell__host {
-    padding: 8px;
-  }
+/* List bullets and numbers hang left of their line, and the scroller clips what hangs outside it.
+   The scroller reaches back over the canvas padding, so the text itself does not move. */
+.editor-shell__host .cm-scroller {
+  margin-left: -72px;
+  padding-left: 72px;
 }
 
 .editor-shell__host .cm-content {
@@ -5050,6 +5051,22 @@ button.comment-thread-card__anchor--withdrawn {
   font-family: "Source Serif 4", Georgia, serif;
   font-size: 15.5px;
   line-height: 1.75;
+}
+
+@media (max-width: 1000px) {
+  .editor-shell__host {
+    padding: 8px;
+  }
+
+  /* The narrow canvas has too little padding to reach back over, so the text makes the room. */
+  .editor-shell__host .cm-scroller {
+    margin-left: -8px;
+    padding-left: 8px;
+  }
+
+  .editor-shell__host .cm-content {
+    padding-left: 32px;
+  }
 }
 
 .cm-dictation-ghost {

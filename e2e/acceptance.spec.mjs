@@ -4252,6 +4252,156 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     );
   });
 
+  test("rich text shows each list item's bullet or written number without moving its text (#294)", async ({
+    page,
+  }) => {
+    const raw = [
+      "plain anchor",
+      "",
+      "- dash item",
+      "* star item",
+      "",
+      "+ plus item",
+      "",
+      "7. seven item",
+      "7. seven again",
+      "",
+      "- parent item",
+      "  1. child item",
+      "     - grandchild item",
+      "",
+      "1999. year item",
+      "",
+      "```",
+      "- fenced line",
+      "```",
+      "",
+      "{++lead",
+      "",
+      "- added item++}",
+      "",
+    ].join("\n");
+    project = createFixtureProject(raw);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+
+    // What is drawn for each marker, and whether the scroller would clip any of it.
+    const drawn = () =>
+      editor.locator(".cm-listMarker").evaluateAll((markers) =>
+        markers.map((marker) => {
+          const style = getComputedStyle(marker, "::before");
+          const line = marker.closest(".cm-line");
+          const clip = marker.closest(".cm-scroller").getBoundingClientRect().left;
+          const textLeft = marker.getBoundingClientRect().left;
+          const reach = Number.parseFloat(style.width) + Number.parseFloat(style.marginRight);
+          return {
+            text: line.textContent,
+            shown: style.display === "none" ? null : marker.getAttribute("data-marker"),
+            unclipped: textLeft - reach >= clip,
+            textLeft,
+            lineStart: line.getBoundingClientRect().left
+              + Number.parseFloat(getComputedStyle(line).paddingLeft),
+          };
+        }),
+      );
+
+    for (const width of [1400, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(async () => (await drawn()).map((marker) => marker.shown)).toEqual(
+        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "•"],
+      );
+      const markers = await drawn();
+      expect(markers.filter((marker) => !marker.unclipped)).toEqual([]);
+      const item = (text) => markers.find((marker) => marker.text.includes(text));
+      // A marker takes no width, so an unindented item's text starts where plain text does.
+      for (const text of ["dash item", "seven item", "parent item", "year item"]) {
+        expect(Math.abs(item(text).textLeft - item(text).lineStart)).toBeLessThan(0.5);
+      }
+      expect(item("child item").textLeft).toBeGreaterThan(item("parent item").textLeft + 4);
+      expect(item("grandchild item").textLeft).toBeGreaterThan(item("child item").textLeft + 4);
+    }
+
+    await editor.locator(".cm-line").first().click();
+    await page.keyboard.press(`${mod}+a`);
+    const clipboard = await editor.evaluate((content) => {
+      const data = new DataTransfer();
+      content.dispatchEvent(
+        new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+      return data.getData("text/plain");
+    });
+    expect(clipboard).toBe(raw);
+
+    // Original view collapses the pending insertion, and its bullet goes with it.
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page
+      .getByRole("combobox", { name: "Display mode", exact: true })
+      .selectOption("Original");
+    await expect.poll(async () => (await drawn()).at(-1).shown).toBeNull();
+
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe(raw);
+  });
+
+  test("keys pressed at a hidden list marker edit and move as they did before it was drawn (#294)", async ({
+    page,
+  }) => {
+    const keys = [
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Enter", "Backspace",
+      "Delete",
+    ];
+    // One block per key and caret position: before the marker, and at the item's first character.
+    const scenarios = keys.flatMap((key, index) =>
+      [0, 1].map((step) => ({ key, step, name: `k${index}s${step}` })),
+    );
+    const raw = scenarios
+      .map(({ name }) => `above ${name}\n\n- item ${name}\n\nbelow ${name}\n`)
+      .join("\n");
+    project = createFixtureProject(raw);
+    // Tall enough that every block is rendered.
+    await page.setViewportSize({ width: 1400, height: 4200 });
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+
+    // Bottom up, so an edit never moves a block that has not been visited yet.
+    for (const { key, step, name } of [...scenarios].reverse()) {
+      await editor.locator(".cm-line").filter({ hasText: new RegExp(`item ${name}$`) }).click();
+      await page.keyboard.press("Home");
+      if (step === 1) await page.keyboard.press("ArrowRight");
+      await page.keyboard.press(key);
+      await page.keyboard.type("|");
+    }
+
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved().split("|").length - 1).toBe(scenarios.length);
+    // Recorded from the editor before markers were drawn; `|` is where each key left the cursor.
+    expect(project.readSaved()).toBe(
+      "above k0s0\n|\n- item k0s0\n\nbelow k0s0\n\n"
+        + "above k0s1\n|\n- item k0s1\n\nbelow k0s1\n\n"
+        + "above k1s0\n\n- item k1s0\n|\nbelow k1s0\n\n"
+        + "above k1s1\n\n- item k1s1\n|\nbelow k1s1\n\n"
+        + "above k2s0\n\n|- item k2s0\n\nbelow k2s0\n\n"
+        + "above k2s1\n\n- |item k2s1\n\nbelow k2s1\n\n"
+        + "above k3s0\n\n- i|tem k3s0\n\nbelow k3s0\n\n"
+        + "above k3s1\n\n- it|em k3s1\n\nbelow k3s1\n\n"
+        + "above k4s0\n\n|- item k4s0\n\nbelow k4s0\n\n"
+        + "above k4s1\n\n- |item k4s1\n\nbelow k4s1\n\n"
+        + "above k5s0\n\n- item k5s0|\n\nbelow k5s0\n\n"
+        + "above k5s1\n\n- item k5s1|\n\nbelow k5s1\n\n"
+        + "above k6s0\n\n- \n|item k6s0\n\nbelow k6s0\n\n"
+        + "above k6s1\n\n- i\n|tem k6s1\n\nbelow k6s1\n\n"
+        + "above k7s0\n\n|item k7s0\n\nbelow k7s0\n\n"
+        + "above k7s1\n\n- |tem k7s1\n\nbelow k7s1\n\n"
+        + "above k8s0\n\n- |tem k8s0\n\nbelow k8s0\n\n"
+        + "above k8s1\n\n- i|em k8s1\n\nbelow k8s1\n",
+    );
+  });
+
   test("Markdown headings use plain body typography at every level (#2397)", async ({ page }) => {
     const raw = [
       "# Heading one",
