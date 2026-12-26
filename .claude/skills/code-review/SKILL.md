@@ -93,25 +93,39 @@ investigated as possibly the work's, and is never skipped as the sandbox's.
 **Taking a result from CI.** CI is the forge's own run, not the maker's report, so it counts as
 evidence where a maker's report does not. A failed check is evidence, as a failed local run is.
 Where you take any result from CI, the head you rule on needs every check the "main" ruleset
-requires, which `gh api repos/williacj/emend/rulesets` lists, to have passed. Today those are:
+requires, except `rigger/gate`, to have passed. `gh api repos/williacj/emend/rulesets/27139015`
+lists them. `rigger/gate` waits for the judges' verdicts, yours included, so it need not have
+passed. Its failure is not evidence about the work. Today the others are:
 
 - `Lint (macos-latest)`, `Lint (ubuntu-latest)` and `Lint (windows-latest)`;
-- `Suites (macos-latest)` and `Suites (windows-latest)`, which run the suites;
+- `Suites (macos-latest)` and `Suites (windows-latest)`, which run the suites the run selected;
 - `Unsigned app build (macos-latest)` and `Unsigned app build (windows-latest)`;
 - `Test-matrix traceability`;
-- `Test-matrix execution evidence`, which proves each suite ran.
+- `Test-matrix execution evidence`, which proves each selected suite ran on both
+  systems.
 
-Only `Benchmark (stub)` may be `skipping`. A check that is `cancelled`, `pending`, `skipping` or
-missing is not a pass.
+Only `Benchmark (stub)` may be `skipping`. For any other check these rules need, `cancelled`,
+`pending`, `skipping` or missing is not a pass.
 
 1. **Wait for CI to finish.** `gh pr checks <number> --watch` waits for the checks that exist.
    `Test-matrix execution evidence` appears only once both `Suites` checks finish, so the watch can
    end before it exists. While any check is pending, `gh pr checks` exits 8, which is not an
-   error. If the watch ends or times out before every required check has completed, run it again,
-   or poll `gh pr view <number> --json headRefOid,statusCheckRollup`, until all of them complete.
+   error. If the watch ends or times out before every required check except `rigger/gate` has
+   completed, run it again, or poll `gh pr view <number> --json headRefOid,statusCheckRollup`,
+   until all of them complete.
 2. **Read the head and the results together.** After the wait, read both in one call:
    `gh pr view <number> --json headRefOid,statusCheckRollup`. `headRefOid` must equal the head you
    rule on. A result read for a newer head never counts for an older one.
+
+3. **Read which suites the run selected.** A run selects its suites as `docs/test-plan.md` §8b
+   says, and a required check passes even where nothing was selected for it. So a passed `Suites`
+   check is evidence only for the suites that run selected, and a passed `Lint` or
+   `Unsigned app build` check is evidence only where the run selected that job's work. The
+   `Select suites` job of the same run lists each suite as `selected` or `not selected` under
+   "Suite selection", in its summary and its log (`gh run view --job <job-id> --log`), and its log
+   then prints `lint=` and `build=` as `true` or `false`.
+4. **A suite the run did not select is not proven by it.** Where you need that suite, run it
+   yourself.
 
 Record which suites you ran locally and which you took from CI, naming each check and its
 result. Record exactly which required command you neither ran nor took from CI, and why. A check
@@ -154,6 +168,11 @@ any Critical invariant or constitution violation block merge.
 
 Then the rules that bind every change in this repository, whatever it touches:
 
+- **Recorded decisions.** Does the change alter a D#, FR-*, J# or TD-#? That is in scope when the
+  card's acceptance asks for it and the pull request carries its log entry in the owning document
+  (`CLAUDE.md`, "Cards and Rigger", "Judged"). An asked-for change with no such entry leaves its
+  acceptance item unmet. A change the acceptance did not ask for leaves the item it falls under
+  unmet, or is `critical` where only the owner can resolve it.
 - **Placement and boundaries.** Is the code where `docs/tech-design.md` §3.1 says it lives, and
   does it reach through a boundary for something two layers down?
 - **Test-first evidence.** Is there a test, does it discriminate as the `tdd` skill's "Make the

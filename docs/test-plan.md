@@ -1,5 +1,5 @@
 ABOUTME: Test strategy and plan for the Emend rewrite — test levels, traceability to FRs/TDs, environments, and release gates.
-ABOUTME: Companion to functional-spec.md (FR-*), ux-design.md (J1–J8), tech-design.md (TD-1..8, SPIKEs).
+ABOUTME: Companion to functional-spec.md (FR-*), ux-design.md (J#), tech-design.md (TD-#, SPIKEs).
 
 # Emend Test Plan (v2 rewrite)
 
@@ -175,6 +175,8 @@ The suites are the four `scripts/suite-classifier.mjs` selects between: Rust, to
 
 **The daily run.** Once a day, CI runs on `main`, on both the Windows and macOS runners, what the pull request and push runs leave out: the property suites (§2) at full iteration count, and the e2e cases quarantined out of the per-PR gate. When it fails and no open card covers the failure, the owner files a card for it.
 
+**Full iteration count** means 10,000 cases for each property test. A property test that sets its own count takes it through `property_config`, so that the daily run can raise it.
+
 **When a push to `main` fails a suite its pull request did not run**, the owner acts:
 
 1. The owner files a `type:change` card to fix or revert the change, and puts it in Ready ahead of every other card. Its acceptance requires the failed suite to pass, because the classifier may not select that suite for the fix.
@@ -239,5 +241,6 @@ The suites are the four `scripts/suite-classifier.mjs` selects between: Rust, to
 | 2026-11-08 | **CI runs on GitHub-hosted runners; the self-hosted Windows runner is retired.** Emend's repository becomes public, and a self-hosted runner on a public repository can run code from a fork's pull request on the owner's machine. The per-PR gate and the release gate (§8, "every suite green on both OS runners") run on GitHub-hosted Windows and macOS runners instead. The self-hosted contention, sampler and sccache tooling is deleted with it. | CJ, 2026-11-08 (williacj/emend#2; implemented in #8, #9). |
 | 2026-11-26 | **§9's merge prerequisite names the forge ruleset.** The repository is public and the "main" ruleset requires named CI checks before a merge, so §9 no longer calls the repository private or says nothing mechanically blocks a merge on a missing or red check. It points to the ruleset for the list of required checks rather than restating it, and names the `Test-matrix execution evidence` job, not the retired Windows workflow, as where the execution check runs. | Card williacj/emend#118. |
 | 2026-12-25 | **A pull request runs only the checks its changed paths call for; every push to `main` runs every suite on both OSes (§8b).** §8b records which classifier selections run each job, that an uncertain selection runs every suite, the daily run, and what the owner does when `main` fails a suite the pull request did not run. §8 no longer calls the full `Suites` jobs the per-PR merge checks, and its release bar is unchanged. §9's execution check covers, on a pull request, only the suites that ran. Reason: every pull request ran every CI job whatever it changed, about 12 to 15 minutes each, although 11 of the 25 most recently merged changed only documents. The accepted cost is that a failure the classifier does not foresee appears on `main` after the merge instead of on the pull request. | Agreed by the owner, 2026-12-25 (williacj/emend#236). The workflow change is a separate card; until it lands, `ci.yml` still runs every suite on every pull request and has no daily run. |
+| 2026-12-25 | **"Full iteration count" is 10,000 cases for each property test (§8b).** The daily run and §8's release gate use it. Pull request and push runs keep each test's own count. It is a starting figure, not a measured one, and may change once daily runs show how long it takes. | The owner's decision of 2026-12-25 (williacj/emend#243). |
 
 Amendments before this date are recorded inline where they bind (the standards line's 2026-07-24 suite-scoping note; §2's P4a domain note, CJ-ratified 2026-07-15); this log carries changes from 2026-08-06 onward.

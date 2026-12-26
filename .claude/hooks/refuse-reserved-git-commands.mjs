@@ -1,5 +1,5 @@
-// ABOUTME: Claude Code's PreToolUse gate on Bash. Refuses reserved git spellings and literal
-// pushes to the default branch, whose name it reads from the local remote HEAD.
+// ABOUTME: Claude Code's PreToolUse gate on Bash. Refuses reserved git and gh spellings and
+// literal pushes to the default branch, whose name it reads from the local remote HEAD.
 // Reads the hook payload on stdin; prints a deny decision, or nothing when it has no objection.
 
 import { spawnSync } from 'node:child_process';
@@ -42,7 +42,24 @@ const OPERATORS = ['&&', '||', ';', '|', '&', '\n'];
  * control operator. Read as one token, or the operator list above claims the second character and
  * divides a command where bash divides none.
  */
-const REDIRECTION_OPERATOR = new Set(['<&', '>&', '>|']);
+const REDIRECTION_OPERATOR = new Set(['<&', '>&', '>|', '>>', '<>']);
+
+// A `<` or `>` that was quoted, or that belongs to an expansion, is text rather than a redirection.
+// The tokens carry no quoting, so the lexer writes such a one as a character Unicode reserves from
+// text, and every `<` or `>` left in a token is an operator. A command that holds either reserved
+// character itself is unreadable.
+const LITERAL_LESS = '\uFDD0';
+const LITERAL_GREATER = '\uFDD1';
+const asText = (read) => read.replaceAll('<', LITERAL_LESS).replaceAll('>', LITERAL_GREATER);
+/** A token as the program would receive it, for a token that is itself read as shell text. */
+const asWritten = (token) => token.replaceAll(LITERAL_LESS, '<').replaceAll(LITERAL_GREATER, '>');
+
+/**
+ * The part of a word that may come before a redirection operator and belong to it: a descriptor's
+ * number, or a name in braces. zsh takes only one digit as a number and passes longer ones to the
+ * program, so digits too many to be a descriptor, as in an object id, are read as a word.
+ */
+const DESCRIPTOR = /^(\d{0,9}|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
 
 // Bash owns what a here-document is. This is a copy of the part of that rule the gate needs, so
 // this is where the copy can disagree with bash, and what it does about each disagreement.
@@ -52,8 +69,8 @@ const REDIRECTION_OPERATOR = new Set(['<&', '>&', '>|']);
 // lexer honours and bash ignores skips commands bash goes on to run — which is why the notion of
 // where one can open must not exceed bash's. Bash reads no command word inside a quoted string,
 // a comment, an arithmetic expression, a parameter expansion or a backtick substitution. The
-// first, second, third and fifth the lexer takes whole. The fourth, and `$[ ]` with it, are not
-// modelled: instead this gate honours a `<<` only where the word being read is empty or is the
+// first, second, third and fifth the lexer takes whole. The fourth is taken whole in only one of the
+// two readings `commandsIn` makes, and `$[ ]` in neither: instead this gate honours a `<<` only where the word being read is empty or is the
 // file descriptor it redirects, which places a `<<` inside any word-internal construct out of
 // reach without modelling any of them. That list was taken from bash by running it, and `[[ ]]`
 // and a `case` pattern are absent from it because bash rejects a `<<` in either.
@@ -72,7 +89,8 @@ const REDIRECTION_OPERATOR = new Set(['<&', '>&', '>|']);
 //     `let x=1<<EOF`, and directly after a redirection, as in `cat >out<<EOF` and `cat <<A<<B`.
 //     Bash makes every one of those a here-document. The gate cannot tell them apart from a `<<`
 //     inside a construct of that word, so all of them are unreadable here.
-//   - `$( (subshell) )`, whose first `)` this lexer pairs with the `$(`. Nothing is skipped.
+//   - `$( (subshell) )`, whose first `)` the reading that divides expansions pairs with the `$(`.
+//     Nothing is skipped.
 //
 // And one disagreement it does not settle by refusing, because it never did: the gate reads
 // inside no command substitution and no subshell as commands, so `$(git push --force)`, its
@@ -175,11 +193,70 @@ function arithmeticEnd(text, firstParen) {
   throw new Unreadable('the command has an unclosed arithmetic expression');
 }
 
+const ANSI_C_LETTERS = {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+  '\\': '\\', "'": "'", '"': '"', '?': '?',
+};
+const ANSI_C_CODE =
+  /\\(?:x\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/y;
+
+/**
+ * Decode a `$'…'` string, from the first character inside it. Returns its text and the index of the
+ * quote that closes it. Bash ends the text, though not the string, at a null character.
+ */
+function ansiQuotedAt(text, start) {
+  let decoded = '';
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === "'") return { decoded: decoded.split('\0')[0], end: i };
+    if (text[i] !== '\\') {
+      decoded += text[i];
+      continue;
+    }
+    ANSI_C_CODE.lastIndex = i;
+    const code = ANSI_C_CODE.exec(text);
+    if (code) {
+      const [written, braced, byte, short, long, octal] = code;
+      const point = octal ? parseInt(octal, 8) & 0xff : parseInt(braced ?? byte ?? short ?? long, 16);
+      if (point > 0x10ffff) throw new Unreadable('an escape names no character');
+      decoded += String.fromCodePoint(point);
+      i += written.length - 1;
+      continue;
+    }
+    i++;
+    if (text[i] === 'c' && i + 1 < text.length) {
+      decoded += String.fromCharCode(text.charCodeAt(++i) & 0x1f);
+    } else decoded += ANSI_C_LETTERS[text[i]] ?? `\\${text[i] ?? ''}`;
+  }
+  throw new Unreadable('the command has an unbalanced quote');
+}
+
+/** The index of the backtick that closes a substitution, or -1. One behind a backslash is inside it. */
+function closingBacktick(text, start) {
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '`') return i;
+  }
+  return -1;
+}
+
+/** Refuse text that holds a character the lexer gives a meaning of its own. */
+function requireUnreserved(text) {
+  if (text.includes(LITERAL_LESS) || text.includes(LITERAL_GREATER)) {
+    throw new Unreadable('the command holds a character reserved from text');
+  }
+}
+
 /**
  * Split a command line into the separate commands it runs, each as a token list, honouring quotes
  * and backslash escapes. An unbalanced quote is unreadable rather than a guess.
+ *
+ * `wholeExpansions` says how an unquoted expansion is read. When true, `$( )`, `${ }`, backticks and
+ * `<( )` are part of the word they stand in, blanks and operators included, which is how bash finds
+ * the words around one. When false, the blanks and operators inside an unquoted one divide words and
+ * commands, which reaches a command inside a substitution once an operator has come before it.
  */
-function commandsIn(text) {
+function commandsIn(text, wholeExpansions) {
+  requireUnreserved(text);
   const commands = [];
   let tokens = [];
   let token = '';
@@ -187,8 +264,10 @@ function commandsIn(text) {
   let quote = null;
   let word = ''; // the word being read, which is what says whether a redirection may begin here
   const pending = []; // the here-documents opened on the line being read, in the order bash feeds them
-  const suspended = []; // the quote each open `$(` interrupted, restored when it closes
+  // Each open expansion: the character that closes it, and the quote it interrupted, restored then.
+  const suspended = [];
   let quotedSubst = 0; // how many of those quotes were real, so the text is inside one after all
+  const insideAWord = () => (wholeExpansions ? suspended.length > 0 : quotedSubst > 0);
 
   // A token is what the rules are read against; a word is bash's grammar. They differ, because
   // quoting leaves the token and never the word: `""` lexes to an empty token and a real word.
@@ -203,6 +282,26 @@ function commandsIn(text) {
     word = '';
     open = false;
   };
+  // An unquoted `<` or `>` ends the word before it, unless that is the descriptor it redirects.
+  // `word` is kept, because it also says where a here-document may open, and that rule stays narrow.
+  // Inside a substitution the operator belongs to another command, and the token is left whole.
+  const beginRedirection = () => {
+    if (!open || suspended.length || DESCRIPTOR.test(word)) return;
+    tokens.push(token);
+    token = '';
+  };
+  const openExpansion = (opening, close) => {
+    suspended.push({ quote, close });
+    if (quote !== null) quotedSubst++;
+    quote = null;
+    add(opening);
+  };
+  const closeExpansion = () => {
+    const { quote: interrupted, close } = suspended.pop();
+    quote = interrupted;
+    if (quote !== null) quotedSubst--;
+    add(close);
+  };
   const endCommand = () => {
     endToken();
     if (tokens.length) commands.push(tokens);
@@ -211,36 +310,39 @@ function commandsIn(text) {
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
+    // Inside `${ }` bash reads quoting and expansions, and no comment, operator or redirection.
+    const inParameter = quote === null && suspended.at(-1)?.close === '}';
 
     // Arithmetic, in the `$(( ))` expansion form and in the `((  ))` command form. Read before the
     // quote state, because an expansion is inside double quotes as often as outside them, and is
     // not shell text in either place. The command form only begins where a command may.
     if ((quote === null || quote === '"') && text.startsWith('$((', i)) {
       const end = arithmeticEnd(text, i + 1);
-      add(text.slice(i, end + 1));
+      add(asText(text.slice(i, end + 1)));
       i = end;
       continue;
     }
-    if (quote === null && word === '' && text.startsWith('((', i)) {
+    if (quote === null && !inParameter && word === '' && text.startsWith('((', i)) {
       const end = arithmeticEnd(text, i);
-      add(text.slice(i, end + 1));
+      add(asText(text.slice(i, end + 1)));
       i = end;
       continue;
     }
     // A comment runs to the end of the line and bash reads no word in any of it. The line feed is
     // left to the loop, because a here-document opened earlier on this line takes its body after
     // it — `cat <<EOF # a note` is one here-document and one comment.
-    if (quote === null && word === '' && ch === '#') {
+    if (quote === null && !inParameter && word === '' && ch === '#') {
       const breakAt = text.indexOf('\n', i);
       i = (breakAt === -1 ? text.length : breakAt) - 1;
       continue;
     }
     // A backtick substitution looks for its own here-document bodies inside itself, so a `<<` in
     // one takes nothing from the lines after it. Taken whole, as `$( )`'s contents already are.
-    if (quote === null && ch === '`') {
-      const close = text.indexOf('`', i + 1);
+    if (ch === '`' && (quote === null || (wholeExpansions && quote === '"'))) {
+      // The other reading ends at any backtick, so the text after a nested one is still ruled on.
+      const close = wholeExpansions ? closingBacktick(text, i + 1) : text.indexOf('`', i + 1);
       if (close === -1) throw new Unreadable('the command has an unclosed backtick substitution');
-      add(text.slice(i, close + 1));
+      add(asText(text.slice(i, close + 1)));
       i = close;
       continue;
     }
@@ -249,27 +351,42 @@ function commandsIn(text) {
     // opens a real here-document. Its text is still collected into the word being built, because
     // the words around a substitution belong to the command that wrote it.
     if ((quote === null || quote === '"') && ch === '$' && text[i + 1] === '(') {
-      suspended.push(quote);
-      if (quote !== null) quotedSubst++;
-      quote = null;
-      add('$(');
+      openExpansion('$(', ')');
       i++;
       continue;
     }
+    if (wholeExpansions && (quote === null || quote === '"') && ch === '$' && text[i + 1] === '{') {
+      openExpansion('${', '}');
+      i++;
+      continue;
+    }
+    if (quote === null && ch === '$' && text[i + 1] === "'") {
+      const { decoded, end } = ansiQuotedAt(text, i + 2);
+      requireUnreserved(decoded);
+      word += "'";
+      add(asText(decoded));
+      i = end;
+      continue;
+    }
+    // `$"…"` is a double-quoted string that bash may translate, so only the `$` is dropped.
+    if (quote === null && ch === '$' && text[i + 1] === '"') continue;
 
+    // Bash removes a backslash and the line feed after it, except inside single quotes.
+    if (ch === '\\' && text[i + 1] === '\n' && quote !== "'") {
+      i++;
+      continue;
+    }
     if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < text.length) add(text[++i]);
+      if (ch === '\\' && quote === '"' && i + 1 < text.length) add(asText(text[++i]));
       else if (ch === quote) {
         quote = null;
         open = true;
-      } else add(ch);
+      } else add(asText(ch));
       continue;
     }
 
-    if (ch === ')' && suspended.length) {
-      quote = suspended.pop();
-      if (quote !== null) quotedSubst--;
-      add(')');
+    if (suspended.length && ch === suspended.at(-1).close) {
+      closeExpansion();
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -280,14 +397,35 @@ function commandsIn(text) {
       continue;
     }
     if (ch === '\\' && i + 1 < text.length) {
-      add(text[++i]);
+      // The backslash marks the word as quoted, as a quote does above.
+      word += ch;
+      add(asText(text[++i]));
+      continue;
+    }
+    if (inParameter) {
+      add(asText(ch));
+      continue;
+    }
+    // A parenthesis inside a substitution closes before the substitution does.
+    if (wholeExpansions && ch === '(' && suspended.length) {
+      openExpansion('(', ')');
+      continue;
+    }
+    // A process substitution, `<(…)` or `>(…)`, stands for a file's name and is part of a word.
+    if ((ch === '<' || ch === '>') && text[i + 1] === '(') {
+      if (wholeExpansions) {
+        openExpansion(`${asText(ch)}(`, ')');
+        i++;
+        continue;
+      }
+      add(asText(ch));
       continue;
     }
     // `<&`, `>&` and `>|` are single redirection operators to bash, so the `&` or `|` in one is no
     // control operator and divides no commands. Read here, before the operator list below can
     // split `2>&1` into `2>` and `1`, or `>| out` into `>` and `out`, and leave the program of
-    // `2>&1 git push --force` in a command of its own behind a bare descriptor. The operators
-    // written out of operator characters entirely — `<<`, `>>`, `<>` — never had the problem.
+    // `2>&1 git push --force` in a command of its own behind a bare descriptor. `>>` and `<>` hold no
+    // control operator, and are read here so that the second character begins no redirection.
     //
     // This narrows what counts as an operator, so text that was two commands becomes one and the
     // words of the second become trailing words of the first. That can hide nothing: a command's
@@ -297,6 +435,7 @@ function commandsIn(text) {
     // from a here-document this gate honours into one it cannot place and refuses. That is the
     // direction that skips no text.
     if (REDIRECTION_OPERATOR.has(text.slice(i, i + 2))) {
+      beginRedirection();
       add(text.slice(i, i + 2));
       i++;
       continue;
@@ -304,6 +443,7 @@ function commandsIn(text) {
     if (ch === '<' && text[i + 1] === '<') {
       // A here-string carries its data on this line, so it opens no body and skips nothing.
       if (text[i + 2] === '<') {
+        beginRedirection();
         add('<<<');
         i += 2;
         continue;
@@ -328,14 +468,14 @@ function commandsIn(text) {
       i = skipBodies(text, i + 1, pending) - 1;
       pending.length = 0;
       word = '';
-      if (!quotedSubst) endCommand();
+      if (!insideAWord()) endCommand();
       continue;
     }
-    if (quotedSubst) {
+    if (insideAWord()) {
       token += ch;
       open = true;
-      // A substitution inside double quotes stands where one word does, so its blanks and its
-      // operators divide no commands. They still divide its words, which is what places a `<<`.
+      // A substitution that stands inside a word is part of it, so its blanks and its operators
+      // divide no commands. They still divide its words, which is what places a `<<`.
       if (ch === ' ' || ch === '\t' || ch === '\n' || OPERATORS.includes(ch)) word = '';
       else word += ch;
       continue;
@@ -354,11 +494,12 @@ function commandsIn(text) {
       continue;
     }
 
+    if (ch === '<' || ch === '>') beginRedirection();
     add(ch);
   }
 
   if (quote) throw new Unreadable('the command has an unbalanced quote');
-  if (suspended.length) throw new Unreadable('the command has an unclosed command substitution');
+  if (suspended.length) throw new Unreadable('the command has an unclosed expansion');
   if (pending.length) throw new Unreadable('a here-document has no closing delimiter');
   endCommand();
   return commands;
@@ -370,6 +511,7 @@ const basename = (word) => word.split(/[\\/]/).pop();
 const GIT_GLOBALS_TAKING_A_VALUE = new Set([
   '-c',
   '-C',
+  '--attr-source',
   '--config-env',
   '--exec-path',
   '--git-dir',
@@ -377,7 +519,11 @@ const GIT_GLOBALS_TAKING_A_VALUE = new Set([
   '--work-tree',
 ]);
 
-/** Each subcommand's options that swallow the word after them, so a value is never read as a flag. */
+/**
+ * Each subcommand's options that swallow the word after them, so a value is never read as a flag. A
+ * gh command is keyed by its whole path, `gh pr merge`, and a git one by its subcommand.
+ * `attached` holds the short options whose value is optional, and so is only ever in the same word.
+ */
 const VALUE_OPTIONS = {
   commit: {
     long: new Set([
@@ -395,6 +541,7 @@ const VALUE_OPTIONS = {
       '--trailer',
     ]),
     short: new Set(['m', 'F', 'C', 'c', 't']),
+    attached: new Set(['S', 'u']),
   },
   push: {
     long: new Set(['--exec', '--push-option', '--receive-pack', '--repo']),
@@ -412,6 +559,34 @@ const VALUE_OPTIONS = {
       '--sort',
     ]),
     short: new Set(['u']),
+    attached: new Set(['t']),
+  },
+  config: {
+    long: new Set(['--blob', '--comment', '--default', '--file', '--type', '--url', '--value']),
+    short: new Set(['f', 't']),
+  },
+  'update-ref': {
+    long: new Set(),
+    short: new Set(['m']),
+  },
+  'gh pr close': {
+    long: new Set(['--comment', '--repo']),
+    short: new Set(['c', 'R']),
+  },
+  'gh pr merge': {
+    long: new Set([
+      '--author-email',
+      '--body',
+      '--body-file',
+      '--match-head-commit',
+      '--repo',
+      '--subject',
+    ]),
+    short: new Set(['A', 'b', 'F', 'R', 't']),
+  },
+  'gh pr update-branch': {
+    long: new Set(['--repo']),
+    short: new Set(['R']),
   },
 };
 
@@ -419,8 +594,16 @@ const isCluster = (token) => /^-[A-Za-z]+$/.test(token);
 const longName = (token) => token.split('=')[0];
 
 /**
- * Walk one git invocation, handing each option and each operand to the caller. Options after a bare
- * `--` are operands, and a value is never offered as an option.
+ * Whether a written option is this long one. Git resolves an unambiguous prefix of a long option to
+ * that option, so `--mir` is `--mirror`. A prefix git rejects as ambiguous matches here too, which
+ * refuses only a command git would not have run.
+ */
+const spells = (option, name) => option.startsWith('--') && name.startsWith(option);
+
+/**
+ * Walk one git or gh invocation, handing each option and each operand to the caller. Options after a
+ * bare `--` are operands, as is every word after the first operand of `config`, and a value is
+ * never offered as an option.
  */
 function walkArguments(words, subcommand, onOption, onOperand) {
   const values = VALUE_OPTIONS[subcommand] ?? { long: new Set(), short: new Set() };
@@ -431,6 +614,8 @@ function walkArguments(words, subcommand, onOption, onOperand) {
 
     if (operandsOnly || word === '-' || !word.startsWith('-')) {
       onOperand(word);
+      // Git stops reading options at `config`'s first operand: `config <key> --get` sets the key.
+      if (subcommand === 'config') operandsOnly = true;
       continue;
     }
     if (word === '--') {
@@ -440,45 +625,69 @@ function walkArguments(words, subcommand, onOption, onOperand) {
 
     if (word.startsWith('--')) {
       onOption(longName(word), word);
-      if (values.long.has(word)) i++;
+      // Only `config` is ruled on by which operand is which, so only there must an abbreviated
+      // option's value be skipped. Skipping it never hides an option, because git may reject the
+      // abbreviation as ambiguous where this list holds only one name it could be.
+      const abbreviates =
+        subcommand === 'config' &&
+        !words[i + 1]?.startsWith('-') &&
+        [...values.long].some((name) => spells(word, name));
+      if (values.long.has(word) || abbreviates) i++;
       continue;
     }
 
-    onOption(word, word);
-    if (isCluster(word)) {
-      const letters = word.slice(1);
-      for (let n = 0; n < letters.length; n++) {
-        onOption(`-${letters[n]}`, word);
-        if (!values.short.has(letters[n])) continue;
-        // Everything after an option that takes a value is that value rather than more flags.
-        // `-m"a message"` lexes to one token, and the letters of the message are not options.
-        // Where the option is the last letter, the value is the word after it instead.
-        if (n === letters.length - 1) i++;
-        break;
-      }
+    const letters = word.slice(1);
+    for (let n = 0; n < letters.length; n++) {
+      // gh reads what follows an `=` as the value of the letter before it, as in `-m=true`.
+      if (letters[n] === '=') break;
+      onOption(`-${letters[n]}`, word);
+      if (values.attached?.has(letters[n])) break;
+      if (!values.short.has(letters[n])) continue;
+      // Everything after an option that takes a value is that value rather than more flags.
+      // `-m"a message"` lexes to one token, and the letters of the message are not options.
+      // Where the option is the last letter, the value is the word after it instead.
+      if (n === letters.length - 1) i++;
+      break;
     }
   }
 }
+
+const deletesTheHeadBranch = (option) =>
+  option === '--delete-branch' || option === '-d'
+    ? 'deleting a pull request\'s head branch (--delete-branch)'
+    : null;
 
 const RESERVED = {
   commit: (option) =>
     // -n is git's own short spelling of --no-verify on commit. On push it means --dry-run, which is
     // why this rule is bound to the subcommand rather than to the flag.
-    option === '--no-verify' || option === '-n'
+    spells(option, '--no-verify') || option === '-n'
       ? 'a commit that skips the hooks (--no-verify)'
       : null,
   push: (option) =>
-    option === '--no-verify'
+    spells(option, '--no-verify')
       ? 'a push that skips the hooks (--no-verify)'
-      : option === '--force' || option === '-f' || longName(option) === '--force-with-lease' || longName(option) === '--force-if-includes'
+      : spells(option, '--force-with-lease') || spells(option, '--force-if-includes') || option === '-f'
         ? 'a force push'
-        : option === '--delete' || option === '-d'
-          ? 'deleting a remote branch'
-          : null,
+        : spells(option, '--mirror')
+          ? 'a force push of every ref (--mirror)'
+          : spells(option, '--delete') || option === '-d'
+            ? 'deleting a remote branch'
+            : spells(option, '--prune')
+              ? 'deleting remote branches (--prune)'
+              : null,
   branch: (option) =>
-    option === '--delete' || option === '-d' || option === '-D'
+    spells(option, '--delete') || option === '-d' || option === '-D'
       ? 'deleting a branch'
       : null,
+  'update-ref': (option) =>
+    spells(option, '--delete') || option === '-d'
+      ? 'deleting a ref (update-ref -d)'
+      : null,
+  'gh pr close': deletesTheHeadBranch,
+  'gh pr merge': deletesTheHeadBranch,
+  'gh pr update-branch': (option) =>
+    option === '--rebase' ? 'a force push (update-branch --rebase)' : null,
 };
 
 const PUSH_RESERVED_OPERAND = (word) =>
@@ -487,6 +696,81 @@ const PUSH_RESERVED_OPERAND = (word) =>
     : word.startsWith(':') && word.length > 1
       ? 'deleting a remote branch (the :branch form)'
       : null;
+
+/** The words the program receives: bash takes each redirection, and its target, out of them. */
+function withoutRedirections(given) {
+  const words = [];
+  for (let i = 0; i < given.length; i++) {
+    const redirection = REDIRECTION.exec(given[i]);
+    if (!redirection) words.push(given[i]);
+    else if (redirection[0].length === given[i].length) i++;
+  }
+  return words;
+}
+
+const CONFIG_SUBCOMMANDS = new Set([
+  'edit',
+  'get',
+  'list',
+  'remove-section',
+  'rename-section',
+  'set',
+  'unset',
+]);
+
+/**
+ * The gh command these words run, as `gh pr merge`: gh's group and the command in it.
+ *
+ * gh accepts a command's options ahead of the command itself, and finds the command by skipping
+ * them. An option it does not know there takes the word after it, unless it holds an `=` or is a
+ * cluster of letters. So `gh pr -b view merge 5` is a merge whose body is `view`. An empty word is
+ * skipped too, so `gh pr "" merge` is a merge.
+ */
+function ghCommand(words) {
+  const path = ['gh'];
+  for (let i = 0; i < words.length && path.length < 3; i++) {
+    const word = words[i];
+    if (word === '') continue;
+    if (!word.startsWith('-')) path.push(word);
+    else if (!word.includes('=') && (word.startsWith('--') || word.length === 2)) i++;
+  }
+  return path.join(' ');
+}
+
+/**
+ * Refuse a `git config` that changes or removes `core.hooksPath`, or the `core` section that holds
+ * it. The action is a subcommand in the first word, or else an option, or else the operand count:
+ * `config <key>` reads and `config <key> <value>` sets.
+ */
+function configObjection(given) {
+  // The operands are counted, so a redirection must not be one: `config core.hooksPath 2>/dev/null`
+  // is a read.
+  const words = withoutRedirections(given);
+  const subcommand = CONFIG_SUBCOMMANDS.has(words[0]) ? words.shift() : null;
+  const options = [];
+  const operands = [];
+  walkArguments(
+    words,
+    'config',
+    (option) => options.push(option),
+    // Git reads section names and keys without regard to case.
+    (operand) => operands.push(operand.toLowerCase()),
+  );
+  const acts = (action) =>
+    subcommand ? subcommand === action : options.some((option) => spells(option, `--${action}`));
+
+  if (acts('remove-section') || acts('rename-section')) {
+    return operands.includes('core')
+      ? 'removing or renaming the config section that holds core.hooksPath'
+      : null;
+  }
+  if (operands[0] !== 'core.hookspath') return null;
+  if (acts('unset') || acts('unset-all')) return 'unsetting core.hooksPath';
+  const sets = subcommand
+    ? subcommand === 'set'
+    : operands.length > 1 && !options.some((option) => option.startsWith('--get'));
+  return sets ? 'changing core.hooksPath' : null;
+}
 
 /** Refuse a refspec that spells the local remote's default branch as its destination. */
 function literalDefaultPush(words, cwd) {
@@ -756,6 +1040,26 @@ function commandsCarriedInAWord(words, option) {
   return texts;
 }
 
+/**
+ * Inspect shell text under every reading of it, and return the first reason to refuse, or null. No
+ * one reading reaches every command, and a reading can only add a refusal.
+ *
+ * Bash and zsh read `&>` as one redirection, and dash reads it as `&` and then `>`. The lexer reads
+ * it as dash does, so the text is also read with each one written as a plain `>`.
+ */
+function objectionToText(text, depth, cwd) {
+  for (const wholeExpansions of [true, false]) {
+    for (const reading of new Set([text, text.replaceAll('&>', '>')])) {
+      const commands = commandsIn(reading, wholeExpansions);
+      for (const words of commands) {
+        const objection = objectionTo(words, depth, commands.length === 1 ? cwd : null);
+        if (objection) return objection;
+      }
+    }
+  }
+  return null;
+}
+
 /** Inspect one command. Returns the reason to refuse, or null. */
 function objectionTo(given, depth, cwd) {
   // A command may carry environment assignments and shell keywords before the program it runs:
@@ -764,6 +1068,15 @@ function objectionTo(given, depth, cwd) {
   const words = programWords(given);
   if (!words.length) return null;
 
+  // Read the words the program receives as well as the words as written. The first reading reaches
+  // an option or a subcommand behind a redirection. The second is kept because the reading that
+  // divides expansions takes the `>` in `${x:-a > b}` for a redirection, where it is text.
+  const received = withoutRedirections(words);
+  if (received.length < words.length) {
+    const objection = objectionTo(received, depth, cwd);
+    if (objection) return objection;
+  }
+
   // A shell asked to run a command string is that command string; look inside it once.
   const program = basename(words[0]);
   if (SHELLS.has(program) && depth < 2) {
@@ -771,10 +1084,7 @@ function objectionTo(given, depth, cwd) {
     const flag = words.findIndex((word) => word === '-c' || (isCluster(word) && word.includes('c')));
     const script = flag === -1 ? undefined : words[flag + 1];
     if (script !== undefined) {
-      for (const inner of commandsIn(script)) {
-        const objection = objectionTo(inner, depth + 1);
-        if (objection) return objection;
-      }
+      return objectionToText(asWritten(script), depth + 1);
     }
     return null;
   }
@@ -782,11 +1092,7 @@ function objectionTo(given, depth, cwd) {
   // `eval` joins its arguments with a blank and runs the result as shell text, so no one word is
   // the command it runs and the text is re-read the way a shell's `-c` argument is.
   if (program === 'eval' && depth < 2) {
-    for (const inner of commandsIn(words.slice(1).join(' '))) {
-      const objection = objectionTo(inner, depth + 1);
-      if (objection) return objection;
-    }
-    return null;
+    return objectionToText(asWritten(words.slice(1).join(' ')), depth + 1);
   }
 
   // `env -S`, `flock -c` and `sudo -s` / `-i` carry the whole command inside one word, so the scan
@@ -797,10 +1103,8 @@ function objectionTo(given, depth, cwd) {
   // also ordinary prefixes and `env -u FOO git push --force` is reached by the scan.
   for (const option of COMMANDS_CARRIED_IN_A_WORD.get(program) ?? []) {
     for (const text of commandsCarriedInAWord(words, option)) {
-      for (const inner of commandsIn(text)) {
-        const objection = objectionTo(inner, depth);
-        if (objection) return objection;
-      }
+      const objection = objectionToText(asWritten(text), depth);
+      if (objection) return objection;
     }
   }
 
@@ -814,6 +1118,23 @@ function objectionTo(given, depth, cwd) {
       if (objection) return objection;
     }
     return null;
+  }
+
+  if (program === 'gh' || program === 'gh.exe') {
+    const command = ghCommand(words.slice(1));
+    const rule = RESERVED[command];
+    if (!rule) return null;
+
+    let objection = null;
+    walkArguments(
+      words.slice(1),
+      command,
+      (option) => {
+        objection ??= rule(option);
+      },
+      () => {},
+    );
+    return objection;
   }
 
   if (program !== 'git' && program !== 'git.exe') return null;
@@ -848,10 +1169,12 @@ function objectionTo(given, depth, cwd) {
   }
 
   if (subcommand === null) return null;
+  if (subcommand === 'config') return configObjection(words.slice(i));
   const rule = RESERVED[subcommand];
   if (!rule) return null;
 
   let objection = null;
+  const operands = [];
   walkArguments(
     words.slice(i),
     subcommand,
@@ -859,9 +1182,15 @@ function objectionTo(given, depth, cwd) {
       objection ??= rule(option);
     },
     (operand) => {
+      operands.push(operand);
       if (subcommand === 'push') objection ??= PUSH_RESERVED_OPERAND(operand);
     },
   );
+  // `update-ref <ref> <new> [<old>]` deletes the ref where the new value is the null object id. A
+  // null old value only asserts that the ref does not exist yet.
+  if (subcommand === 'update-ref' && /^0{40,}$/.test(operands[1])) {
+    objection ??= 'deleting a ref (update-ref to the null object id)';
+  }
   if (!objection && subcommand === 'push' && literalCwd) {
     objection = literalDefaultPush(words.slice(i), literalCwd);
   }
@@ -883,20 +1212,17 @@ function main() {
     refuse('This hook could not find the command to rule on, so it refused.');
   }
 
-  let commands;
+  let objection;
   try {
-    commands = commandsIn(command);
+    objection = objectionToText(command, 0, payload.cwd);
   } catch (error) {
+    if (!(error instanceof Unreadable)) throw error;
     refuse(`This hook could not read the command (${error.message}), so it refused.`);
   }
-
-  for (const words of commands) {
-    const objection = objectionTo(words, 0, commands.length === 1 ? payload.cwd : null);
-    if (objection) {
-      refuse(
-        `AGENTS.md reserves this to the owner: ${objection}. Ask, rather than working around it.`,
-      );
-    }
+  if (objection) {
+    refuse(
+      `AGENTS.md reserves this to the owner: ${objection}. Ask, rather than working around it.`,
+    );
   }
 
   stepAside();
