@@ -1,10 +1,12 @@
 // ABOUTME: Claude Code's PreToolUse gate on Bash. Refuses reserved git and gh spellings and
 // literal pushes to the default branch, whose name it reads from the local remote HEAD, and holds a
-// `gh pr edit` to the body of the session's own pull request, which it looks up with `gh pr view`.
+// `gh pr edit` to the body of the session's own pull request, which it looks up with `gh pr view`. It
+// refuses a `gh api` request that edits a pull request.
 // Reads the hook payload on stdin; prints a deny decision, or nothing when it has no objection.
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { posix } from 'node:path';
 
 const EVENT = 'PreToolUse';
 
@@ -55,6 +57,11 @@ const RESERVED_FROM_TEXT = /[\uFDD0-\uFDEF]/;
 const literal = (ch) => String.fromCharCode(0xfdd0 + SHELL_CHARACTERS.indexOf(ch));
 /** A `$` before a variable's name inside double quotes, whose value stays part of the one word. */
 const QUOTED_VARIABLE = '\uFDDF';
+/**
+ * What begins a substitution inside double quotes, `$(` or a backtick. Its output stays part
+ * of the one word too, and the rest of it is written as quoted text.
+ */
+const QUOTED_SUBSTITUTION = { $: '\uFDDE', '`': '\uFDDD' };
 /** Text of an expansion: its `<` and `>` are no redirection, and bash still expands the rest. */
 const asText = (read) => read.replace(/[<>]/g, literal);
 /** Quoted text, which bash neither redirects nor expands. */
@@ -62,13 +69,17 @@ const asLiteral = (read) => read.replace(/[<>$`*?[{]/g, literal);
 /** A token as it was written but for its quoting, for a token that is itself read as shell text. */
 const asWritten = (token) =>
   token.replace(/[\uFDD0-\uFDEF]/g, (ch) =>
-    ch === QUOTED_VARIABLE ? '$' : SHELL_CHARACTERS[ch.charCodeAt(0) - 0xfdd0],
+    ch === QUOTED_VARIABLE || ch === QUOTED_SUBSTITUTION.$
+      ? '$'
+      : ch === QUOTED_SUBSTITUTION['`']
+        ? '`'
+        : SHELL_CHARACTERS[ch.charCodeAt(0) - 0xfdd0],
   );
 /**
  * Whether bash may make several words of this token, or words this gate does not see: it holds an
  * unquoted expansion, a `$@`, a command substitution or a process substitution.
  */
-const mayBecomeOtherWords = (token) => /[$`*?[{]|[\uFDD0\uFDD1]\(/.test(token);
+const mayBecomeOtherWords = (token) => /[$`*?[{\uFDDD\uFDDE]|[\uFDD0\uFDD1]\(/.test(token);
 
 /**
  * The part of a word that may come before a redirection operator and belong to it: a descriptor's
@@ -307,16 +318,19 @@ function commandsIn(text, wholeExpansions) {
     token = '';
   };
   const openExpansion = (opening, close) => {
-    suspended.push({ quote, close });
+    suspended.push({ quote, close, start: token.length });
     if (quote !== null) quotedSubst++;
     quote = null;
     add(opening);
   };
   const closeExpansion = () => {
-    const { quote: interrupted, close } = suspended.pop();
+    const { quote: interrupted, close, start } = suspended.pop();
     quote = interrupted;
     if (quote !== null) quotedSubst--;
     add(close);
+    if (quote === '"' && close === ')' && !quotedSubst) {
+      token = token.slice(0, start) + QUOTED_SUBSTITUTION.$ + asLiteral(token.slice(start + 1));
+    }
   };
   const endCommand = () => {
     endToken();
@@ -334,7 +348,8 @@ function commandsIn(text, wholeExpansions) {
     // not shell text in either place. The command form only begins where a command may.
     if ((quote === null || quote === '"') && text.startsWith('$((', i)) {
       const end = arithmeticEnd(text, i + 1);
-      add(asText(text.slice(i, end + 1)));
+      const arithmetic = text.slice(i, end + 1);
+      add(quote ? QUOTED_SUBSTITUTION.$ + asLiteral(arithmetic.slice(1)) : asText(arithmetic));
       i = end;
       continue;
     }
@@ -358,7 +373,8 @@ function commandsIn(text, wholeExpansions) {
       // The other reading ends at any backtick, so the text after a nested one is still ruled on.
       const close = wholeExpansions ? closingBacktick(text, i + 1) : text.indexOf('`', i + 1);
       if (close === -1) throw new Unreadable('the command has an unclosed backtick substitution');
-      add(asText(text.slice(i, close + 1)));
+      const substitution = text.slice(i, close + 1);
+      add(quote ? QUOTED_SUBSTITUTION['`'] + asLiteral(substitution.slice(1)) : asText(substitution));
       i = close;
       continue;
     }
@@ -372,7 +388,7 @@ function commandsIn(text, wholeExpansions) {
       continue;
     }
     if (quote === '"' && ch === '$') {
-      const [variable] = /^\$(?:[A-Za-z_]|\{[A-Za-z_][A-Za-z0-9_]*\})/.exec(text.slice(i, i + 256)) ?? [];
+      const [variable] = /^\$(?:[A-Za-z0-9_#?!$*-]|\{[A-Za-z_][A-Za-z0-9_]*\})/.exec(text.slice(i, i + 256)) ?? [];
       if (variable) {
         add(QUOTED_VARIABLE + asLiteral(variable.slice(1)));
         i += variable.length - 1;
@@ -405,7 +421,9 @@ function commandsIn(text, wholeExpansions) {
       else if (ch === quote) {
         quote = null;
         open = true;
-      } else if (quote === '"' && (ch === '$' || ch === '`')) add(ch);
+      } else if (quote === '"' && ch === '`') add(QUOTED_SUBSTITUTION['`']);
+      // What begins no expansion is text, as the `$` of `"$ 5"` is.
+      else if (quote === '"' && ch === '$' && /[@{[(]/.test(text[i + 1])) add(ch);
       else add(asLiteral(ch));
       continue;
     }
@@ -594,6 +612,21 @@ const VALUE_OPTIONS = {
     long: new Set(),
     short: new Set(['m']),
   },
+  'gh api': {
+    long: new Set([
+      '--cache',
+      '--field',
+      '--header',
+      '--hostname',
+      '--input',
+      '--jq',
+      '--method',
+      '--preview',
+      '--raw-field',
+      '--template',
+    ]),
+    short: new Set(['F', 'H', 'X', 'f', 'p', 'q', 't']),
+  },
   'gh pr close': {
     long: new Set(['--comment', '--repo']),
     short: new Set(['c', 'R']),
@@ -633,7 +666,8 @@ const spells = (option, name) => option.startsWith('--') && name.startsWith(opti
 /**
  * Walk one git or gh invocation, handing each option and each operand to the caller. Options after a
  * bare `--` are operands, as is every word after the first operand of `config`, and a value is
- * never offered as an option.
+ * never offered as an option. The caller is given the option's name, its word, and its value as gh
+ * reads it.
  */
 function walkArguments(words, subcommand, onOption, onOperand) {
   const values = VALUE_OPTIONS[subcommand] ?? { long: new Set(), short: new Set() };
@@ -654,7 +688,8 @@ function walkArguments(words, subcommand, onOption, onOperand) {
     }
 
     if (word.startsWith('--')) {
-      onOption(longName(word), word);
+      const name = longName(word);
+      onOption(name, word, word === name ? words[i + 1] : word.slice(name.length + 1));
       // Only `config` is ruled on by which operand is which, so only there must an abbreviated
       // option's value be skipped. Skipping it never hides an option, because git may reject the
       // abbreviation as ambiguous where this list holds only one name it could be.
@@ -670,7 +705,7 @@ function walkArguments(words, subcommand, onOption, onOperand) {
     for (let n = 0; n < letters.length; n++) {
       // gh reads what follows an `=` as the value of the letter before it, as in `-m=true`.
       if (letters[n] === '=') break;
-      onOption(`-${letters[n]}`, word);
+      onOption(`-${letters[n]}`, word, letters.slice(n + 1).replace(/^=/, '') || words[i + 1]);
       if (values.attached?.has(letters[n])) break;
       if (!values.short.has(letters[n])) continue;
       // Everything after an option that takes a value is that value rather than more flags.
@@ -682,7 +717,7 @@ function walkArguments(words, subcommand, onOption, onOperand) {
   }
 }
 
-/** Where AGENTS.md states what a `gh pr edit` may do. */
+/** Where AGENTS.md states how a pull request may be edited. */
 const PULL_REQUEST_EDIT_RULE = '"Git operations reserved to the owner"';
 
 const deletesTheHeadBranch = (option) =>
@@ -847,12 +882,12 @@ function literalDefaultPush(words, cwd) {
 const REPOSITORY = 'williacj/emend';
 
 /**
- * Why a `gh pr edit` could not be ruled on, once one could not. It is kept rather than thrown, so a
- * reserved command found later in the same text is still the reason given.
+ * Why a command that may edit a pull request could not be ruled on, once one could not. It is kept
+ * rather than thrown, so a reserved command found later in the same text is still the reason given.
  */
 let uncheckable = null;
-function couldNotCheck(why) {
-  uncheckable ??= why;
+function couldNotCheck(why, what = 'this pull request edit') {
+  uncheckable ??= `${what}, so it refused: ${why}`;
   return null;
 }
 
@@ -867,6 +902,42 @@ function gitLine(args, cwd) {
     cwd, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, windowsHide: true,
   });
   return status === 0 ? stdout.trim() : null;
+}
+
+/** What a gh command that prints JSON answered, or undefined once the reason it gave none is kept. */
+function askGh(name, args, { cwd, what }) {
+  const { status, stdout, error } = spawnSync('gh', args, {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: GH_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  let why;
+  if (error?.code === 'ETIMEDOUT') why = `\`${name}\` did not answer in time`;
+  else if (status !== 0) why = `\`${name}\` found nothing, or could not run`;
+  else {
+    try {
+      return JSON.parse(stdout);
+    } catch {
+      why = `\`${name}\` gave an answer this hook cannot read`;
+    }
+  }
+  couldNotCheck(why, what);
+  return undefined;
+}
+
+/** Each lookup's ruling, because one command is read more than once. */
+const lookups = new Map();
+
+/** The ruling of a lookup. There is time for one only, so `why` is the reason a second is refused. */
+function lookUp(key, ask, why, what) {
+  if (!lookups.has(key)) {
+    if (lookups.size) return couldNotCheck(why, what);
+    lookups.set(key, ask());
+  }
+  return lookups.get(key);
 }
 
 /**
@@ -886,26 +957,12 @@ function otherPullRequest(selector, cwd) {
     return couldNotCheck(`the session's checkout has no origin that is ${REPOSITORY}`);
   }
 
-  const { status, stdout, error } = spawnSync(
-    'gh',
+  const found = askGh(
+    'gh pr view',
     ['pr', 'view', '--json', 'url,headRefName,headRepository,headRepositoryOwner', ...(selector ? ['--', selector] : [])],
-    {
-      cwd,
-      encoding: 'utf8',
-      env: { ...process.env, GH_PROMPT_DISABLED: '1' },
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: GH_TIMEOUT_MS,
-      windowsHide: true,
-    },
+    { cwd },
   );
-  if (error?.code === 'ETIMEDOUT') return couldNotCheck('`gh pr view` did not answer in time');
-  if (status !== 0) return couldNotCheck('`gh pr view` did not find the pull request, or could not run');
-  let found;
-  try {
-    found = JSON.parse(stdout);
-  } catch {
-    return couldNotCheck('`gh pr view` gave an answer this hook cannot read');
-  }
+  if (found === undefined) return null;
   const base = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(found?.url)?.[1];
   const owner = found?.headRepositoryOwner?.login;
   const name = found?.headRepository?.name;
@@ -920,9 +977,6 @@ function otherPullRequest(selector, cwd) {
   if (found.headRefName !== branch) return other(`its head is not ${branch}, the branch this session is on`);
   return null;
 }
-
-/** Each lookup's answer, because one command is read more than once. */
-const lookups = new Map();
 
 /**
  * Rule on a `gh pr edit`, given the words after `gh` and the session it runs in. AGENTS.md excepts
@@ -966,12 +1020,280 @@ function pullRequestEditObjection(given, session) {
   if (/^https?:/i.test(selector) && !/^https?:\/\/(?:www\.)?github\.com\/williacj\/emend\/pull\/\d/i.test(selector)) {
     return `editing a pull request outside ${REPOSITORY} (${PULL_REQUEST_EDIT_RULE})`;
   }
-  if (!lookups.has(selector)) {
-    // There is time for one lookup only, whatever shells may make of the command.
-    if (lookups.size) return couldNotCheck('shells may read it as naming more than one pull request');
-    lookups.set(selector, otherPullRequest(selector, session.cwd));
+  return lookUp(
+    `gh pr view ${selector}`,
+    () => otherPullRequest(selector, session.cwd),
+    'shells may read it as naming more than one pull request',
+  );
+}
+
+const API_EDIT = `editing a pull request with \`gh api\` (${PULL_REQUEST_EDIT_RULE})`;
+const couldNotCheckRequest = (why) => couldNotCheck(why, 'whether this `gh api` request edits a pull request');
+const WRITE_IT_OUT = 'the shell works out some of its words, so quote each value and write the rest out';
+
+/** What bash puts into a word while leaving it one word, as the lexer marks it. */
+const EXPANDED_IN_QUOTES = /[\uFDDD-\uFDDF]/;
+/**
+ * This word without what bash leaves alone in it: `{}`, a `{owner}` that gh fills in, and the `[]`
+ * that ends a field's name.
+ */
+const withoutPlaceholders = (word) =>
+  word.replace(/\{[a-z]*\}/g, '').replace(/^([^[\]]*)\[\]([^[\]]*)$/, '$1$2');
+/** Whether bash may make several words of this one. */
+const maySplit = (word) => /[$`*?[{]/.test(withoutPlaceholders(word));
+/**
+ * Whether it may make several with nothing written ahead of the first, so that any of them may be an
+ * option, or is a list of words by design, as `"$@"` is. An expansion further into a word is read as
+ * completing the endpoint or the value the word began.
+ */
+const mayBeOptions = (word) => /^[$`*?[{]|\$@|\$\{[^}]*@/.test(withoutPlaceholders(word));
+const isExpanded = (word) => EXPANDED_IN_QUOTES.test(word) || maySplit(word);
+/** The same for this shell or an outer one, which leaves its `$` here as text, where gh has no use for one. */
+const isExpandedByAnyShell = (word) => isExpanded(word) || /[$`]/.test(asWritten(word));
+
+// The GraphQL mutations that change what `gh pr edit` can change, by what their input names.
+const MUTATIONS_OF_A_PULL_REQUEST = new Set([
+  'requestCopilotCodeReview',
+  'requestReviews',
+  'requestReviewsByLogin',
+  'rerequestReviews',
+  'updatePullRequest',
+]);
+const MUTATIONS_OF_AN_ISSUE_OR_PULL_REQUEST = new Set([
+  'addAssigneesToAssignable',
+  'addLabelsToLabelable',
+  'addProjectCard',
+  'addProjectV2ItemById',
+  'clearLabelsFromLabelable',
+  'removeAssigneesFromAssignable',
+  'removeLabelsFromLabelable',
+  'replaceActorsForAssignable',
+]);
+/** These name an item on a project board, whose id does not say what the item is. */
+const MUTATIONS_OF_A_PROJECT_ITEM = new Set(['deleteProjectCard', 'deleteProjectV2Item']);
+// A node id begins with its type. The older form is the same in base64: `011:PullRequest`, `05:Issue`.
+const PULL_REQUEST_ID = /^(?:PR_|MDExOlB1bGxSZXF1ZXN0)/;
+const ISSUE_ID = /^(?:I_|MDU6SXNzdW)/;
+const QUERY_BEGINNINGS = new Set(['{', 'fragment', 'query', 'subscription']);
+const GRAPHQL_TOKEN = /"""(?:\\"""|[^])*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*|[A-Za-z_][A-Za-z0-9_]*|[^\s]/g;
+
+/**
+ * Whether the shell adds to this query outside all its braces, where another operation may stand. A
+ * `$` of GraphQL's own stands there only inside parentheses, so any other was an outer shell's.
+ */
+function expandsBetweenOperations(value) {
+  const marked = value.replace(/[$`]/g, QUOTED_VARIABLE).replace(/[\uFDD0-\uFDD7]/g, asWritten);
+  let braces = 0;
+  let parentheses = 0;
+  for (const token of marked.match(GRAPHQL_TOKEN) ?? []) {
+    if (token === '{') braces++;
+    else if (token === '}') braces--;
+    else if (token === '(') parentheses++;
+    else if (token === ')') parentheses--;
+    else if (braces <= 0 && (EXPANDED_IN_QUOTES.test(token) || (token === '$' && parentheses <= 0))) return true;
   }
-  return lookups.get(selector);
+  return false;
+}
+
+/** Rule on the GraphQL a request sends, given its fields. Only what is written on the line is known. */
+function graphqlObjection({ fields, input, unresolved }) {
+  if (input) return couldNotCheckRequest('its GraphQL query is in a file or on standard input');
+  const queries = fields.filter(({ name }) => name === 'query');
+  if (!queries.length) return couldNotCheckRequest('its GraphQL query is not on the command line');
+  if (queries.some(({ fromFile }) => fromFile)) {
+    return couldNotCheckRequest('its GraphQL query is in a file or on standard input');
+  }
+
+  const tokens = queries.flatMap(({ value }) => asWritten(value).match(GRAPHQL_TOKEN) ?? []);
+  const names = new Set(tokens);
+  const mutates = names.has('mutation');
+  const some = (mutations) => mutates && [...mutations].some((name) => names.has(name));
+  if (some(MUTATIONS_OF_A_PULL_REQUEST)) return API_EDIT;
+  const mayNameAPullRequest = some(MUTATIONS_OF_AN_ISSUE_OR_PULL_REQUEST);
+  const variables = fields.filter(({ name }) => name !== 'query');
+  const ids = [
+    ...tokens.filter((token) => token.startsWith('"')).map((token) => token.replace(/^"+\s*|\s*"+$/g, '')),
+    ...variables.map(({ value }) => value),
+  ];
+  if (mayNameAPullRequest && ids.some((id) => PULL_REQUEST_ID.test(id))) return API_EDIT;
+
+  const begins = tokens.find((token) => !token.startsWith('#'));
+  const mayMutate = ({ value }) => (mutates ? isExpanded(value) : expandsBetweenOperations(value));
+  if (queries.some(mayMutate) || (!mutates && !QUERY_BEGINNINGS.has(begins))) {
+    return couldNotCheckRequest('the shell works out some of its GraphQL query, so write the query out');
+  }
+  if (!mutates) return null;
+  if (unresolved) return couldNotCheckRequest(unresolved);
+  if (some(MUTATIONS_OF_A_PROJECT_ITEM)) {
+    return couldNotCheckRequest('a project item may be an issue or a pull request');
+  }
+  const idsAreWritten =
+    ids.some((id) => ISSUE_ID.test(id)) &&
+    !ids.some((id) => id.includes('\\u')) &&
+    !variables.some(({ value, fromFile }) => fromFile || isExpanded(value));
+  return mayNameAPullRequest && !idsAreWritten
+    ? couldNotCheckRequest('no issue id or pull request id is written in it')
+    : null;
+}
+
+/**
+ * The path an endpoint names, as the API reads it, or null. gh takes a path with or without its
+ * leading slash, or a whole URL. `api` and `api/v3` begin a path on GitHub Enterprise Server.
+ */
+function endpointPath(endpoint) {
+  try {
+    const { pathname } = new URL(
+      endpoint.includes('://') ? endpoint : `https://api.github.com/${endpoint.replace(/^\//, '')}`,
+    );
+    return posix.normalize(decodeURIComponent(pathname)).replace(/^\/(?:api\/(?:v3\/)?)?|\/$/g, '');
+  } catch {
+    return null;
+  }
+}
+
+/** Rule on a write to a REST path. */
+function restWriteObjection(path, request, session) {
+  const segments = path.split('/');
+  const names = segments.map((segment) => segment.toLowerCase());
+  const projectItems = names.indexOf('projectsv2') + 2;
+  if (projectItems > 1 && names[projectItems] === 'items' && request.method !== 'PATCH') {
+    const type = request.fields.find(({ name }) => name === 'type')?.value.toLowerCase();
+    if (type === 'pullrequest') return API_EDIT;
+    if (type !== 'issue') return couldNotCheckRequest('a project item may be an issue or a pull request');
+  }
+
+  const repositoryEnds = { repos: 3, repositories: 2 }[names[0]];
+  const [collection, number, part] = names.slice(repositoryEnds);
+  if (!repositoryEnds || !number) return null;
+  if (collection === 'pulls' && (!part || part === 'requested_reviewers')) return API_EDIT;
+  if (collection !== 'issues' || (part && part !== 'labels' && part !== 'assignees')) return null;
+
+  // GitHub numbers issues and pull requests together, and serves both under `issues`.
+  if (request.unresolved) return couldNotCheckRequest(request.unresolved);
+  if (!/^\d+$/.test(number)) return couldNotCheckRequest('it names an issue by something other than a number');
+  if (session.unknown) return couldNotCheckRequest(session.unknown);
+  // A variable set for this command alone is `unknown` above. Another command may export one.
+  if (session.mentionsHost && !session.isOnlyCommand()) {
+    return couldNotCheckRequest('GH_HOST may send it to another host');
+  }
+  const { hostname } = request;
+  if (hostname && hostname !== 'github.com') return couldNotCheckRequest('it is not sent to github.com');
+  const repository = segments.slice(0, repositoryEnds).join('/');
+  // gh fills a placeholder in from the checkout the request runs in, or from GH_REPO.
+  const filledIn = /[{:]/.test(repository);
+  if (filledIn && (session.repositorySelected || !session.isOnlyCommand())) {
+    return couldNotCheckRequest('it could not tell which repository gh fills in, so write the repository out');
+  }
+  const issue = `${repository}/issues/${number}`;
+  return lookUp(
+    `gh api ${issue}`,
+    () => {
+      const what = 'whether this `gh api` request edits a pull request';
+      const found = askGh('gh api', ['api', issue], { cwd: filledIn ? session.cwd : undefined, what });
+      if (found === undefined) return null;
+      if (typeof found?.number !== 'number') {
+        return couldNotCheckRequest('`gh api` did not say whether the number is a pull request');
+      }
+      return found.pull_request ? API_EDIT : null;
+    },
+    'there is time to look up one issue only, so run one request at a time',
+    'whether this `gh api` request edits a pull request',
+  );
+}
+
+/**
+ * Rule on a `gh api` request, given the words after `gh`. AGENTS.md reserves editing a pull request
+ * by any route but `gh pr edit`, in any repository. A request that only reads is never looked up.
+ */
+function apiObjection(given, session) {
+  let words = withoutRedirections(given);
+  // The reading that divides expansions runs a substitution's own words into the request's. What
+  // comes before the substitution is certain, and the other reading rules on the whole.
+  if (!session.wholeExpansions) {
+    const divided = words.findIndex((word) => /\$\(|`/.test(word));
+    if (divided !== -1) words = words.slice(0, divided + 1);
+    words = words.map((word) => word.replace(/\)+$/, ''));
+  }
+
+  const operands = [];
+  const fields = [];
+  let method = null;
+  let hostname = null;
+  let input = false;
+  let sendsFields = false;
+  let overridden = false;
+  let unresolved = words.some(maySplit) ? WRITE_IT_OUT : null;
+  let optionsUnknown = false;
+  let endsInAnOption = false;
+  walkArguments(
+    words,
+    'gh api',
+    (option, _word, given) => {
+      const value = given ?? '';
+      const { long, short } = VALUE_OPTIONS['gh api'];
+      endsInAnOption ||= given === undefined && (long.has(option) || short.has(option.slice(1)));
+      if (option === '-X' || option === '--method') method = value;
+      else if (option === '--hostname') hostname = value.toLowerCase();
+      else if (option === '--input') input = value !== '';
+      else if (option === '-H' || option === '--header') {
+        overridden ||= /^\s*x-http-method(?:-override)?\s*:/i.test(value);
+      } else if (['-f', '--raw-field', '-F', '--field'].includes(option)) {
+        sendsFields = true;
+        const [name] = value.split('=');
+        const text = value.slice(name.length + 1);
+        fields.push({
+          name: asWritten(name),
+          value: text,
+          fromFile: text.startsWith('@') && (option === '-F' || option === '--field'),
+        });
+      } else if (isExpandedByAnyShell(option)) optionsUnknown = true;
+    },
+    (operand) => operands.push(operand),
+  );
+  operands.splice(operands.indexOf('api'), 1);
+
+  // gh takes one endpoint, so an expansion beside it can only be an option, quoted or not.
+  if (optionsUnknown || (operands.length > 1 && operands.some(isExpandedByAnyShell))) {
+    return couldNotCheckRequest(WRITE_IT_OUT);
+  }
+  method = method === null ? (sendsFields || input ? 'POST' : 'GET') : method.toUpperCase();
+  if (['', 'GET', 'HEAD'].includes(method) && !overridden) {
+    // A word this hook has not read makes a write of a read only where it may be an option.
+    if (words.some(mayBeOptions)) return couldNotCheckRequest(WRITE_IT_OUT);
+    if (session.appendsWords && (operands.length || endsInAnOption)) {
+      return couldNotCheckRequest(session.appendsWords);
+    }
+    return null;
+  }
+  unresolved ??= session.addsWords ?? session.appendsWords;
+  if (!operands.length) return couldNotCheckRequest('it writes, and names no endpoint');
+
+  for (const endpoint of operands) {
+    const path = endpointPath(asWritten(endpoint));
+    if (path?.toLowerCase() === 'graphql') {
+      const objection = graphqlObjection({ fields, input, unresolved });
+      if (objection) return objection;
+      continue;
+    }
+    if (isExpanded(endpoint) || /\{branch\}|:branch\b/.test(endpoint) || path === null) {
+      couldNotCheckRequest('its endpoint is not written out');
+      continue;
+    }
+    const url = endpoint.includes('://') ? new URL(asWritten(endpoint)).hostname : null;
+    const request = {
+      method,
+      fields,
+      unresolved,
+      hostname: url === 'api.github.com' ? null : (url ?? hostname),
+    };
+    if (isExpanded(method)) couldNotCheckRequest('its method is not written out');
+    else {
+      const objection = restWriteObjection(path, request, session);
+      if (objection) return objection;
+    }
+    if (unresolved) couldNotCheckRequest(unresolved);
+  }
+  return null;
 }
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
@@ -1214,6 +1536,53 @@ function commandsCarriedInAWord(words, option) {
   return texts;
 }
 
+const XARGS_LONG_OPTIONS_TAKING_A_VALUE = [
+  'arg-file', 'delimiter', 'max-args', 'max-chars', 'max-procs', 'process-slot-var',
+];
+
+/**
+ * How this `xargs` gives its command the words it reads: at the end, or in place of a string that
+ * `-I`, `-i` or `--replace` names. The later of those and a limit on words, `-n` or `-L`, wins. An
+ * option not known here leaves the answer that they go at the end, which allows less.
+ */
+function xargsPlacement(words) {
+  let replaced = null;
+  let appends = true;
+  for (let i = 1; i < words.length && /^-./.test(words[i]) && words[i] !== '--'; i++) {
+    const word = words[i];
+    if (word.startsWith('--')) {
+      const name = longName(word).slice(2);
+      const value = word.slice(name.length + 3);
+      if ('replace'.startsWith(name)) {
+        replaced = value || '{}';
+        appends = false;
+      } else if (/^max-[al]/.test(name)) appends = true;
+      if (!word.includes('=') && XARGS_LONG_OPTIONS_TAKING_A_VALUE.some((long) => long.startsWith(name))) i++;
+      continue;
+    }
+    const [, letter, rest] = /^-[0-9oprtx]*(.?)([^]*)$/.exec(word);
+    const takesTheNextWord = 'adEILnPsJRS'.includes(letter) && letter !== '' && rest === '';
+    if (letter === 'I' || letter === 'i') {
+      replaced = rest || (letter === 'I' ? (words[i + 1] ?? null) : '{}');
+      appends = false;
+    } else if ('nLlJ'.includes(letter) && letter !== '') appends = true;
+    if (takesTheNextWord) i++;
+  }
+  return { replaced, appends: appends || !replaced || isExpanded(replaced) };
+}
+
+/** These words with each `replaced`, however it was quoted, as what the lexer makes of `"$X"`. */
+function withUnknownFor(replaced, words) {
+  const spelled = asWritten(replaced).split('').map((ch) => {
+    const either = SHELL_CHARACTERS.includes(ch) ? ch + literal(ch) : ch;
+    return `[${either.replace(/[\]\\^-]/g, '\\$&')}]`;
+  });
+  return words.map((word) => word.replace(new RegExp(spelled.join(''), 'g'), `${QUOTED_VARIABLE}X`));
+}
+
+/** This word quoted, so that shell text holding it gives the word back. */
+const quoted = (word) => `'${asWritten(word).replaceAll("'", "'\\''")}'`;
+
 /**
  * Inspect shell text under every reading of it, and return the first reason to refuse, or null. No
  * one reading reaches every command, and a reading can only add a refusal.
@@ -1221,9 +1590,12 @@ function commandsCarriedInAWord(words, option) {
  * Bash and zsh read `&>` as one redirection, and dash reads it as `&` and then `>`. The lexer reads
  * it as dash does, so the text is also read with each one written as a plain `>`.
  *
- * `session` is what the text runs in, which a `gh pr edit` is ruled on by: the session's directory
- * as `cwd`, `unknown` as the reason an edit here could not be checked, `repositorySelected` when
- * GH_REPO is set, and `isOnlyCommand` for whether anything else runs beside it.
+ * `session` is what the text runs in, which a pull request edit is ruled on by: the session's
+ * directory as `cwd`, `unknown` as the reason an edit here could not be checked, `repositorySelected` when
+ * GH_REPO is set, and `mentionsHost` when GH_HOST is written anywhere in the command. `addsWords` is
+ * the reason the words here may not be the ones a command gets, `appendsWords` the reason it may get
+ * more after them, and `isOnlyCommand` whether nothing else runs beside it. `wholeExpansions` is the
+ * reading.
  */
 function objectionToText(text, depth, cwd, outer) {
   const bashReading = text.replaceAll('&>', '>');
@@ -1232,6 +1604,7 @@ function objectionToText(text, depth, cwd, outer) {
     isOnlyCommand: () => outer.isOnlyCommand() && commandsIn(bashReading, true).length === 1,
   };
   for (const wholeExpansions of [true, false]) {
+    session.wholeExpansions = wholeExpansions;
     for (const reading of new Set([text, bashReading])) {
       const commands = commandsIn(reading, wholeExpansions);
       for (const words of commands) {
@@ -1271,10 +1644,16 @@ function objectionTo(given, depth, cwd, outer) {
   if (PREFIX_THAT_CHANGES_THE_COMMAND.has(program)) {
     session.unknown ??= `${program} may change where the edit runs, or what it is given`;
   }
+  const placement = program === 'xargs' ? xargsPlacement(words) : null;
+  if (placement?.appends) session.appendsWords = 'xargs gives it words this hook cannot read';
   // Text carried in a word is not fully known when the shell around it expands part of that word.
   const carried = (text) =>
     mayBecomeOtherWords(text) || text.includes(QUOTED_VARIABLE)
-      ? { ...session, unknown: session.unknown ?? 'the shell works out some of its words, so write each one out' }
+      ? {
+          ...session,
+          unknown: session.unknown ?? 'the shell works out some of its words, so write each one out',
+          addsWords: WRITE_IT_OUT,
+        }
       : session;
 
   // A shell asked to run a command string is that command string; look inside it once.
@@ -1283,7 +1662,9 @@ function objectionTo(given, depth, cwd, outer) {
     const flag = words.findIndex((word) => word === '-c' || (isCluster(word) && word.includes('c')));
     const script = flag === -1 ? undefined : words[flag + 1];
     if (script !== undefined) {
-      return objectionToText(asWritten(script), depth + 1, undefined, carried(script));
+      // Words added after the script are the shell's own parameters, which the script must name.
+      const within = { ...carried(script), appendsWords: null };
+      return objectionToText(asWritten(script), depth + 1, undefined, within);
     }
     return null;
   }
@@ -1307,21 +1688,46 @@ function objectionTo(given, depth, cwd, outer) {
       if (objection) return objection;
     }
   }
+  // `env` splits the word and runs the words after it as more arguments of the same command.
+  if (program === 'env') {
+    for (const [at, word] of words.entries()) {
+      const [, attached] = /^(?:-[A-Za-z0-9]*?S|--s[a-z-]*(?:=|$))([^]*)$/.exec(word) ?? [];
+      if (attached === undefined) continue;
+      const [text = '', ...rest] = attached ? [attached, ...words.slice(at + 1)] : words.slice(at + 1);
+      if (!rest.length) continue;
+      const whole = [asWritten(text), ...rest.map(quoted)].join(' ');
+      const objection = objectionToText(whole, depth, undefined, carried([text, ...rest].join(' ')));
+      if (objection) return objection;
+    }
+  }
+  // The shell that `sudo -s` or `-i` runs expands a `$` this one left as text.
+  if (
+    program === 'sudo' &&
+    COMMANDS_CARRIED_IN_A_WORD.get(program).some((option) => commandsCarriedInAWord(words, option).length) &&
+    words.some((word) => /[$`]/.test(asWritten(word)))
+  ) {
+    session.addsWords = WRITE_IT_OUT;
+  }
 
   // A program that runs a command named in its arguments. Every word after it is read as a
   // possible command, and each read is of a strictly shorter list, so a chain of prefixes ends.
   // The depth is passed on unchanged, because a prefix is not a shell and must not spend the
   // budget for looking inside one: `sudo bash -c '…'` has to reach the script.
   if (PREFIX_PROGRAMS.has(program)) {
-    for (let at = 1; at < words.length; at++) {
-      const objection = objectionTo(words.slice(at), depth, undefined, session);
-      if (objection) return objection;
+    const readings = [words];
+    if (placement?.replaced) readings.push(withUnknownFor(placement.replaced, words));
+    for (const reading of readings) {
+      for (let at = 1; at < reading.length; at++) {
+        const objection = objectionTo(reading.slice(at), depth, undefined, session);
+        if (objection) return objection;
+      }
     }
     return null;
   }
 
   if (program === 'gh' || program === 'gh.exe') {
     const command = ghCommand(words.slice(1));
+    if (/^gh api(?: |$)/.test(command)) return apiObjection(words.slice(1), session);
     const rule = RESERVED[command];
     if (!rule) return null;
     if (command === 'gh pr edit') return pullRequestEditObjection(words.slice(1), session);
@@ -1419,6 +1825,9 @@ function main() {
       cwd: payload.cwd,
       unknown: typeof payload.cwd === 'string' ? null : 'the session gave no directory',
       repositorySelected: false,
+      mentionsHost: /\bGH_HOST\b/.test(command),
+      addsWords: null,
+      appendsWords: null,
       isOnlyCommand: () => true,
     });
   } catch (error) {
@@ -1431,7 +1840,7 @@ function main() {
     );
   }
 
-  if (uncheckable) refuse(`This hook could not check this pull request edit, so it refused: ${uncheckable}.`);
+  if (uncheckable) refuse(`This hook could not check ${uncheckable}.`);
 
   stepAside();
 }
