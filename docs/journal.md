@@ -7,14 +7,14 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 # 2026-12-26 — williacj/emend#362: design refresh (36) import
 
-- Imported refresh (36) wholesale over (35): Part A of the owner's brief, turns `17`–`23`. A recursive comparison with the owner's handoff folder shows no difference. The 19 contrast figures recomputed from the new specs all match.
-- The refresh asks the owner 16 questions, listed in `docs/design/specs/open-conflicts.md`, *Questions for the owner (36)*. What they cover is drawn as **Proposed**, and importing it rules on none of them.
+- Imported refresh (36) wholesale over (35): Part A of the owner's brief, turns `17`–`23`, with the revision made the same day after review. A recursive comparison with the owner's handoff folder shows no difference. The 19 contrast figures recomputed from the first delivery's specs all matched.
+- `docs/design/specs/open-conflicts.md`, *Questions for the owner (36)*, records which proposals are accepted and which nine stay open. Importing it rules on none of the open ones. 20-2, what restoring a deleted document brings back, waits on the Architect.
+- **Technical Insights: CodeMirror's `defaultKeymap` already binds Ctrl+Enter and Ctrl+/** (`insertBlankLine` and `toggleComment`), and `src/editor/DocumentSurface.tsx` loads it. A drawing that gives either key a meaning overrides the editor.
 - **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
-  - In `mocks/Emend Authoring Shell.dc.html`, 17 note headings show their **Proposed** tag as raw markup (`<span style="font:600 10px …">PROPOSED</span>`), because the tag was escaped.
+  - The revision dropped a paragraph of `specs/open-conflicts.md` that refresh (35) held, the one that starts "**Seven findings from the consolidated review conflict with authority this folder does not own.**" The line "All seven were ratified by CJ on 2026-08-28" now has nothing to refer to. The text is in the file at d66e7c8.
+  - The sentence above that file's (36) table still says each item is Proposed and waits for a ruling, and the next paragraph lists the accepted ones.
+  - In `mocks/Emend Authoring Shell.dc.html`, 17 note headings show their status tag as raw markup (`<span style="font:600 10px …">ACCEPTED</span>`), because the tag was escaped.
   - The `19` note in the same mock gives the *+ Comment on document* button 12px text. `specs/comments.md` and every drawn button say 11.5px.
-  - The `17f` keyboard note says Ctrl+Enter has no other meaning in the editor. CodeMirror's `defaultKeymap`, which `src/editor/DocumentSurface.tsx` loads, binds it to `insertBlankLine`, and binds the Ctrl+/ that `21b` proposes for Keyboard Shortcuts to `toggleComment`.
-  - The macOS rename error in `20b` and `specs/document-rename-delete.md` does not name `/`, which no file name can hold.
-  - `specs/open-conflicts.md` lists 17-5, where a link opens, as open. The owner accepted the same answer in #321, item 17.
 - **Deferred Fixes: the three contradictions in #323 are still in the folder.** Refresh (36) carries Part A only, so #323 stays open for a later refresh.
 
 # 2026-12-26 — williacj/emend#280: the reserved-git hook refuses pull request edits made through gh api

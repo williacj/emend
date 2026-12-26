@@ -22,5 +22,5 @@ The bar is neutral on purpose. Amber means a comment, green and red say what kin
 
 - Each bar is a `<button>`: *1 pending change on this line. Review*, *3 pending changes on this line. Review*, or *Deleted paragraph. Review*. Bars are in the Tab order in document order.
 - Click or Enter opens **the same window as clicking the change**, anchored under the line. Esc closes it and returns focus to the bar.
-- **Several on a line (Proposed, question 18-1):** the window opens on the first change and steps with ‹ › and *1 of 3*. Accept and Reject act on the change shown.
+- **Several on a line (accepted, CJ 2026-12-26):** the window opens on the first change and steps with ‹ › and *1 of 3*. Accept and Reject act on the change shown.
 - Bars appear only in Simple. All shows the marks themselves; None and Original show no pending changes.

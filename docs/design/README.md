@@ -24,7 +24,7 @@ Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md`
 - `22` the automatic-history line (answering UXR-Q30 item 1), the older-version line and a quiet run card (`status-lines.md`).
 - `23` the welcome Recent list (`welcome-recent.md`).
 
-Sixteen items are drawn **Proposed** and listed with recommendations in `open-conflicts.md` *Questions for the owner (36)*. Parts B–D of the brief follow as later refreshes. See `CHANGELOG.md` (36).
+CJ reviewed the proposals the same day: nine are accepted as drawn, two were already decided in #321, and the rest were redrawn. What is still open, including the delete wording that waits on the Architect, is in `open-conflicts.md` *Questions for the owner (36)*. Parts B–D of the brief follow as later refreshes. See `CHANGELOG.md` (36).
 
 ## Status (35)
 

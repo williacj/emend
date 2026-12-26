@@ -15,6 +15,14 @@ The owner's brief of 2026-12-26, Part A. Behaviour the owner accepted that day i
 7. **`23a`–`23d` Welcome Recent list.** Empty, full with same-named folders, a missing folder stated after the act (UXR-Q8), and a row menu. New spec `welcome-recent.md`.
 8. **Tokens.** `tokens.md` *Editor and chrome additions (36)*: three new dark values (`#2E3035`, `#33292B`, `#7A3B3B`) and the Recent list's path ink moving from `#A39E92` (2.6:1) to `#6B665C` (5.51:1).
 9. **`state.md`** records what turns 17–23 drew, adds dark to them, and lists what Part A leaves open.
+10. **Revised after CJ's review (same day).** Accepted as drawn: UXR-Q30.1, 17-1, 17-2, 17-3, 18-1, 19-2, 22-1, 22-2, 23-1. F2 renames on both platforms and links open as #321 decided. Changed:
+    - `20d` no longer says comments and changes "go with" the file. It names comments, pending changes and the conversation, and two wordings are drawn for the two possible answers about restoring; the Architect settles which is true (FR-ED-8).
+    - `20e` saves unsaved text first and then moves the file; a new question (`20e.5`–`20e.8`) warns about loss only if that save fails.
+    - `20b` uses one naming rule on both platforms and adds Windows reserved names, a removed `.md`, and clicking away while invalid (`20b.4`–`20b.7`).
+    - `17f` marks Ctrl+Enter / ⌘+Return as a deliberate override inside a link only (the editor's default keys insert a blank line) and adds *Open Link* to the editor's context menu.
+    - `21b` drops Ctrl+/ from Keyboard Shortcuts (it toggles a comment in the editor).
+    - `19e` adds the confirmation after *Comment* and the stepped toolbar count (`19e.9`–`19e.12`).
+    - `22a` adds a way to read a clipped line: a tip on hover, and the clipped text in the Tab order (`22a.rest`).
 
 ## 2026-11-10 (35) — Wording fixes to the (34) comment-anchor spec
 

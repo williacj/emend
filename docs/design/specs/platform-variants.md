@@ -161,4 +161,4 @@ Windows draws **File, Edit and Help** inside Emend's own 38px title bar; macOS k
 | Alt | underlines one access key per title and focuses File; the letter opens that menu; inside a menu the underlined letter chooses; Alt again or Esc leaves (`21c`) |
 | Inactive window | titles, name and window glyphs drop to tertiary ink, the icon to 60% (`21d`) |
 
-**File** gains **Open Folder…** on both platforms, second after New Document (Ctrl+O / ⌘O). **Edit** gains **Comment on Document** (`19e`). The rest of each menu's contents and its non-system shortcuts are this folder's proposal (question 21-1).
+**File** gains **Open Folder…** on both platforms, second after New Document (Ctrl+O / ⌘O). **Edit** gains **Comment on Document** (`19e`). The rest of each menu's contents and its non-system shortcuts are this folder's proposal (question 21-1). No proposed shortcut reuses an editor key: Keyboard Shortcuts has none, because Ctrl+/ toggles a comment in the editor.
