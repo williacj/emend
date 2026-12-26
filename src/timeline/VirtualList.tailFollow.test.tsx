@@ -71,6 +71,28 @@ describe("timeline/VirtualList — tail-follow (P2b-1c, UXR-Q2)", () => {
     expect(list.scrollTop).toBe(newMaxScrollTop);
   });
 
+  it("does not carry a reader who is typing in a row and so would lose their draft", () => {
+    const withField = (count: number) => (
+      <VirtualList
+        items={rows(count)}
+        itemKey={(row) => row.id}
+        estimatedItemHeight={ITEM_HEIGHT}
+        renderItem={(row) => <textarea aria-label={row.id} />}
+      />
+    );
+    const { container, rerender, getByLabelText } = render(withField(100));
+    const list = sizeContainer(container, CONTAINER_HEIGHT);
+    const maxScrollTop = 100 * ITEM_HEIGHT - CONTAINER_HEIGHT;
+    fireEvent.scroll(list, { target: { scrollTop: maxScrollTop } });
+    const field = getByLabelText("row-99");
+    field.focus();
+
+    rerender(withField(130));
+
+    expect(list.scrollTop).toBe(maxScrollTop);
+    expect(field.isConnected).toBe(true);
+  });
+
   it("never carries a reader who has scrolled away from the tail", () => {
     const { container, rerender } = render(listOf(100));
     const list = sizeContainer(container, CONTAINER_HEIGHT);

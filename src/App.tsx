@@ -41,7 +41,12 @@ import {
 } from "./onboarding";
 import { ProjectRail, ProjectRailToggle, type ProjectFilesSnapshot } from "./projectRail";
 import { isWorkshopMode } from "./stores";
-import { changeSetCardFor, listenForDeliveries, type DeliveryNotice } from "./stores/delivery";
+import {
+  changeSetCardFor,
+  listenForCommentNotices,
+  listenForDeliveries,
+  type DeliveryNotice,
+} from "./stores/delivery";
 import {
   documentBirthCardFor,
   listenForDocumentBirths,
@@ -100,6 +105,14 @@ interface OpenRequestQueueState {
   current: OpenRequest | null;
   pending: OpenRequest[];
   processing: boolean;
+}
+
+/** Whether `next` is missing a comment or reply that `shown` holds. */
+function lacksKnownEntry(shown: readonly CommentThread[], next: readonly CommentThread[]): boolean {
+  const ids = (threads: readonly CommentThread[]) =>
+    threads.flatMap((thread) => [thread.id, ...thread.replies.map((reply) => reply.id)]);
+  const present = new Set(ids(next));
+  return ids(shown).some((id) => !present.has(id));
 }
 
 function canRestoreSettingsFocus(target: HTMLElement | null): target is HTMLElement {
@@ -367,7 +380,10 @@ function AuthorWorkspace({
       [key]: { ...current[key], [threadId]: link },
     }));
   }, []);
+  const commentReadRef = useRef({ latest: 0, inFlight: false });
   const commentThreads = commentLoad?.key === activeCommentKey ? commentLoad.threads : [];
+  const commentThreadsRef = useRef(commentThreads);
+  commentThreadsRef.current = commentThreads;
   const commentLoadPhase = commentLoad?.key === activeCommentKey ? commentLoad.phase : "pending";
   const [commentSortByOwner, setCommentSortByOwner] = useState<Record<string, "position" | "recency">>({});
   const commentSort = activeCommentKey ? commentSortByOwner[activeCommentKey] ?? "position" : "position";
@@ -985,7 +1001,22 @@ function AuthorWorkspace({
       return;
     }
     setCommentLoad({ key: activeCommentKey, phase: "pending", threads: [] });
-    let cancelled = false;
+    readCommentThreads();
+    return () => {
+      commentReadRef.current = { latest: commentReadRef.current.latest + 1, inFlight: false };
+    };
+    // Owner objects are freshly emitted for dirty/save tab updates; identity is the project and
+    // path/UUID key. A same-owner render must not restart a read or erase fresher card state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, activeCommentKey]);
+
+  /** Reads the active document's threads. A re-read leaves what is on screen in place until it
+   * answers, so mounted cards keep their drafts. Only the latest read may apply. */
+  function readCommentThreads() {
+    if (!project || !activeCommentOwner || !activeCommentKey) return;
+    const key = activeCommentKey;
+    const read = commentReadRef.current.latest + 1;
+    commentReadRef.current = { latest: read, inFlight: true };
     const active = tabbedEditorRef.current?.openDocuments().active;
     const content = activeCommentOwner.kind === "id" && active?.path === null && active.label === activeCommentOwner.label
       ? active.content
@@ -997,19 +1028,33 @@ function AuthorWorkspace({
         : Promise.reject(new Error("active untitled document content is unavailable"));
     load
       .then((threads) => {
-        if (!cancelled) setCommentLoad({ key: activeCommentKey, phase: "loaded", threads });
+        if (read !== commentReadRef.current.latest) return;
+        commentReadRef.current.inFlight = false;
+        setCommentLoad((current) => current?.key === key ? { key, phase: "loaded", threads } : current);
       })
-      // A failed read leaves the column header-only: it cannot claim an empty document.
+      // A failed first read leaves the column header-only: it cannot claim an empty document.
+      // A failed re-read keeps what is already shown.
       .catch(() => {
-        if (!cancelled) setCommentLoad({ key: activeCommentKey, phase: "failed", threads: [] });
+        if (read !== commentReadRef.current.latest) return;
+        commentReadRef.current.inFlight = false;
+        setCommentLoad((current) => current?.key === key && current.phase === "pending"
+          ? { key, phase: "failed", threads: [] }
+          : current);
       });
-    return () => {
-      cancelled = true;
-    };
-    // Owner objects are freshly emitted for dirty/save tab updates; identity is the project and
-    // path/UUID key. A same-owner render must not restart a read or erase fresher card state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, activeCommentKey]);
+  }
+  const readCommentThreadsRef = useRef(readCommentThreads);
+  readCommentThreadsRef.current = readCommentThreads;
+
+  // #292: agent comments and replies change no document text, so their own notice is what re-reads
+  // them. A background document needs nothing here: switching to it reads it.
+  const commentedDocRef = useRef<string | null>(null);
+  commentedDocRef.current = activeCommentOwner?.kind === "path" ? activeCommentOwner.path : null;
+  useEffect(() => {
+    if (!project) return;
+    return subscribeWhileMounted(listenForCommentNotices, (notice, isCancelled) => {
+      if (!isCancelled() && notice.doc === commentedDocRef.current) readCommentThreadsRef.current();
+    });
+  }, [project]);
 
   /**
    * The write half of the single-owner pair (#411): `TimelinePanel`'s own `onCommentThreadsChange`
@@ -1044,6 +1089,10 @@ function AuthorWorkspace({
     setCommentLoad((current) => current?.key === activeCommentKey
       ? { key: activeCommentKey, phase: "loaded", threads }
       : current);
+    // This list may have been built before an arrival: one still being read, or one already shown.
+    if (commentReadRef.current.inFlight || lacksKnownEntry(commentThreadsRef.current, threads)) {
+      readCommentThreadsRef.current();
+    }
   }
 
   /**

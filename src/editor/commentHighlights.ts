@@ -49,12 +49,34 @@ export interface CommentThreadSeed {
   revision: string;
 }
 
+/** Maps each UTF-8 byte offset of `text` to its UTF-16 index, omitting any that lies past the end
+ * or inside a character. One pass, however many threads ask (FR-X-4). */
+function utf16Indices(text: string, byteOffsets: number[]): Map<number, number> {
+  const wanted = [...new Set(byteOffsets)].sort((a, b) => a - b);
+  const found = new Map<number, number>();
+  let next = 0;
+  let bytes = 0;
+  for (let index = 0; next < wanted.length;) {
+    while (wanted[next] < bytes) next += 1;
+    if (wanted[next] === bytes) {
+      found.set(bytes, index);
+      next += 1;
+    }
+    const code = text.codePointAt(index);
+    if (code === undefined) break;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    index += code < 0x10000 ? 1 : 2;
+  }
+  return found;
+}
+
 /**
- * Prepares backend-resolved comment threads for `setCommentThreads`: their persisted anchors index
- * the raw document text the backend read, while the effect consumes CM6 positions. Returns `null`
- * when that source text is neither the current buffer's CM6-position text nor its exact
- * serialization, or any live anchor boundary cannot be represented honestly; callers then keep the
- * existing mapped highlights rather than seed a confidently wrong position (D17/P2).
+ * Prepares backend-resolved comment threads for `setCommentThreads`: their persisted anchors count
+ * UTF-8 bytes of the raw document text the backend read, while the effect consumes CM6 positions.
+ * Returns `null` when `diskText` is neither the current buffer's CM6-position text nor its exact
+ * serialization, when a live anchor's range in it does not hold the anchor's quote (the threads
+ * were read against other text), or when a boundary cannot be represented honestly; callers then
+ * keep the existing mapped highlights rather than seed a confidently wrong position (D17/P2).
  * Document-level and orphaned threads need no projected range but remain in the seed so the
  * parallel severity lookup retains the complete thread set.
  */
@@ -66,13 +88,20 @@ export function commentThreadSeedFromDisk(
 ): CommentThreadSeed | null {
   const projectRange = createDiskRangeProjector(state, diskText);
   if (!projectRange) return null;
+  const indices = utf16Indices(diskText, threads.flatMap(({ anchor }) =>
+    anchor ? [anchor.offset, anchor.offset + anchor.length] : []));
   const projected: CommentThread[] = [];
   for (const thread of threads) {
-    if (!thread.anchor || thread.orphaned) {
+    // A withdrawn thread is never drawn (`anchorsOf`), so its stale quote proves nothing.
+    if (!thread.anchor || thread.orphaned || thread.withdrawn_at != null) {
       projected.push(thread);
       continue;
     }
-    const range = projectRange(thread.anchor.offset, thread.anchor.length);
+    const from = indices.get(thread.anchor.offset);
+    const to = indices.get(thread.anchor.offset + thread.anchor.length);
+    if (from === undefined || to === undefined) return null;
+    if (diskText.slice(from, to) !== thread.anchor.text_snapshot) return null;
+    const range = projectRange(from, to - from);
     if (!range) return null;
     projected.push({ ...thread, anchor: { ...thread.anchor, ...range } });
   }

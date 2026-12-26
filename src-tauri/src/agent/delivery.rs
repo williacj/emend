@@ -73,6 +73,15 @@ pub struct DeliveryNotice {
     pub unrepresentable: usize,
 }
 
+/// Agent comments or replies landed on one document. Mirrored in TS as `stores/delivery.ts`'s
+/// `CommentNotice`. It carries no threads: the frontend re-reads them through the same resolving
+/// load every other comment surface uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommentNotice {
+    /// Project-relative, in the app's canonical spelling, as [`DeliveryNotice::doc`].
+    pub doc: String,
+}
+
 /// The seam a landed delivery is announced through. `agent::state`'s [`McpContext`] holds one
 /// optionally, and the app supplies the implementation that carries the notice to the frontend —
 /// keeping `agent::state` free of any Tauri dependency and letting tests observe deliveries directly.
@@ -83,6 +92,10 @@ pub trait DeliveryObserver: Send + Sync {
     /// Implementations must not block: the agent's `propose_changes` call does not return until
     /// this does.
     fn delivered(&self, notice: &DeliveryNotice);
+
+    /// Called after `add_comments` or `reply_to_comment` persists, under the same rule against
+    /// blocking.
+    fn commented(&self, _notice: &CommentNotice) {}
 }
 
 /// The run-queue-facing fact that at least one tracked change or comment actually persisted.

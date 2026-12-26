@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 use tempfile::TempDir;
 
-use emend_lib::agent::delivery::{DeliveryNotice, DeliveryObserver};
+use emend_lib::agent::delivery::{CommentNotice, DeliveryNotice, DeliveryObserver};
 use emend_lib::agent::mcp::ProjectMcpServer;
 
 mod common;
@@ -31,6 +31,7 @@ use common::mcp_call_ok;
 struct RecordingObserver {
     doc_path: PathBuf,
     seen: Mutex<Vec<(DeliveryNotice, String)>>,
+    comments: Mutex<Vec<CommentNotice>>,
 }
 
 impl RecordingObserver {
@@ -38,6 +39,7 @@ impl RecordingObserver {
         Arc::new(RecordingObserver {
             doc_path,
             seen: Mutex::new(Vec::new()),
+            comments: Mutex::new(Vec::new()),
         })
     }
 
@@ -47,6 +49,10 @@ impl RecordingObserver {
 }
 
 impl DeliveryObserver for RecordingObserver {
+    fn commented(&self, notice: &CommentNotice) {
+        self.comments.lock().unwrap().push(notice.clone());
+    }
+
     fn delivered(&self, notice: &DeliveryNotice) {
         let on_disk = std::fs::read_to_string(&self.doc_path).unwrap_or_default();
         self.seen.lock().unwrap().push((notice.clone(), on_disk));
@@ -204,4 +210,48 @@ fn a_partly_stale_delivery_notifies_the_applied_subset_and_its_stale_count() {
     assert!(!notice.changes.is_empty(), "the surviving edit still lands");
     // The partial outcome is itself atomic: complete on disk before anyone hears about it.
     assert_eq!(on_disk_when_notified, &notice.content);
+}
+
+/// #292: comments, replies and defenses change no document bytes, so nothing else tells the open
+/// window they exist. Each landed call announces the document it changed, in the app's spelling.
+#[test]
+fn agent_comments_and_replies_announce_the_document_they_landed_on() {
+    let (_dir, server, token, observer) = project("hello world\n");
+    let docs = || -> Vec<String> {
+        let seen = observer.comments.lock().unwrap();
+        seen.iter().map(|notice| notice.doc.clone()).collect()
+    };
+
+    let added = mcp_call_ok(
+        server.local_addr(),
+        &token,
+        "add_comments",
+        json!({
+            "doc": "./draft.md",
+            "comments": [
+                { "anchor": { "offset": 6, "length": 5, "text_snapshot": "world" }, "body": "Which?" },
+                { "body": "About the whole document." }
+            ]
+        }),
+    );
+    assert_eq!(docs(), ["draft.md"], "one call, one notice");
+
+    let thread = added["result"]["structuredContent"]["ids"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (kind, expected) in [("reply", 2), ("defense", 3)] {
+        mcp_call_ok(
+            server.local_addr(),
+            &token,
+            "reply_to_comment",
+            json!({ "comment_id": thread, "body": "Because.", "kind": kind }),
+        );
+        assert_eq!(docs().len(), expected);
+        assert_eq!(docs()[expected - 1], "draft.md");
+    }
+    assert!(
+        observer.seen().is_empty(),
+        "a comment is not a text delivery"
+    );
 }

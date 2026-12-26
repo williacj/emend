@@ -772,6 +772,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         // to the delivery's revision in lockstep with the reseed — the card carrying that same
         // revision now corresponds, and every other card does not.
         applyAgentDelivery(viewRef.current, content, { changes, generation });
+        // The buffer is now the delivered revision; comments that arrived ahead of it can be drawn.
+        documentRevisionRef.current = generation;
+        seedCommentHighlights();
       },
       focusAnchor: (anchor: Anchor) => focusAnchorInEditor(viewRef.current, anchor),
       revealCommentThread: (thread, isCurrent) => revealCommentThreadInEditor(viewRef.current, thread, isCurrent),
@@ -811,18 +814,25 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   // one position. `diskContentRef` is the last-known actual disk text those offsets describe. The
   // shared seed preparer verifies that the bytes are either its CM6-position text or its exact
   // serialization, then projects raw ranges through its line map; true divergence still refuses.
-  useEffect(() => {
-    if (!viewRef.current || documentRevisionRef.current === null) return;
+  // A seed that passes is therefore also proof the buffer is the revision last loaded, saved or
+  // delivered, so that revision is declared with it.
+  const seedCommentHighlights = () => {
+    const view = viewRef.current;
+    const revision = documentRevisionRef.current;
+    if (!view || revision === null) return;
     const seed = commentThreadSeedFromDisk(
-      viewRef.current.state,
+      view.state,
       diskContentRef.current,
-      commentThreadsState,
-      documentRevisionRef.current,
+      commentThreadsRef.current,
+      revision,
     );
     if (!seed) return;
-    viewRef.current.dispatch({
-      effects: setCommentThreads.of(seed),
-    });
+    view.dispatch({ effects: [setDocumentRevision.of(revision), setCommentThreads.of(seed)] });
+  };
+  useEffect(() => {
+    seedCommentHighlights();
+    // Reads live refs; only a new list is a reason to run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commentThreadsState]);
 
   // Opens the comment popover in view mode for the thread anchored where the user clicked
@@ -959,6 +969,8 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         ],
       });
       if (threads) applyCommentThreadsRef.current(threads);
+      // A newer list that landed during the read may have been refused before this write settled.
+      else seedCommentHighlights();
     };
 
     // Single-flight per document: overlapping triggers (manual-save-over-autosave, a debounced save

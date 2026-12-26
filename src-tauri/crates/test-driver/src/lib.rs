@@ -11,19 +11,21 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use emend_lib::agent::birth::{DocumentBirthNotice, DocumentBirthObserver};
-use emend_lib::agent::delivery::{DeliveryNotice, DeliveryObserver};
+use emend_lib::agent::delivery::{CommentNotice, DeliveryNotice, DeliveryObserver};
 use emend_lib::agent::project::{
     canonical_root, OpenProjectRunObserver, ProjectObservers, SharedOpenProject,
 };
 use emend_lib::agent::run_queue::{NoopEmitter, RunQueue, RunQueueState, RunRequest, StopOutcome};
 use emend_lib::agent::session::{AgentSession, SessionError};
+use emend_lib::agent::state::McpContext;
 use emend_lib::commands::adoption::{
     cancel_adoption_on, commit_adoption_on, land_adoption_on, mint_untitled_doc_id_on,
     prepare_adoption_on, reconcile_adoptions_on, AdoptionCoordinator,
 };
 use emend_lib::commands::agent::{
     create_document_direct_observing, propose_changes_direct_observing, spawn_claude_run,
-    start_run_on, CommandError as AgentCommandError, DELIVERY_EVENT, DOCUMENT_BIRTH_EVENT,
+    start_run_on, CommandError as AgentCommandError, COMMENT_EVENT, DELIVERY_EVENT,
+    DOCUMENT_BIRTH_EVENT,
 };
 use emend_lib::commands::changes::{parse_changes, parse_changes_by_id, DocRef};
 use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
@@ -290,6 +292,13 @@ struct ProposeChangesArgs {
     edits: serde_json::Value,
     summary: String,
     change_set_meta: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct AgentCommentToolArgs {
+    root: String,
+    tool: String,
+    arguments: serde_json::Value,
 }
 
 /// Camel-cased (`runId`) to mirror what a real Tauri IPC caller sends (`invoke("stop_run", {
@@ -841,6 +850,10 @@ impl ProjectFilesObserver for DriverProjectObserver {
 impl DeliveryObserver for DriverProjectObserver {
     fn delivered(&self, notice: &DeliveryNotice) {
         self.announce(DELIVERY_EVENT, notice);
+    }
+
+    fn commented(&self, notice: &CommentNotice) {
+        self.announce(COMMENT_EVENT, notice);
     }
 }
 
@@ -2264,6 +2277,20 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                 a.change_set_meta,
                 Some(observer),
             )
+        }),
+        // The agent's two comment tools, through the same `McpContext` and observer edge the app's
+        // MCP server uses, so D23 can stand in for an agent turn commenting on an open document.
+        "/agent_comment_tool" => run(body, |a: AgentCommentToolArgs| {
+            let root = std::path::PathBuf::from(a.root);
+            let observer = Arc::new(DriverProjectObserver::new(Arc::clone(events), root.clone()));
+            observer.activate();
+            let ctx = McpContext::new(root, Vec::new()).observing(observer);
+            match a.tool.as_str() {
+                "add_comments" => ctx.add_comments(&a.arguments),
+                "reply_to_comment" => ctx.reply_to_comment(&a.arguments),
+                other => return Err(format!("not a comment tool: {other}")),
+            }
+            .map_err(|e| e.to_string())
         }),
         // `commands::comments::load_comment_threads` takes a Tauri `State<RunQueue>` extractor this
         // driver has no runtime to produce — `load_comment_threads_on` is the extractor-free seam
