@@ -147,3 +147,18 @@ Words, order and behavior are identical on both platforms; only the tokens above
 | Title bar (900/1000 frames) | **38px**, `#E8E4DB`, 1px `#DCD7CC`; app icon + `Emend — <doc>` 12.5px; 46px `—` `▢` `✕` cells — the §1 shell bar | **44px**, `#EDEAE2`, 1px `#DCD7CC`; traffic lights, `‹‹` `››` pair, centred title 13/500, `Saved · <time>` and `Share ▾` — the §1 shell bar |
 
 Heights match Emend's browser gate (`e2e/acceptance.spec.mjs`: 38px Windows, 44px macOS). Native Windows title-control interaction is drawn, not evidenced.
+
+## Windows title-bar menus (`21a`–`21f`, refresh (36))
+
+Windows draws **File, Edit and Help** inside Emend's own 38px title bar; macOS keeps the system menu bar (`21f`).
+
+| Part | Value |
+|---|---|
+| Order | app icon (15px, 12px inset) · *File Edit Help* · window name · 46px window buttons |
+| Menu titles | `<button>`s 38px tall, padding 0 9px, 12.5px chrome ink (`#4A463E` / dark `#9AA0A6`); hover and open take the pressed fill (`#E8E4DB` / `#3A3D42`); keyboard focus is a 2px accent ring inset 4px, radius 5px |
+| Window name | clips with an ellipsis; at 640px it is the only thing that gives way (`21e`, Proposed) |
+| Menu card | 260px, 4px padding, 1px `#DCD7CC` (dark `#3A3D42`), radius 7px, menu shadow; rows 12.5px, 6px 10px, shortcut right-aligned in secondary ink; hovered row takes `#E1E0F8` / `#23284D`; disabled rows tertiary ink, skipped by the arrows |
+| Alt | underlines one access key per title and focuses File; the letter opens that menu; inside a menu the underlined letter chooses; Alt again or Esc leaves (`21c`) |
+| Inactive window | titles, name and window glyphs drop to tertiary ink, the icon to 60% (`21d`) |
+
+**File** gains **Open Folder…** on both platforms, second after New Document (Ctrl+O / ⌘O). **Edit** gains **Comment on Document** (`19e`). The rest of each menu's contents and its non-system shortcuts are this folder's proposal (question 21-1).

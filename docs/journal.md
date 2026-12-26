@@ -5,6 +5,18 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#362: design refresh (36) import
+
+- Imported refresh (36) wholesale over (35): Part A of the owner's brief, turns `17`–`23`. A recursive comparison with the owner's handoff folder shows no difference. The 19 contrast figures recomputed from the new specs all match.
+- The refresh asks the owner 16 questions, listed in `docs/design/specs/open-conflicts.md`, *Questions for the owner (36)*. What they cover is drawn as **Proposed**, and importing it rules on none of them.
+- **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
+  - In `mocks/Emend Authoring Shell.dc.html`, 17 note headings show their **Proposed** tag as raw markup (`<span style="font:600 10px …">PROPOSED</span>`), because the tag was escaped.
+  - The `19` note in the same mock gives the *+ Comment on document* button 12px text. `specs/comments.md` and every drawn button say 11.5px.
+  - The `17f` keyboard note says Ctrl+Enter has no other meaning in the editor. CodeMirror's `defaultKeymap`, which `src/editor/DocumentSurface.tsx` loads, binds it to `insertBlankLine`, and binds the Ctrl+/ that `21b` proposes for Keyboard Shortcuts to `toggleComment`.
+  - The macOS rename error in `20b` and `specs/document-rename-delete.md` does not name `/`, which no file name can hold.
+  - `specs/open-conflicts.md` lists 17-5, where a link opens, as open. The owner accepted the same answer in #321, item 17.
+- **Deferred Fixes: the three contradictions in #323 are still in the folder.** Refresh (36) carries Part A only, so #323 stays open for a later refresh.
+
 # 2026-12-26 — williacj/emend#280: the reserved-git hook refuses pull request edits made through gh api
 
 - **Technical Insights: a GitHub path or id does not always say it is a pull request.** GitHub serves a pull request under `issues/<number>` too, so the hook asks `gh api` for that issue and refuses one that has a `pull_request` member. GraphQL's labelable, assignable and project mutations take either kind, and there the node id's own prefix (`PR_` or `I_`) tells them apart.

@@ -1,5 +1,29 @@
 # Open conflicts
 
+## Questions for the owner (36)
+
+Refresh (36) draws Part A of the owner's brief of 2026-12-26. Each item below is drawn as **Proposed** and waits for a ruling. None changes a ratified behaviour; each fills a gap the brief and `../ux-design.md` leave.
+
+| # | Question | Recommendation |
+|---|---|---|
+| UXR-Q30.1 | How does the automatic-history line look? | **The status region's existing band, unchanged** (`22a`). One region with two looks would make its one-message rank harder to read. |
+| 17-1 | In which views are task boxes read-only? | Display: Original and None, a reviewer's window, and a frozen pane (`17c`). |
+| 17-2 | How large may a project image show? | Column width, and no taller than 640px; never upscaled (`17e`). |
+| 17-3 | Wording for missing, unreadable and web images | As drawn: *Image not found* · *Can't show this image* · *Web image, not loaded* + *Emend doesn't load images from the web.* |
+| 17-4 | Can a keyboard user open a link? | Yes: Ctrl+Enter / ⌘+Return with the cursor in the link, taught by the same tip (`17f`). |
+| 17-5 | Where does a link open? | Web addresses in the system browser; another document in the project in a tab. |
+| 18-1 | Several changes on one line: what does the window show? | The first change, stepping ‹ › *1 of 3* (`18b`). |
+| 19-1 | *Comment on Document* when the comments column is hidden | A popover at the top right of the document; the Timeline keeps the rail (`19e`). |
+| 19-2 | Separate whole-document comments in Position order? | Yes, a quiet *ABOUT THE WHOLE DOCUMENT* divider; none in Recency (`19c`). |
+| 20-1 | Rename shortcut on macOS | Show none; F2 on Windows only. |
+| 20-2 | Do a deleted document's comments and pending changes go to the bin with it? | Yes, and the question says so with counts (`20d`). The storage side is the Architect's. |
+| 20-3 | Rename error and unsaved-delete wording | As drawn in `20b` and `20e`. |
+| 21-1 | Full contents and shortcuts of File, Edit and Help | As drawn in `21b`; only Open Folder… and Comment on Document were decided. |
+| 22-1 | Place and words of the older-version line | The status region, as drawn in `22b`, ranked just above the automatic-history line. |
+| 22-2 | When is a run "quiet", and what does its card say? | After 5 minutes without output, with the words in `22c`; Emend never stops the run. |
+| 23-1 | Last-opened date and *Remove from Recent* | Add both (`23b`, `23d`). |
+
+
 **Seven findings from the consolidated review conflict with authority this folder does not own.** They are recorded here rather than encoded, per `CLAUDE.md`: where a mock would imply behavior `../ux-design.md` does not record, or contradicts it, that is a J# delta for CJ.
 
 > **All seven were ratified by CJ on 2026-08-28 and are applied.** This file is retained as the record of what was escalated, the code evidence behind it, and how each was disposed.
