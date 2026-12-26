@@ -583,7 +583,7 @@ describe("editor/EditorShell — session restore + dirty tracking", () => {
     const onSaved = vi.fn();
 
     render(<EditorShell ref={ref} root="/project" path="a.md" onSaved={onSaved} />);
-    await waitFor(() => expect(ref.current).not.toBeNull());
+    await waitFor(() => expect(ref.current?.getContent()).toBe("# Hi\n"));
 
     await ref.current?.save();
 
@@ -608,7 +608,7 @@ describe("editor/EditorShell — session restore + dirty tracking", () => {
     const onSaved = vi.fn();
 
     render(<EditorShell ref={ref} root="/project" path="a.md" onSaved={onSaved} onError={onError} />);
-    await waitFor(() => expect(ref.current).not.toBeNull());
+    await waitFor(() => expect(ref.current?.getContent()).toBe("# Hi\n"));
 
     const succeeded = await ref.current?.save();
 
@@ -3105,12 +3105,11 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
       await act(async () => {
         rerender(<EditorShell root="/project" path="notes/b.md" {...paused} />);
       });
-      // The clock is already fake here, so the remount is driven on it rather than through a
+      // The clock is already fake here, so the remount is awaited on it rather than through a
       // real-timer `waitFor`, which could never tick.
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(() => expect(container.querySelector(".cm-content")).toHaveTextContent("# B"));
       });
-      expect(container.querySelector(".cm-content")).toHaveTextContent("# B");
       const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement);
       act(() => {
         view?.dispatch({ changes: { from: 0, insert: "an edit in the next document\n" } });

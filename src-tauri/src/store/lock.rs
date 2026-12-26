@@ -42,10 +42,11 @@
 //! - **The lock itself** (`probe`/`acquire`) is an OS file lock (`fs4`, no libc) on the registry
 //!   directory's `lock`, not a PID check. That is a deliberate simplification: a PID-liveness
 //!   check has to reckon with PID reuse and cross-platform "is this process alive" APIs, and it is
-//!   redundant here — the OS already tears the lock down the instant the owning file handle
-//!   closes, crash included (`fs4`'s own `lock_cleanup` test asserts exactly this). So "detect a
-//!   stale lock and reclaim it" needs no separate detection step at all: the very next `acquire`
-//!   just succeeds, because the OS already released it. The lock file itself is content-free and
+//!   redundant here — the OS already tears the lock down when the owning file handle closes,
+//!   crash included (`fs4`'s own `lock_cleanup` test asserts exactly this). So "detect a stale
+//!   lock and reclaim it" needs no separate detection step at all: a later `acquire` just
+//!   succeeds, because the OS already released it. A clean drop also unlocks explicitly, since a
+//!   child being spawned shares the handle until `exec`. The lock file itself is content-free and
 //!   never read or written after it is opened, because the two platforms disagree about what a
 //!   held lock permits: Unix `flock` is advisory (I/O unaffected), but Windows `LockFileEx` is
 //!   **mandatory and per-handle** — while held, no handle but the locking one, *not even
@@ -227,8 +228,8 @@ pub enum LockOutcome {
 /// crash they linger, but the next `acquire` overwrites them and nothing ever trusts them for
 /// ownership.
 pub struct ProjectLockGuard {
-    // Kept alive only to hold the OS lock; never read/written again after `acquire` sets it up.
-    _file: File,
+    // Holds the OS lock; never read/written after `acquire` sets it up, only unlocked on drop.
+    file: File,
     registry_dir: PathBuf,
 }
 
@@ -243,10 +244,12 @@ impl ProjectLockGuard {
 impl Drop for ProjectLockGuard {
     fn drop(&mut self) {
         // Best-effort housekeeping of the unlocked metadata files, done while the OS lock is
-        // still held (`_file` closes — and releases it — only after this body). Failure is
-        // acceptable: stale files are overwritten by the next `acquire`.
+        // still held. Failure is acceptable: stale files are overwritten by the next `acquire`.
         let _ = fs::remove_file(owner_file_path(&self.registry_dir));
         let _ = fs::remove_file(focus_request_path(&self.registry_dir));
+        // Closing the handle is not enough: a child being spawned by another thread shares it
+        // until `exec`, and would keep the lock held past this drop.
+        let _ = FileExt::unlock(&self.file);
     }
 }
 
@@ -598,7 +601,7 @@ pub fn probe(registry_dir: &Path, owner: &LockOwner) -> io::Result<LockOutcome> 
         Ok(()) => {
             write_owner(registry_dir, owner)?;
             Ok(LockOutcome::Acquired(ProjectLockGuard {
-                _file: file,
+                file,
                 registry_dir: registry_dir.to_path_buf(),
             }))
         }
@@ -841,6 +844,21 @@ mod acquire_release_tests {
         ));
 
         let second = acquire(&project.registry, &project.owner("instance-a")).unwrap();
+        assert!(matches!(second, LockOutcome::Acquired(_)));
+    }
+
+    /// A child process forked by any thread shares the lock's open file description until it
+    /// `exec`s, so closing the guard's handle alone does not release the lock. The retained
+    /// descriptor holds that second handle open without depending on fork timing.
+    #[test]
+    fn dropping_the_guard_releases_the_lock_while_a_duplicate_handle_remains_open() {
+        let project = Fixture::new();
+        let guard = test_support::take(&project.registry, &project.root, "instance-a");
+        let _duplicate = crate::test_support::retain_lease_descriptor(&guard.file);
+
+        drop(guard);
+
+        let second = acquire(&project.registry, &project.owner("instance-b")).unwrap();
         assert!(matches!(second, LockOutcome::Acquired(_)));
     }
 
