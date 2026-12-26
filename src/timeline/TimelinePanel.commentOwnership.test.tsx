@@ -263,3 +263,51 @@ describe("timeline/TimelinePanel — a late mutation answer keeps arrived commen
     expect(onCommentThreadsChange).toHaveBeenCalledWith(answered);
   });
 });
+
+describe("timeline/TimelinePanel — a mutation answering after a document switch stays with its document (#292)", () => {
+  const card = (id: string) => within(document.querySelector<HTMLElement>(`[data-card-id="${id}"]`)!);
+
+  /** Replies on a.md, switches to b.md while the reply is pending, and hands back its answer. */
+  function replyThenSwitch(onB: CommentThread[]) {
+    const mine = thread("a");
+    let answer!: (threads: CommentThread[]) => void;
+    replyToCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const onCommentThreadsChange = vi.fn();
+    const initialCards = [createCommentCard("/project", "a.md", mine, { id: "card-a" })];
+    const panel = (path: string, threads: CommentThread[]) => (
+      <TimelinePanel initialCards={initialCards} commentThreads={threads} commentPath={path} root="/project"
+        onCommentThreadsChange={onCommentThreadsChange} />
+    );
+    const { rerender } = render(panel("a.md", [mine]));
+    const field = card("a").getByRole("textbox");
+    fireEvent.change(field, { target: { value: "sent" } });
+    fireEvent.submit(field.closest("form")!);
+    expect(replyToCommentMock).toHaveBeenCalledOnce();
+    rerender(panel("b.md", onB));
+    const answered = [{ ...mine, resolved: true }, thread("late", { author: "agent" })];
+    return { answer: () => act(async () => answer(answered)), onCommentThreadsChange };
+  }
+
+  it("keeps the active document's reply draft and focus", async () => {
+    const { answer, onCommentThreadsChange } = replyThenSwitch([thread("b", { author: "bo" })]);
+    const field = card("b").getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "draft on b.md" } });
+    field.focus();
+
+    await answer();
+
+    expect(card("b").getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("draft on b.md");
+    expect(document.activeElement).toBe(field);
+    expect(onCommentThreadsChange).not.toHaveBeenCalled();
+  });
+
+  it("gives the other document's arrival no card on the active one and refreshes the replied card", async () => {
+    const { answer } = replyThenSwitch([]);
+
+    await answer();
+
+    expect(document.querySelector('[data-card-id="late"]')).toBeNull();
+    expect(card("a").getByText("Resolved")).toBeTruthy();
+  });
+});

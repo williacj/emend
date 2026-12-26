@@ -5181,6 +5181,69 @@ describe("App — agent comments appear as they arrive (#292, FR-REVIEW-2/FR-AGE
     kept();
   });
 
+  it("keeps a change that answers after a tab switch off the other document's column", async () => {
+    const column = await openedColumn();
+    await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "b.md"); });
+    stored["b.md"] = [thread("on-b", { author: "agent", body: "Question on B" })];
+    stored["a.md"] = [thread("on-a", { author: "cj", body: "Question on A" })];
+    fireEvent.click(screen.getByRole("tab", { name: /a\.md/ }));
+    let answer!: (threads: ReturnType<typeof thread>[]) => void;
+    resolveCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.click(await within(column).findByRole("button", { name: "Resolve" }));
+    fireEvent.click(screen.getByRole("tab", { name: /b\.md/ }));
+    await within(column).findByText("Question on B");
+    const field = within(column).getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "draft on B" } });
+    field.focus();
+
+    await act(async () => answer([...stored["a.md"], thread("late", { author: "agent", body: "Finding on A" })]));
+
+    expect(within(column).queryByText("Question on A")).not.toBeInTheDocument();
+    expect(within(column).queryByText("Finding on A")).not.toBeInTheDocument();
+    expect(within(column).getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("draft on B");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("keeps the other document's held Recency order when an edit answers after a tab switch", async () => {
+    const column = await openedColumn();
+    await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "b.md"); });
+    const first = thread("first", { author: "you", body: "First on B", last_activity_at: 30 });
+    const second = thread("second", { author: "you", body: "Second on B", last_activity_at: 20 });
+    stored["b.md"] = [first, second];
+    stored["a.md"] = [thread("on-a", { author: "you", body: "Question on A" })];
+    const answers: ((threads: ReturnType<typeof thread>[]) => void)[] = [];
+    reviseCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    const chooseRecency = async () => {
+      fireEvent.click(await within(column).findByRole("button", { name: "Position" }));
+      fireEvent.click(within(column).getByRole("menuitem", { name: "Recency" }));
+    };
+    const edit = (id: string) => {
+      const card = within(column.querySelector<HTMLElement>(`[data-card-id="${id}"]`)!);
+      fireEvent.click(card.getByRole("button", { name: "Edit comment" }));
+      fireEvent.change(card.getByRole("textbox", { name: "Edit comment body" }), { target: { value: "updated" } });
+      fireEvent.click(card.getByRole("button", { name: "Save" }));
+    };
+    const order = () => [...column.querySelectorAll(".comments-column__body [data-card-kind='comment']")]
+      .map((card) => card.getAttribute("data-card-id"));
+
+    fireEvent.click(screen.getByRole("tab", { name: /a\.md/ }));
+    await within(column).findByText("Question on A");
+    await chooseRecency();
+    edit("on-a");
+    fireEvent.click(screen.getByRole("tab", { name: /b\.md/ }));
+    await within(column).findByText("Second on B");
+    await chooseRecency();
+    edit("second");
+    stored["b.md"] = [first, { ...second, body: "updated", edited_at: 40, last_activity_at: 40 }];
+    await act(async () => answers[1](stored["b.md"]));
+    expect(order()).toEqual(["first", "second"]);
+
+    await act(async () => answers[0]([{ ...stored["a.md"][0], body: "updated", edited_at: 50 }]));
+
+    expect(order()).toEqual(["first", "second"]);
+  });
+
   it("removes a comment the user deletes without waiting for a re-read", async () => {
     const column = await openedColumn();
     stored["a.md"] = [thread("mine", { author: "you", body: "Delete me" })];

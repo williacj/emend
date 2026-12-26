@@ -1063,7 +1063,9 @@ function AuthorWorkspace({
    * set that actually reflects it rather than whichever snapshot this shell last loaded.
    */
   function handleCommentThreadsChange(threads: CommentThread[], deletedId?: string) {
-    if (!activeCommentKey) return;
+    // A change can answer after the user has switched documents. Its list is the old document's, so
+    // nothing here takes it: switching back reads that document again (#292).
+    if (!activeCommentKey || activeCommentActivationRef.current.key !== activeCommentKey) return;
     const next = keepKnownEntries(commentThreadsRef.current, threads, deletedId);
     if (commentSort === "recency") {
       setHeldEditPositions((current) => {

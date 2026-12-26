@@ -244,7 +244,9 @@ function appendAgentReply(cards: TimelineCard[], status: RunStatus, timestamp?: 
  * longer active can only ever touch that document's own cards. `mint: false` is that write path: it
  * refreshes what is already in the stream and never appends, since a non-active document's response
  * carries its *whole* thread list and materializing all of it would put threads in the stream the
- * user never opened that document to see. The *dedup* deliberately spans documents instead: a thread
+ * user never opened that document to see. A list missing a card's thread removes that card;
+ * `pruneMissingId` limits that to the one thread named, and `null` removes none, for a list that
+ * may be older than the stream. The *dedup* deliberately spans documents instead: a thread
  * id is a v4 UUID minted per event (`commands/comments.rs::mint_id`), so it cannot collide across
  * this project's sidecars, and during a document switch this panel's `threads`
  * state can still hold the previous document's set for one fold pass after `path` has advanced (the
@@ -261,7 +263,7 @@ export function foldCommentThreads(
   threads: CommentThread[],
   root: string,
   owner: CommentDocumentOwner,
-  options: { mint: boolean; timestamp?: string; pruneMissingId?: string },
+  options: { mint: boolean; timestamp?: string; pruneMissingId?: string | null },
 ): TimelineCard[] {
   const incomingById = new Map(threads.map((thread) => [thread.id, thread]));
   const existingThreadIds = new Set<string>();
@@ -1293,6 +1295,12 @@ export function TimelinePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threads, root, commentPath, commentOwner]);
 
+  // Which document `threads` belongs to. A pathless document has no `commentPath`, so its
+  // `docId` is what tells two of them apart.
+  const documentKey = JSON.stringify(commentOwner?.kind === "id"
+    ? [root, "id", commentOwner.docId]
+    : [root, "path", commentOwner?.path ?? commentPath]);
+
   // The write half of the single-owner pair (#411): a mounted `CommentCard`'s mutation result (the
   // *document's whole* updated thread list every `comments/ipc.ts` call already returns, per that
   // module's own docs) lands here — the same state the header's `[Address all… ▾]` trigger and
@@ -1301,11 +1309,19 @@ export function TimelinePanel({
   // own docs for why that matters beyond this one panel instance).
   const handleThreadsChange = useCallback(
     (updated: CommentThread[], deletedId?: string) => {
-      // A card can answer after the panel has moved to another document; only one document's lists merge.
       const current = commentContextRef.current;
-      const held = current.root === root && current.commentPath === commentPath
-        ? keepKnownEntries(current.threads, updated, deletedId)
-        : updated;
+      if (current.documentKey !== documentKey) {
+        // A card can answer after the panel has moved to another document. The list then only
+        // refreshes its own document's cards: the active set and the owner stay as they are (#292).
+        const owner = commentOwner ?? (commentPath ? { kind: "path" as const, path: commentPath } : undefined);
+        if (root && owner) {
+          // The answer may predate an arrival, so only what it withdrew is pruned.
+          setCards((prev) => foldCommentThreads(prev, updated, root, owner,
+            { mint: false, pruneMissingId: deletedId ?? null }));
+        }
+        return;
+      }
+      const held = keepKnownEntries(current.threads, updated, deletedId);
       setThreads(held);
       // The conclusion path reads this document's threads out of `commentContextRef`, which the
       // component body assigns — so a reader running before the next render would see the
@@ -1318,7 +1334,7 @@ export function TimelinePanel({
       if (deletedId === undefined) onCommentThreadsChange?.(updated);
       else onCommentThreadsChange?.(updated, deletedId);
     },
-    [onCommentThreadsChange, root, commentPath],
+    [onCommentThreadsChange, documentKey, root, commentPath, commentOwner],
   );
 
   // The same write half for a comment card whose document is no longer active (round-3 review
@@ -1608,8 +1624,10 @@ export function TimelinePanel({
     author,
     commentNow,
     handleThreadsChange,
+    documentKey,
   });
-  commentContextRef.current = { cards, threads, root, commentPath, author, commentNow, handleThreadsChange };
+  commentContextRef.current =
+    { cards, threads, root, commentPath, author, commentNow, handleThreadsChange, documentKey };
   const concludingLostAddressRunIds = useRef(new Set<string>());
 
   // issue #1381, ux-design.md §2's last three exit-table rows: a run that ends *without delivering*
