@@ -268,7 +268,10 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     setRecoveryPhaseState(next);
   };
   const saveAuthorizationEpochRef = useRef(0);
+  // Disk bytes answered with Keep mine or Reload, until the path is seen to hold other bytes.
   const dismissedDiskContentRef = useRef<string | null>(null);
+  // The revision the latest delivery notice carried.
+  const deliveredRevisionRef = useRef<string | null>(null);
   const ownPublicationRef = useRef<string | null>(null);
   const lastSaveErrorRef = useRef<unknown>(null);
   // The revision of the bytes last seen at the adopted path, which every save is based on.
@@ -426,6 +429,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     setCrlfBannerOpen(hasNonLfLineEndings(adoptedBaseline.content));
     setRecoveryPhase(null);
     dismissedDiskContentRef.current = null;
+    deliveredRevisionRef.current = null;
     ownPublicationRef.current = null;
 
     saveRunnerRef.current = createSaveRunner(async (nextContent) => {
@@ -435,6 +439,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       const written = normalize ? normalizeContentLineEndings(nextContent) : nextContent;
       ownPublicationRef.current = written;
       const baseRevision = diskRevisionRef.current;
+      const dismissedAtIssue = dismissedDiskContentRef.current;
       let saved: string | boolean = false;
       try {
         saved = await onSaveAdoptedRef.current?.(nextContent, normalize, baseRevision) ?? false;
@@ -459,6 +464,10 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       // disk observation here; the live buffer may be declared saved solely if its authorization
       // epoch still owns the document's unresolved external-change episode.
       diskContentRef.current = written;
+      // This write replaced whatever was dismissed before it was issued.
+      if (dismissedDiskContentRef.current === dismissedAtIssue) {
+        dismissedDiskContentRef.current = null;
+      }
       // A read or delivery that moved the revision while this write was out knows a later side.
       if (typeof saved === "string" && diskRevisionRef.current === baseRevision) {
         diskRevisionRef.current = saved;
@@ -499,6 +508,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
         const disk = await openDocument(root, adoptedPath);
         if (generation !== diskReadGenerationRef.current) return;
         diskRevisionRef.current = disk.revision;
+        if (disk.content !== dismissedDiskContentRef.current) dismissedDiskContentRef.current = null;
         const isOwnPublication = ownPublicationRef.current === disk.content;
         if (
           !isOwnPublication
@@ -575,7 +585,11 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       // A file-backed (adopted) surface follows the UXR-Q3 rule `EditorShell.applyDelivery` states:
       // unsaved typing, or an unanswered banner, keeps the buffer and pauses writes.
       if (lifecyclePathRef.current) {
-        if (missingRef.current || next === dismissedDiskContentRef.current) return;
+        const answered =
+          next === dismissedDiskContentRef.current && generation !== deliveredRevisionRef.current;
+        deliveredRevisionRef.current = generation;
+        if (missingRef.current || answered) return;
+        dismissedDiskContentRef.current = null;
         // A read issued before this notice may answer with the bytes the revision replaced.
         diskReadGenerationRef.current += 1;
         const captured = externalChangeRef.current;

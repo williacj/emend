@@ -610,8 +610,11 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     setCommentPopover(null);
   }, [commentPopover, commentThreads, popoverThread]);
   // A disk content the user has already said "Keep mine" to — suppresses re-showing the banner for
-  // that exact content on the next poll (a real further external change still re-triggers it).
+  // that exact content on the next poll. It lapses once a write, a read or a delivery shows the
+  // path has held other bytes, so the same content arriving again is a new change.
   const dismissedDiskContentRef = useRef<string | null>(null);
+  // The revision the latest delivery notice carried.
+  const deliveredRevisionRef = useRef<string | null>(null);
   // Read by the mount effect's long-lived closures (the update listener, the unmount flush, the
   // manual-save keybinding), which cannot see a later render's props — this is what makes "autosave
   // pauses while the file is missing" true for edits made after the document went missing.
@@ -780,9 +783,14 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
       },
       changeGeneration: () => (viewRef.current ? changeGeneration(viewRef.current.state) : null),
       applyDelivery: (content: string, changes: ParsedChange[], generation: string) => {
-        // A missing document has no disk side to compare (J2); bytes the user has already answered
-        // the banner for are not a new revision.
-        if (!viewRef.current || missingRef.current || content === dismissedDiskContentRef.current) return;
+        // A poll can read a revision, and have it answered, before its first notice arrives; that
+        // notice asks nothing new. Any other notice is a new write.
+        const answered =
+          content === dismissedDiskContentRef.current && generation !== deliveredRevisionRef.current;
+        deliveredRevisionRef.current = generation;
+        // A missing document has no disk side to compare (J2).
+        if (!viewRef.current || missingRef.current || answered) return;
+        dismissedDiskContentRef.current = null;
         // A read issued before this notice may answer with the bytes the revision replaced.
         diskReadGenerationRef.current += 1;
         // UXR-Q3 (ux-design §5 + J1 Phase B edge state — "suppress + banner"): a delivery may only
@@ -950,6 +958,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     documentRevisionRef.current = null;
     diskRevisionRef.current = null;
     dismissedDiskContentRef.current = null;
+    deliveredRevisionRef.current = null;
     // The write pause and everything it accumulated belong to the document that raised them. Left
     // behind, they silently kill the next document's autosave — and a deferred bit left set makes
     // that document's first settling read write a buffer nobody asked to save (review round 1).
@@ -1035,6 +1044,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
       const publication = { content: written };
       ownPublication = publication;
       const baseRevision = diskRevisionRef.current;
+      const dismissedAtIssue = dismissedDiskContentRef.current;
       try {
         const revision = await saveDocument(
           root,
@@ -1053,6 +1063,11 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         if (ownPublication === publication) ownPublication = null;
         if (cancelled || missingRef.current) return false;
         diskContentRef.current = written;
+        // This write replaced whatever was dismissed. One issued before the dismissal may have
+        // reached the file first, so it says nothing about it.
+        if (dismissedDiskContentRef.current === dismissedAtIssue) {
+          dismissedDiskContentRef.current = null;
+        }
         // A read or delivery that moved the revision while this write was out knows a later side
         // than this answer does, and it is the side the user will be asked to choose against.
         if (diskRevisionRef.current === baseRevision) diskRevisionRef.current = revision;
@@ -1342,6 +1357,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // Missing episode with them would resume writes over bytes never read.
             if (cancelled || generation !== diskReadGenerationRef.current) return;
             diskRevisionRef.current = disk.revision;
+            if (disk.content !== dismissedDiskContentRef.current) {
+              dismissedDiskContentRef.current = null;
+            }
             // A read can beat the completion continuation of the save whose atomic publication it is
             // observing. Recognize that issued payload specifically, and move only the disk baseline:
             // captured C remains the choice until a genuinely different external D arrives.

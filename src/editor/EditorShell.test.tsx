@@ -4084,6 +4084,100 @@ describe("editor/EditorShell — agent delivery lands in the open buffer (#346, 
       expect(ref.current?.getContent()).toBe(DELIVERED);
     });
 
+    /** Answers the delivery with Keep mine, then removes the typing and saves the first bytes again. */
+    async function keptMineThenRestored() {
+      const mountedTab = await typedDirty();
+      saveDocumentMock.mockResolvedValue("rev-typed");
+      deliver(mountedTab.ref);
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      act(() => mountedTab.view.dispatch({ changes: { from: 0, to: 1, insert: "" } }));
+      saveDocumentMock.mockResolvedValue("r1");
+      await act(async () => {
+        await mountedTab.ref.current!.save();
+      });
+      return mountedTab;
+    }
+
+    it("raises a new choice when a later delivery repeats a dismissed revision", async () => {
+      const { ref, view } = await keptMineThenRestored();
+      act(() => view.dispatch({ changes: { from: 0, insert: "y" } }));
+
+      deliver(ref);
+
+      expect(ref.current!.getContent()).toBe("y# Hi\n");
+      expect(screen.getByText(BANNER)).toBeTruthy();
+    });
+
+    it("applies a repeated delivery to a clean tab after an intervening save", async () => {
+      const { ref } = await keptMineThenRestored();
+
+      deliver(ref);
+
+      expect(ref.current!.getContent()).toBe(DELIVERED);
+    });
+
+    it("keeps asking when a save is refused over a repeated delivery not yet announced", async () => {
+      const { ref, view } = await keptMineThenRestored();
+      openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-delivered" });
+      saveDocumentMock.mockReset().mockRejectedValue({ kind: "RevisionConflict", message: "unseen" });
+      act(() => view.dispatch({ changes: { from: 0, insert: "y" } }));
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      act(() => view.dispatch({ changes: { from: 0, insert: "z" } }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(saveDocumentMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(BANNER)).toBeTruthy();
+      expect(ref.current!.getContent()).toBe("zy# Hi\n");
+    });
+
+    it("takes a repeated delivery when nothing was saved or read since the first", async () => {
+      const { ref, view } = await typedDirty();
+      deliver(ref);
+      // Undoing the typing before Keep mine leaves nothing to save over the revision.
+      act(() => view.dispatch({ changes: { from: 0, to: 1, insert: "" } }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+
+      deliver(ref);
+
+      expect(ref.current!.getContent()).toBe(DELIVERED);
+    });
+
+    /** A clean tab whose poll read the delivery before its notice, answered with Keep mine. */
+    async function polledThenKeptMine() {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "# Hi\n", revision: "r1" });
+      const ref = createRef<EditorShellHandle>();
+      render(<EditorShell ref={ref} root="/project" path="a.md" externalChangePollMs={500} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const poll = async (content: string, revision: string) => {
+        openDocumentMock.mockResolvedValue({ content, revision });
+        await act(() => vi.advanceTimersByTimeAsync(500));
+      };
+      await poll(DELIVERED, "rev-delivered");
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      return { ref, poll };
+    }
+
+    it("asks again when the revision returns after a read found other bytes", async () => {
+      const { poll } = await polledThenKeptMine();
+      await poll("# Hi\n", "r1");
+
+      await poll(DELIVERED, "rev-delivered");
+
+      expect(screen.getByText(BANNER)).toBeTruthy();
+    });
+
+    it("does not ask again when the notice of an answered revision arrives late", async () => {
+      const { ref } = await polledThenKeptMine();
+
+      deliver(ref);
+
+      expect(ref.current!.getContent()).toBe("# Hi\n");
+      expect(screen.queryByText(BANNER)).toBeNull();
+    });
+
     it("applies a revision to a clean tab a poll had already flagged with those bytes", async () => {
       // The poll can read the revision before its notice has been parsed. A clean tab still takes
       // it as tracked changes, so the banner goes away (J1 Phase B).
