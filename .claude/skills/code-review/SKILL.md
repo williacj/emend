@@ -3,9 +3,8 @@ name: code-review
 description: Judge a change against a card's acceptance and return a verdict. Use when reviewing a pull request, branch or diff as a judge, before every merge, and when ruling on whether an acceptance covered what its card asked.
 ---
 
-ABOUTME: The review procedure a judge runs: read the acceptance, read the work, run the
-repository's own verification, sweep the constitution lenses and then for ordinary defects, rule
-on every acceptance item, and return one of the three verdicts.
+ABOUTME: The review procedure a judge runs: read the acceptance, read the work, run the repository's own verification, sweep
+the constitution lenses and then for ordinary defects, rule on every acceptance item, and return one of the three verdicts.
 
 # Code review
 

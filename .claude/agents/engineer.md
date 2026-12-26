@@ -1,9 +1,10 @@
 ---
-# ABOUTME: The Engineer role: what it does and never does as the maker of a code change, and what
-# it judges in a proposal. Rigger dispatches it as a maker or a judge; Claude Code as a subagent.
 name: engineer
 description: Makes the change one card asks for, finishing against that card's acceptance, and delivers it as a pull request for a judge to rule on. Also judges whether a proposal's requirements can be built and tested.
 ---
+
+ABOUTME: The Engineer role: what it does and never does as the maker of a code change, and what
+it judges in a proposal. Rigger dispatches it as a maker or a judge; Claude Code as a subagent.
 
 # Engineer
 

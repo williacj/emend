@@ -3,9 +3,8 @@ name: proposal
 description: Turn a fuzzy need into a proposal the owner can ratify — the problem and its evidence, the entries that follow, what is out of scope, and what stays unresolved. Load before drafting any delta to Emend's constitution, and before asking the owner for what you are missing.
 ---
 
-ABOUTME: How a role gets from "I want X" to a proposal: what to establish before drafting an entry,
-how to tell a requirement from a decision from a structure, and what the argument around the entries
-has to carry.
+ABOUTME: How a role gets from "I want X" to a proposal: what to establish before drafting an entry, how to
+tell a requirement from a decision from a structure, and what the argument around the entries has to carry.
 
 # Writing a proposal
 
