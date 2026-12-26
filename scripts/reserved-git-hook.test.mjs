@@ -1239,6 +1239,7 @@ const OTHER_API_WRITES = [
   "gh api graphql -f query='mutation { addLabelsToLabelable(input: {labelableId: \"I_x\", labelIds: [\"LA_x\"]}) { clientMutationId } }'",
   "gh api graphql -f query='mutation($id: ID!) { addProjectV2ItemById(input: {projectId: \"PVT_x\", contentId: $id}) { clientMutationId } }' -f id=I_x",
   // The names of editing mutations where they are not the field a mutation invokes.
+  "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"\"\"\\\"\"\"hi\\\"\"\" to updatePullRequest\"\"\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"the hook refuses a `updatePullRequest` mutation\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"a mutation like updatePullRequest costs $5\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"\"\"say \\\"hi\\\" to updatePullRequest\"\"\"}) { clientMutationId } }'",
@@ -1262,6 +1263,10 @@ const UNRESOLVED_API_WRITES = [
   // GitHub ends a comment at a line feed only, and a block string at the last quotes of a run.
   "gh api graphql -f query='# c\rmutation { updatePullRequest(input: {}) { clientMutationId } }'",
   "gh api graphql -f query='query A { nodes(ids: [\"\"\"x\"\"\"\"\"\" y\"]) { id } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\"\"\"' -f operationName=M",
+  "gh api graphql -f query='query A { nodes(ids: [\"\"\"x\\\"\"\"\" y\"]) { id } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\"\"\"' -f operationName=M",
+  "gh api graphql -f query='query A { nodes(ids: [\"\"\"x\\\"\"\" y\\\"\"\"\" z\"]) { id } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\"\"\"' -f operationName=M",
+  "gh api graphql -f query='query A { nodes(ids: [\"\"\"x\\\\\"\"\"\" y\"]) { id } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\"\"\"' -f operationName=M",
+  "gh api graphql -f query='query A { nodes(ids: [\"\"\"x\\\"\"\"\"\" \"y\"]) { id } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\"\"\"' -f operationName=M",
   // What the shell puts in may end the braces, the parentheses or the string that a mutation stands in.
   "gh api graphql -f query='query Q { a { b '\"$X\"'mutation M { updatePullRequest(input: {}) { clientMutationId } }' -f operationName=M",
   "gh api graphql -f query='query Q { a { b '$X'mutation M { updatePullRequest(input: {}) { clientMutationId } }' -f operationName=M",

@@ -1098,12 +1098,12 @@ function expandsBetweenOperations(value) {
 
 /**
  * Whether GitHub may end this token elsewhere: a comment or string with a carriage return inside it,
- * a block string closed by more than three quotes, or a lone quote.
+ * a block string closed, or escaped with a backslash, by more than three quotes, or a lone quote.
  */
 const mayEndElsewhere = (token) =>
   token === '"' ||
   (/^(?:#|"(?!""))/.test(token) && /\r(?!$)/.test(token)) ||
-  (token.startsWith('"""') && token.slice(3).endsWith('""""'));
+  (token.startsWith('"""') && /\\"{4}|""""$/.test(token.slice(3)));
 
 /** This query's tokens, without the commas and comments that GraphQL ignores. */
 const graphqlTokens = (value) =>
