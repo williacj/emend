@@ -634,7 +634,7 @@ mod properties {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
+        #![proptest_config(crate::property_cases::property_config(512))]
 
         // clean/displayed are pure functions of raw (P3): calling twice over the
         // same text yields byte-identical results.

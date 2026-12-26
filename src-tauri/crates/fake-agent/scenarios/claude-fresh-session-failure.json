@@ -7,6 +7,7 @@
         "type": "result",
         "subtype": "error_during_execution",
         "is_error": true,
+        "session_id": "7c1e9b52-3a64-4f0d-9d2e-5b8a1c4f6e30",
         "result": "Provider network unavailable"
       }
     }

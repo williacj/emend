@@ -7,7 +7,8 @@
         "type": "system",
         "subtype": "init",
         "session_id": "dead10c0-0000-4000-8000-000000000002",
-        "model": "claude-sonnet-4-5"
+        "model": "claude-sonnet-4-5",
+        "claude_code_version": "2.1.200"
       }
     },
     {

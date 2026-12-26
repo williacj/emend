@@ -8,5 +8,5 @@ pub mod tool_server;
 
 pub use http_tool_server::HttpToolServer;
 pub use playback::{play, Outcome, Pace, PlaybackError};
-pub use scenario::{Scenario, ScenarioError, Step};
+pub use scenario::{ContractViolation, Misbehaviour, Scenario, ScenarioError, Step};
 pub use tool_server::{RevisionAwareToolServer, StubToolServer, ToolError, ToolServer};

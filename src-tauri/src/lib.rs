@@ -7,6 +7,9 @@ pub mod instances;
 mod menu;
 pub use menu::{OPEN_DOCUMENT_EVENT, SAVE_DOCUMENT_AS_EVENT};
 pub mod project_files;
+#[cfg(test)]
+#[path = "../crates/textops/src/property_cases.rs"]
+mod property_cases;
 pub mod skills;
 pub mod store;
 #[cfg(test)]
