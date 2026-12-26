@@ -4276,6 +4276,8 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
       "- fenced line",
       "```",
       "",
+      "> 10. quoted number",
+      "",
       "{++lead",
       "",
       "- added item++}",
@@ -4297,10 +4299,16 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
           const clip = marker.closest(".cm-scroller").getBoundingClientRect().left;
           const textLeft = marker.getBoundingClientRect().left;
           const reach = Number.parseFloat(style.width) + Number.parseFloat(style.marginRight);
+          const bar = getComputedStyle(line, "::after");
+          const barRight = line.classList.contains("cm-blockquoteLine")
+            ? line.getBoundingClientRect().left + Number.parseFloat(bar.left)
+              + Number.parseFloat(bar.borderLeftWidth)
+            : clip;
           return {
             text: line.textContent,
             shown: style.display === "none" ? null : marker.getAttribute("data-marker"),
             unclipped: textLeft - reach >= clip,
+            clearOfQuoteBar: textLeft - reach >= barRight,
             textLeft,
             lineStart: line.getBoundingClientRect().left
               + Number.parseFloat(getComputedStyle(line).paddingLeft),
@@ -4311,10 +4319,10 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     for (const width of [1400, 760]) {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(async () => (await drawn()).map((marker) => marker.shown)).toEqual(
-        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "•"],
+        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "10.", "•"],
       );
       const markers = await drawn();
-      expect(markers.filter((marker) => !marker.unclipped)).toEqual([]);
+      expect(markers.filter((marker) => !marker.unclipped || !marker.clearOfQuoteBar)).toEqual([]);
       const item = (text) => markers.find((marker) => marker.text.includes(text));
       // A marker takes no width, so an unindented item's text starts where plain text does.
       for (const text of ["dash item", "seven item", "parent item", "year item"]) {

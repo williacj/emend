@@ -5065,7 +5065,14 @@ button.comment-thread-card__anchor--withdrawn {
   }
 
   .editor-shell__host .cm-content {
-    padding-left: 32px;
+    padding-left: 16px;
+  }
+
+  /* Numbers are set smaller so that a four-digit one still fits the narrower room. */
+  .editor-shell__host .cm-listMarker[data-marker*="."]::before,
+  .editor-shell__host .cm-listMarker[data-marker*=")"]::before {
+    font-size: 0.7em;
+    margin-right: 0.2em;
   }
 }
 

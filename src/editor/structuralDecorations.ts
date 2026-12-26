@@ -364,6 +364,8 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const all: Range<Decoration>[] = [];
   const hidden: Range<Decoration>[] = [];
   const blockquoteLineDepth = new Map<number, number>();
+  // Lines of a quote that holds a list: list markers hang where the quote bar is otherwise drawn.
+  const quotedListLines = new Set<number>();
   // One stand-in per line: `- - item` opens two items at one text position, so their markers join.
   const listMarkerLines = new Map<number, { from: number; to: number; text: string }>();
 
@@ -397,6 +399,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
 
   for (const { from, to } of scopes) {
     let blockquoteDepth = 0;
+    const quoteHoldsList: boolean[] = [];
     tree.iterate({
       from,
       to,
@@ -437,6 +440,11 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
           }
           case "Blockquote":
             blockquoteDepth++;
+            quoteHoldsList.push(
+              quoteHoldsList.includes(true)
+                || node.node.getChild("BulletList") !== null
+                || node.node.getChild("OrderedList") !== null,
+            );
             return;
           case "QuoteMark": {
             const mark = node.node;
@@ -444,6 +452,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
             const line = doc.lineAt(mark.from);
             const depth = Math.max(blockquoteLineDepth.get(line.from) ?? 0, blockquoteDepth);
             blockquoteLineDepth.set(line.from, depth);
+            if (quoteHoldsList.includes(true)) quotedListLines.add(line.from);
             return;
           }
           default:
@@ -451,17 +460,17 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
         }
       },
       leave(node) {
-        if (node.name === "Blockquote") blockquoteDepth--;
+        if (node.name !== "Blockquote") return;
+        blockquoteDepth--;
+        quoteHoldsList.pop();
       },
     });
   }
 
   for (const [lineFrom, depth] of blockquoteLineDepth) {
-    all.push(
-      Decoration.line({ class: "cm-blockquoteLine", attributes: { "data-depth": String(depth) } }).range(
-        lineFrom,
-      ),
-    );
+    const attributes: Record<string, string> = { "data-depth": String(depth) };
+    if (quotedListLines.has(lineFrom)) attributes["data-holds-list"] = "true";
+    all.push(Decoration.line({ class: "cm-blockquoteLine", attributes }).range(lineFrom));
   }
 
   const markers = Array.from(listMarkerLines.values(), ({ from, to, text }) =>
@@ -471,9 +480,9 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
 }
 
 /** The decorations the view renders, list stand-ins aside: hidden/revealed markup marks,
- * emphasis/strong styling, and blockquote line decorations, walked over the whole document. See `buildStructural` for the shared
- * (optionally range-scoped) tree walk `structuralDecorationsPlugin` uses for its viewport-scoped
- * build. */
+ * emphasis/strong styling, and blockquote line decorations, walked over the whole document. See
+ * `buildStructural` for the shared (optionally range-scoped) tree walk
+ * `structuralDecorationsPlugin` uses for its viewport-scoped build. */
 export function buildStructuralDecorations(state: EditorState): DecorationSet {
   return Decoration.set(buildStructural(state).all, true);
 }
@@ -670,8 +679,8 @@ const structuralTheme = EditorView.baseTheme({
   ".cm-listMarker": { position: "relative" },
   ".cm-listMarker::before": {
     content: "attr(data-marker)",
+    // No `top`: the static position keeps the marker on the line's own baseline.
     position: "absolute",
-    top: "0",
     right: "0",
     marginRight: "0.35em",
     whiteSpace: "pre",
@@ -685,6 +694,16 @@ const structuralTheme = EditorView.baseTheme({
   },
   '.cm-blockquoteLine[data-depth="2"]': { paddingLeft: "1.2em" },
   '.cm-blockquoteLine[data-depth="3"]': { paddingLeft: "1.8em" },
+  // The bar is redrawn further left, clear of the markers; the text does not move.
+  ".cm-blockquoteLine[data-holds-list]": { position: "relative", borderLeftColor: "transparent" },
+  ".cm-blockquoteLine[data-holds-list]::after": {
+    content: '""',
+    position: "absolute",
+    top: "0",
+    bottom: "0",
+    left: "-2em",
+    borderLeft: "3px solid #a0a0a0",
+  },
 });
 
 /**
