@@ -227,7 +227,6 @@
   --color-render-failure-titlebar-mac-bg: #edeae2;
   --color-render-failure-titlebar-border: #dcd7cc;
   --color-render-failure-titlebar-title: #4a463e;
-  --color-render-failure-titlebar-icon: #4f46e5;
   --color-render-failure-titlebar-close-hover: #d9d4c9;
   --color-render-failure-heading: #1f1d1a;
   --color-render-failure-body: #4a463e;
@@ -305,10 +304,6 @@
 
 .render-recovery-attempt--fallback .app-header[data-platform="mac"] {
   border-bottom: 1px solid var(--color-app-titlebar-border);
-}
-
-.render-recovery-attempt--fallback .app-header__icon {
-  background-color: var(--color-render-failure-titlebar-icon);
 }
 
 .render-recovery-attempt[hidden] {
@@ -697,7 +692,6 @@ body {
   width: 15px;
   height: 15px;
   border-radius: 3px;
-  background-color: var(--color-accent);
 }
 
 .app-header__traffic-light-space {

@@ -268,6 +268,60 @@ async function clickViewportCenterLine(host) {
   await host.locator(".cm-content").press("Home");
 }
 
+test.describe("Windows title-bar mark", () => {
+  // Four device pixels per CSS pixel, so each sample below lands well inside a stroke or the body.
+  test.use({ deviceScaleFactor: 4 });
+
+  // Points in the 16-unit grid of `docs/design/icons/emend-glyph.svg`: on its three white strokes,
+  // and on the body between them.
+  const strokePoints = [[8, 4.4], [4.9, 9.4], [9, 9.95], [11.4, 9.95]];
+  const bodyPoints = [[8, 7], [3, 12.5], [8, 13.5], [13.5, 7]];
+
+  async function expectMark(page) {
+    const icon = page.locator(".app-header__icon");
+    await expect(icon).toHaveCSS("width", "15px");
+    await expect(icon).toHaveCSS("height", "15px");
+    await expect(icon).toHaveCSS("border-radius", "3px");
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+      const png = (await icon.screenshot()).toString("base64");
+      const colors = await page.evaluate(async ({ data, points }) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext("2d");
+        context.drawImage(image, 0, 0);
+        return points.map(([x, y]) => Array.from(
+          context.getImageData(Math.floor(x * image.width / 16), Math.floor(y * image.height / 16), 1, 1).data,
+        ).slice(0, 3).join(","));
+      }, { data: png, points: [...strokePoints, ...bodyPoints] });
+      expect(colors, `${theme} theme mark`).toEqual([
+        ...strokePoints.map(() => "255,255,255"),
+        ...bodyPoints.map(() => "79,70,229"),
+      ]);
+    }
+  }
+
+  test("Windows title bar draws the Emend glyph in both themes", async ({ page }) => {
+    await reportPlatform(page, "Win32");
+    await page.goto("/");
+    await expectMark(page);
+  });
+
+  test("Windows render fallback title bar draws the Emend glyph in both themes", async ({ page }) => {
+    await reportPlatform(page, "Win32");
+    await page.goto("/");
+    const runtimeError = page.waitForEvent("pageerror");
+    await page.evaluate(() => window.__EMEND_E2E__?.triggerRenderFailure());
+    await runtimeError;
+    await expect(page.getByRole("main", { name: "Emend can’t show this window right now." })).toBeVisible();
+    await expectMark(page);
+  });
+});
+
 test.describe("A2 approved window chrome", () => {
   async function checkTitleRow(page, platform, navigatorPlatform, height) {
     const project = createFixtureProject("# Window title\n");
@@ -289,6 +343,7 @@ test.describe("A2 approved window chrome", () => {
       } else {
         await expect(header.locator(".app-header__traffic-light-space")).toHaveCSS("width", "72px");
         await expect(header.getByRole("button", { name: "Close window" })).toHaveCount(0);
+        await expect(header.locator(".app-header__icon")).toHaveCount(0);
       }
 
       await openDocument(page, project);
@@ -338,6 +393,7 @@ test.describe("A2 approved window chrome", () => {
       await expect(header.getByRole("button", { name: "Close window" })).toHaveCount(0);
       await expect(header.locator(".app-header__traffic-light-space")).toHaveCSS("width", "72px");
       await expect(header.locator(".app-header__title")).toBeEmpty();
+      await expect(header.locator(".app-header__icon")).toHaveCount(0);
     }
   }
 
