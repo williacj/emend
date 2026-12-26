@@ -5,8 +5,9 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
 import { act, createRef } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UntitledDocument } from "./UntitledDocument";
+import { DEFAULT_EXTERNAL_CHANGE_POLL_MS } from "./externalChange";
 import type { EditorShellHandle } from "./EditorShell";
 import type { CommentThread } from "../comments/types";
 import { linkedChange, thread } from "../comments/threadFixture";
@@ -21,8 +22,12 @@ const {
   loadCommentThreadsMock,
   createCommentMock,
   resolveAnchorMock,
+  recreateCapabilityMock,
+  recreateMock,
 } = vi.hoisted(
   () => ({
+    recreateCapabilityMock: vi.fn(),
+    recreateMock: vi.fn(),
     parseChangesMock: vi.fn<(doc: unknown, content: string) => Promise<ParsedChange[]>>(async () => []),
     openDocumentMock: vi.fn(),
     saveDocumentMock: vi.fn(),
@@ -51,6 +56,8 @@ vi.mock("./ipc", async (importActual) => {
     saveDocument: saveDocumentMock,
     saveDocumentAs: saveDocumentAsMock,
     resolveAnchor: (...args: unknown[]) => resolveAnchorMock(...args),
+    recreateMissingDocumentCapability: (...args: unknown[]) => recreateCapabilityMock(...args),
+    recreateMissingDocument: (...args: unknown[]) => recreateMock(...args),
   };
 });
 
@@ -63,6 +70,9 @@ describe("editor/UntitledDocument", () => {
     loadCommentThreadsMock.mockReset().mockResolvedValue([]);
     createCommentMock.mockReset().mockResolvedValue([]);
     resolveAnchorMock.mockReset();
+    recreateCapabilityMock.mockReset()
+      .mockResolvedValue({ path: "", status: "confinement_unavailable" });
+    recreateMock.mockReset();
   });
 
   it("routes provisional dictation through the pathless shared editor", () => {
@@ -845,5 +855,220 @@ describe("editor/UntitledDocument", () => {
     );
     expect(notice.querySelector(".untitled-document__loss-separator")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Hide message" })).toBeInTheDocument();
+  });
+
+  // #288: an adopted document is file-backed, so an agent's revision of it can land on disk.
+  describe("an autosave never overwrites an agent's revision (#288)", () => {
+    const REVISION = "draft{++ by the agent++}";
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** An adopted surface holding one unsaved edit, its autosave armed on a fake clock. */
+    async function adoptedDirty() {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "draft", revision: "r1" });
+      const onSaveAdopted = vi.fn(async (
+        _content: string, _normalize: boolean, _base: string | null,
+      ): Promise<string | boolean> => "r3");
+      const ref = createRef<EditorShellHandle>();
+      const rendered = render(
+        <UntitledDocument ref={ref} displacedPath="draft.md" content="draft" root="/project"
+          adoptedPath="notes/draft.md" adoptedBaseline={{ content: "draft", revision: "r1" }}
+          onSaveAdopted={onSaveAdopted} autosaveIntervalMs={1000}
+          onChange={() => {}} onSaveAs={() => {}} />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const view = EditorView.findFromDOM(rendered.container.querySelector<HTMLElement>(".cm-editor")!)!;
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " typed" } }));
+      return { ref, view, onSaveAdopted };
+    }
+
+    /** Keep mine over the delivery, then the typing is removed and the first bytes saved again. */
+    async function keptMineThenRestored() {
+      const surface = await adoptedDirty();
+      const { ref, view, onSaveAdopted } = surface;
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      act(() => view.dispatch({ changes: { from: "draft".length, to: view.state.doc.length } }));
+      onSaveAdopted.mockImplementation(async () => "r1");
+      await act(async () => {
+        await ref.current!.save();
+      });
+      return surface;
+    }
+
+    it("raises a new choice on the adopted surface when a later delivery repeats a dismissed revision", async () => {
+      const { ref, view } = await keptMineThenRestored();
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " more" } }));
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+
+      expect(ref.current!.getContent()).toBe("draft more");
+      expect(screen.getByText("This file changed outside the editor")).toBeInTheDocument();
+    });
+
+    it("applies a repeated delivery to a clean surface after an intervening save", async () => {
+      const { ref } = await keptMineThenRestored();
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+
+      expect(ref.current!.getContent()).toBe(REVISION);
+    });
+
+    it("keeps asking on the adopted surface when a save is refused over a repeated delivery not yet announced", async () => {
+      const { view, onSaveAdopted } = await keptMineThenRestored();
+      openDocumentMock.mockResolvedValue({ content: REVISION, revision: "r2" });
+      onSaveAdopted.mockReset().mockRejectedValue({ kind: "RevisionConflict", message: "unseen" });
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " more" } }));
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " again" } }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(onSaveAdopted).toHaveBeenCalledTimes(1);
+      // This surface's next autosave rewrites the banner to its blocked-save wording.
+      expect(screen.getByText(/changed outside the editor/)).toBeInTheDocument();
+    });
+
+    it("takes a repeated delivery on the adopted surface when nothing was saved or read since the first", async () => {
+      const { ref, view } = await adoptedDirty();
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+      // Undoing the typing before Keep mine leaves nothing to save over the revision.
+      act(() => view.dispatch({ changes: { from: "draft".length, to: view.state.doc.length } }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+
+      expect(ref.current!.getContent()).toBe(REVISION);
+    });
+
+    /** A clean surface whose poll read the delivery before its notice, answered with Keep mine. */
+    async function polledThenKeptMine() {
+      const { ref, view, onSaveAdopted } = await adoptedDirty();
+      act(() => view.dispatch({ changes: { from: "draft".length, to: view.state.doc.length } }));
+      // Keep mine writes the buffer here; that write is still in flight throughout.
+      onSaveAdopted.mockImplementation(() => new Promise<string>(() => {}));
+      const poll = async (content: string, revision: string) => {
+        openDocumentMock.mockResolvedValue({ content, revision });
+        await act(() => vi.advanceTimersByTimeAsync(DEFAULT_EXTERNAL_CHANGE_POLL_MS));
+      };
+      await poll(REVISION, "r2");
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      return { ref, poll };
+    }
+
+    it("asks again on the adopted surface when the revision returns after a read found other bytes", async () => {
+      const { poll } = await polledThenKeptMine();
+      await poll("draft", "r1");
+
+      await poll(REVISION, "r2");
+
+      expect(screen.getByText("This file changed outside the editor")).toBeInTheDocument();
+    });
+
+    it("does not ask again on the adopted surface when the notice of an answered revision arrives late", async () => {
+      const { ref } = await polledThenKeptMine();
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+
+      expect(ref.current!.getContent()).toBe("draft");
+      expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+    });
+
+    it("keeps the typed text, raises the banner and issues no due autosave", async () => {
+      const { ref, onSaveAdopted } = await adoptedDirty();
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(onSaveAdopted).not.toHaveBeenCalled();
+      expect(ref.current!.getContent()).toBe("draft typed");
+      expect(screen.getByText("This file changed outside the editor")).toBeInTheDocument();
+    });
+
+    it("bases the save after Recreate on the recreated bytes, despite a read still in flight", async () => {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "draft", revision: "r1" });
+      recreateCapabilityMock.mockResolvedValue({ path: "notes/draft.md", status: "available" });
+      recreateMock.mockResolvedValue({
+        status: "created", revision: "rev-recreated", snapshot: null, refresh_error: null,
+      });
+      const onSaveAdopted = vi.fn(async (
+        _content: string, _normalize: boolean, _base: string | null,
+      ): Promise<string | boolean> => "r3");
+      const surface = (missing: boolean) => (
+        <UntitledDocument displacedPath="draft.md" content="draft" root="/project"
+          adoptedPath="notes/draft.md" adoptedBaseline={{ content: "draft", revision: "r1" }}
+          onSaveAdopted={onSaveAdopted} autosaveIntervalMs={1000} missing={missing}
+          onChange={() => {}} onSaveAs={() => {}} />
+      );
+      const { container, rerender } = render(surface(false));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      let answer!: (payload: { content: string; revision: string }) => void;
+      openDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      await act(() => vi.advanceTimersByTimeAsync(DEFAULT_EXTERNAL_CHANGE_POLL_MS));
+      await act(async () => rerender(surface(true)));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      fireEvent.click(screen.getByRole("button", { name: "Recreate" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => rerender(surface(false)));
+      await act(async () => answer({ content: "draft", revision: "r1" }));
+      const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " typed" } }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "rev-recreated");
+    });
+
+    it("saves over the revision on Keep mine after a read issued before it answers late", async () => {
+      const { ref, onSaveAdopted } = await adoptedDirty();
+      onSaveAdopted.mockImplementation(async () => "r3");
+      let answer!: (payload: { content: string; revision: string }) => void;
+      openDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      // The poll's next read starts, and stays unanswered; the typing is not saved yet.
+      act(() => ref.current!.setAutosaveSettings({ enabled: false, interval_ms: 1000 }));
+      await act(() => vi.advanceTimersByTimeAsync(DEFAULT_EXTERNAL_CHANGE_POLL_MS));
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+      await act(async () => answer({ content: "draft", revision: "r1" }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r2");
+    });
+
+    it("saves over the revision on Keep mine after an earlier save completes late", async () => {
+      const { ref, onSaveAdopted } = await adoptedDirty();
+      let answer!: (revision: string) => void;
+      onSaveAdopted.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(async () => answer("r-earlier"));
+
+      expect(onSaveAdopted).toHaveBeenCalledTimes(2);
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r2");
+    });
+
+    it("turns a save the backend refuses into the banner and saves over it only on Keep mine", async () => {
+      const { onSaveAdopted } = await adoptedDirty();
+      openDocumentMock.mockResolvedValue({ content: REVISION, revision: "r2" });
+      onSaveAdopted.mockRejectedValueOnce({ kind: "RevisionConflict", message: "moved on" });
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r1");
+      expect(screen.getByText("This file changed outside the editor")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r2");
+    });
   });
 });

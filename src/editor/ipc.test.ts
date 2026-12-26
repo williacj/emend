@@ -54,13 +54,14 @@ describe("editor/ipc", () => {
   it("saveDocument invokes save_document with the root path content and normalize flag and returns the written revision", async () => {
     invokeMock.mockResolvedValueOnce("blake3:written");
 
-    const revision = await saveDocument("/project", "notes/outline.md", "# Hi\n", true);
+    const revision = await saveDocument("/project", "notes/outline.md", "# Hi\n", true, "blake3:base");
 
     expect(invokeMock).toHaveBeenCalledWith("save_document", {
       root: "/project",
       path: "notes/outline.md",
       content: "# Hi\n",
       normalizeLineEndings: true,
+      baseRevision: "blake3:base",
     });
     expect(revision).toBe("blake3:written");
   });
@@ -205,7 +206,7 @@ describe("editor/ipc — outside a Tauri webview (D23 headless test driver)", ()
   it("saveDocument posts to the test driver's /save_document endpoint and returns the written revision", async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify("blake3:written"), { status: 200 }));
 
-    const revision = await saveDocument("/project", "notes/outline.md", "# Hi\n", false);
+    const revision = await saveDocument("/project", "notes/outline.md", "# Hi\n", false, null);
 
     expect(revision).toBe("blake3:written");
     expect(fetchMock).toHaveBeenCalledWith(
@@ -217,6 +218,7 @@ describe("editor/ipc — outside a Tauri webview (D23 headless test driver)", ()
           path: "notes/outline.md",
           content: "# Hi\n",
           normalizeLineEndings: false,
+          baseRevision: null,
         }),
       }),
     );

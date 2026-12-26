@@ -68,7 +68,7 @@ import { closeWindow, installQuitGuard } from "../stores/appLifecycle";
 import type { Anchor, CommentThread } from "../comments/types";
 import { isUnsaved, type OpenDocument, type OpenDocumentsSnapshot } from "../timeline/referenceData";
 import { errorDetail, UnsupportedRestoreRefusalError, UserFacingError } from "../backend";
-import { createAutosaveScheduler, type AutosaveScheduler } from "./autosave";
+import { createAutosaveScheduler, isRevisionConflict, type AutosaveScheduler } from "./autosave";
 import {
   basenameOf,
   pickSaveAsPath as pickSaveAsPathDialog,
@@ -1732,14 +1732,16 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     path: string,
     content: string,
     normalizeLineEndings: boolean,
+    baseRevision: string | null,
   ): Promise<string | false> => {
     const projectRoot = rootRef.current;
     const tab = tabsRef.current.tabs.find((candidate) => candidate.path === path);
     if (!projectRoot || !tab?.surfaceIdentity) return false;
     try {
-      return await saveDocument(projectRoot, path, content, normalizeLineEndings);
+      return await saveDocument(projectRoot, path, content, normalizeLineEndings, baseRevision);
     } catch (error: unknown) {
-      onError?.(error);
+      // A refused save is answered by the surface's changed-on-disk banner, not reported as a fault.
+      if (!isRevisionConflict(error)) onError?.(error);
       throw error;
     }
   };
@@ -2100,7 +2102,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 onBlur={() => handleUntitledBlur(tab)}
                 onSaveAs={() => void handleUntitledSaveAs(tab)}
                 onSaveAdopted={tab.surfaceIdentity
-                  ? (content, normalize) => saveAdoptedDocument(tab.path, content, normalize)
+                  ? (content, normalize, baseRevision) =>
+                    saveAdoptedDocument(tab.path, content, normalize, baseRevision)
                   : undefined}
                 onAdoptedSaved={tab.surfaceIdentity
                   ? (content, diskContent, revision) => recordAdoptedSavedBaseline(

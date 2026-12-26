@@ -16,7 +16,7 @@ import test, { after } from "node:test";
 /**
  * A real loopback TCP server standing in for the D23 driver's HTTP surface. `answers` decides
  * whether an arriving request gets a real reply or nothing at all — the stall cases need a driver
- * that accepts the connection and never answers it, exactly like the serial accept loop under a
+ * that accepts the connection and never answers it, exactly like the serial command lane behind a
  * blocked predecessor.
  */
 async function startDriver() {

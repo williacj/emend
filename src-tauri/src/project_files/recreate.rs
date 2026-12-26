@@ -4,6 +4,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
+use textops::Revision;
 
 use crate::commands::path_confine::canonical_relative;
 
@@ -91,6 +92,8 @@ impl RecreateAdapter for UnavailableRecreateAdapter {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RecreateOutcome {
     Created {
+        /// Names the published bytes, so the editor's next save can name what it builds on.
+        revision: String,
         snapshot: Option<ProjectFilesSnapshot>,
         refresh_error: Option<ProjectFilesError>,
     },
@@ -162,16 +165,18 @@ impl ProjectFiles {
 
         match transaction.publish(content.as_bytes()) {
             Ok(RecreatePublishStatus::Reappeared) => RecreateOutcome::Reappeared,
-            Ok(RecreatePublishStatus::Created) => match self.refresh() {
-                Ok(snapshot) => RecreateOutcome::Created {
-                    snapshot: Some(snapshot.as_ref().clone()),
-                    refresh_error: None,
-                },
-                Err(error) => RecreateOutcome::Created {
-                    snapshot: None,
-                    refresh_error: Some(error),
-                },
-            },
+            Ok(RecreatePublishStatus::Created) => {
+                let revision = Revision::of(&content).as_str().to_string();
+                let (snapshot, refresh_error) = match self.refresh() {
+                    Ok(snapshot) => (Some(snapshot.as_ref().clone()), None),
+                    Err(error) => (None, Some(error)),
+                };
+                RecreateOutcome::Created {
+                    revision,
+                    snapshot,
+                    refresh_error,
+                }
+            }
             Err(message) => RecreateOutcome::Failed { message },
         }
     }
