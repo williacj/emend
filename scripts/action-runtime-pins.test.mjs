@@ -22,7 +22,7 @@ const EXPECTED_PINS = {
 
 function readWorkflows(dir = WORKFLOW_DIR) {
   return readdirSync(dir)
-    .filter((file) => file.endsWith('.yml'))
+    .filter((file) => file.endsWith('.yml') || file.endsWith('.yaml'))
     .sort()
     .map((file) => ({ file, yaml: readFileSync(join(dir, file), 'utf8') }));
 }
@@ -78,6 +78,17 @@ test('the pin check names the workflow file whose checkout pin differs from the 
   assert.deepEqual(pinFaults(workflows), [
     `quoted.yml has a stale actions/checkout pin: ${staleSha} # v7.0.1`,
     `stale.yml has a stale actions/checkout pin: ${staleSha} # v7.0.1`,
+  ]);
+});
+
+test('the pin check names a .yaml workflow file whose checkout pin differs from the expected SHA', (t) => {
+  const staleSha = '0'.repeat(40);
+  const workflows = readFixtureWorkflows(t, {
+    'stale.yaml': `      - uses: actions/checkout@${staleSha} # v7.0.1\n`,
+  });
+
+  assert.deepEqual(pinFaults(workflows), [
+    `stale.yaml has a stale actions/checkout pin: ${staleSha} # v7.0.1`,
   ]);
 });
 
