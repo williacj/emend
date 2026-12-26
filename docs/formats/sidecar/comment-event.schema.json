@@ -20,7 +20,7 @@
     "author": { "type": "string", "minLength": 1 },
     "timestamp": {
       "type": "integer",
-      "description": "Milliseconds since the Unix epoch, stamped by the author's own clock. Cross-machine clock skew is expected — folds order by (timestamp, id) with buffer-until-parent, never by file-arrival order. A writer appending `resolve`, `dismiss`, `reopen`, `link_changes` or `decide_linked_change` stamps the later of its own clock and one millisecond past the newest event it has folded on that thread, so the event sorts after everything its writer had seen (TD-32)."
+      "description": "Milliseconds since the Unix epoch, stamped by the author's own clock. Cross-machine clock skew is expected — folds order by (timestamp, id) with buffer-until-parent, never by file-arrival order. A writer appending `resolve`, `dismiss`, `dismissal_note`, `reopen`, `link_changes` or `decide_linked_change` stamps the later of its own clock and one millisecond past the newest timestamp of any event it holds for that thread, events the fold skipped included, so the event sorts after everything its writer held (TD-32)."
     },
     "type": { "type": "string" }
   },
@@ -100,7 +100,7 @@
         "properties": {
           "parent_id": {
             "type": "string",
-            "description": "Root comment id of the thread this event closes as dismissed: considered, not accepted, nothing changed (D25, FR-CMT-14). It closes the whole thread, never one reply. The event carries no note of its own; see `dismissal_note`."
+            "description": "Root comment id of the thread this event closes as dismissed: considered, not accepted, nothing changed (D25, FR-CMT-14). It closes the whole thread, never one reply: naming a reply closes that reply's thread, as `resolve` does. The event carries no note of its own; see `dismissal_note`."
           }
         }
       }

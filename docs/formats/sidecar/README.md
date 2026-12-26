@@ -61,20 +61,23 @@ rename or move updates only that map.
   (D24, FR-CMT-11).** Skipping `withdraw` shows a withdrawn comment or reply as
   live, and skipping `revise` shows a revised one at its original body.
 - **A reader that skips `dismiss` shows a dismissed thread as still open
-  (D25, TD-32).** Where the log also holds a `resolve` written at the same time
-  on another machine, that reader can show the thread as resolved instead. It
-  skips `dismissal_note` as well, so it shows no note. `schema_version` does
-  not change: both are new `type` values, which a reader is already required to
-  skip (TD-21 ruling 1). This build has no producer yet, so `store::comments`
-  gains the two variants with the card that first writes them.
+  (D25, TD-32).** Where the log also resolves the thread, by a `resolve` written
+  at the same time on another machine or by accepted linked changes, that reader
+  can show the thread as resolved instead. It skips `dismissal_note` as well, so
+  it shows no note. `schema_version` does not change: both are new `type`
+  values, which a reader is already required to skip (TD-21 ruling 1).
+  This build has no producer yet, so `store::comments` gains the two variants
+  with the card that first writes them.
 - **A dismissal's `author` need not be the thread's author (FR-CMT-14, TD-32).**
   `dismiss` records a reader's judgment of someone else's words and changes none
   of them, so the same-author rule below does not apply to it, to
   `dismissal_note` or to `reopen`.
 - **A thread has one closure outcome or none (FR-CMT-15, TD-32).** A `resolve`
   or `dismiss` that the fold applies while a linked change is undecided is
-  skipped. Otherwise the later of the two in fold order is the outcome, until a
-  `reopen`, a newly linked change or a rejection ends it.
+  skipped. A decision that leaves every linked change decided and at least one
+  accepted also closes the thread, as resolved. The latest closure in
+  fold order is the outcome, until a `reopen`, a newly linked change or a
+  rejection ends it. A thread whose root is withdrawn is never read as closed.
 - **The same-author rule is a convergence rule, not an authenticity check
   (TD-21 ruling 3).** A `revise` or `withdraw` whose `author` differs from its
   target's author is skipped by the fold, so every reader reaches the same
