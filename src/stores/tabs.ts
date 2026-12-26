@@ -2,6 +2,7 @@
 // ABOUTME: authority lives in Rust") — open/switch/close transitions, dirty tracking, the
 // ABOUTME: dirty-close guard predicate (FR-ED-3), and mapping to/from the persisted session shape.
 import type { SessionPayload } from "../editor/ipc";
+import type { UnsavedDecisionPayload } from "../editor/sessionPersistence";
 import { ancestorsOf, movedPath, type ProjectFileMove } from "./project";
 
 /** One open tab: its identity (`path`) and whether it currently differs from disk. */
@@ -524,11 +525,13 @@ export function restoreFromSession(session: SessionPayload): TabsState {
 export function toSessionPayload(
   state: TabsState,
   contentOf: (path: string) => string,
+  unsavedDecisionsOf: (path: string) => UnsavedDecisionPayload[] = () => [],
 ): SessionPayload {
   return {
     tabs: state.tabs.map((t) => {
       const recoveryContentOmitted = t.recoveryContentOmitted === true;
       const content = contentOf(t.path);
+      const unsavedDecisions = unsavedDecisionsOf(t.path);
       return {
         path: t.path,
         ...(isRecoveredTab(t) && t.docId ? { docId: t.docId } : {}),
@@ -545,6 +548,7 @@ export function toSessionPayload(
         ...(recoveryContentOmitted && t.lossNoticeCollapsed
           ? { lossNoticeCollapsed: true }
           : {}),
+        ...(unsavedDecisions.length > 0 ? { unsavedDecisions } : {}),
       };
     }),
     activePath: state.activePath,

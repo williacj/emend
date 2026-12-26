@@ -4764,6 +4764,66 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(reopened).toContainText("2 linked changes");
   });
 
+  /** Accepts both changes, saves, then undoes with Autosave off, carries that unsaved buffer
+   * through `carry` (which returns the document's path afterwards), and discards it. */
+  async function discardCarriedUndo(page, carry) {
+    const card = await deliverToAddressedComment(page);
+    await card.getByRole("button", { name: "Accept both" }).click();
+    await expect(card).toContainText("Resolved");
+    await expect.poll(() => project.readSaved()).toBe("Hello bold world, and grey clouds today.\n");
+    // The driver keeps settings across tests, so this one puts Autosave back.
+    const setAutosave = async (enabled) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await settings.getByRole("checkbox", { name: "Autosave", exact: true }).setChecked(enabled);
+      await expect(settings.getByRole("status", { name: "Settings save status" })).toHaveText("Settings saved");
+      await settings.getByRole("button", { name: "Close Settings" }).click();
+    };
+    await setAutosave(false);
+    try {
+      await visibleEditor(page).click();
+      await page.keyboard.press(`${mod}+z`);
+      await expect.poll(linkedDecisions).toEqual([null, null]);
+      await expect.poll(() => {
+        const session = JSON.parse(readFileSync(join(project.root, ".emend", "tab-session.json"), "utf8"));
+        return session.tabs.find((tab) => tab.path === project.path)?.unsaved_content;
+      }).toContain("{~~brave~>bold~~}");
+
+      const path = await carry();
+      await expect(page.getByRole("tab", { name: path, exact: false })).toBeVisible();
+      await expect(visibleEditor(page)).toContainText("brave");
+      await page.getByRole("button", { name: `Close ${path}`, exact: true }).click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "Discard", exact: true }).click();
+
+      await expect(page.getByRole("tab", { name: path, exact: false })).toHaveCount(0);
+      await expect.poll(async () => {
+        const [thread] = await loadCommentThreads(project.root, path);
+        return thread?.linked_changes.map((change) => change.decision);
+      }).toEqual(["accept", "accept"]);
+      expect(project.readSaved(path)).toBe("Hello bold world, and grey clouds today.\n");
+    } finally {
+      await setAutosave(true);
+    }
+  }
+
+  test("discarding an unsaved undo restored by a restart keeps the saved acceptance (FR-CMT-3/7)", async ({
+    page,
+  }) => {
+    await discardCarriedUndo(page, async () => {
+      await reopenAfterBackendChange(page);
+      return project.path;
+    });
+  });
+
+  test("discarding an unsaved undo after its file is renamed keeps the saved acceptance (FR-CMT-3/7)", async ({
+    page,
+  }) => {
+    await discardCarriedUndo(page, async () => {
+      renameSync(join(project.root, project.path), join(project.root, "renamed.md"));
+      return "renamed.md";
+    });
+  });
+
   test("a delivery into a thread resolved mid-run returns it to pending review and says so (FR-CMT-21)", async ({
     page,
   }) => {

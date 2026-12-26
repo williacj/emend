@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::store::atomic;
+use crate::store::comments::LinkedChangeDecision;
 use crate::store::gitignore;
 
 /// Bumped whenever the on-wire shape changes in a way a reader could *misinterpret* (TD-4's "every
@@ -57,6 +58,16 @@ pub const UNSAVED_CONTENT_CAP_BYTES: usize = 2 * 1024 * 1024;
 
 const SESSION_FILE_NAME: &str = "tab-session.json";
 const GITIGNORE_PATTERN: &str = "tab-session.json";
+
+/// A comment-linked change whose decision in a tab's buffer had not been saved: what the thread held
+/// when the buffer last matched disk, and what the buffer holds. `None` is undecided. Discarding a
+/// restored buffer gives the thread `saved` back (FR-CMT-7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsavedDecision {
+    pub change_id: String,
+    pub saved: Option<LinkedChangeDecision>,
+    pub now: Option<LinkedChangeDecision>,
+}
 
 /// One open tab's restorable state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +114,9 @@ pub struct TabSnapshot {
     /// clears impossible combinations from hand-edited or older session files.
     #[serde(default)]
     pub loss_notice_collapsed: bool,
+    /// Decisions the buffer had not saved, kept even when the buffer itself is over the cap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaved_decisions: Vec<UnsavedDecision>,
 }
 
 impl TabSnapshot {
@@ -123,6 +137,15 @@ impl TabSnapshot {
             displaced_label_ordinal: None,
             unsaved_content_omitted,
             loss_notice_collapsed: false,
+            unsaved_decisions: Vec::new(),
+        }
+    }
+
+    /// Attaches the decisions this tab's buffer had not saved.
+    pub fn with_unsaved_decisions(self, unsaved_decisions: Vec<UnsavedDecision>) -> TabSnapshot {
+        TabSnapshot {
+            unsaved_decisions,
+            ..self
         }
     }
 
