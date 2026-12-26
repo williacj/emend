@@ -75,6 +75,9 @@ git2 = { version = "=0.20.4", default-features = false, features = ["https", "ve
 libgit2-sys = { version = "0.18", default-features = false }
 # TD-8 checkpoint: the digest of the index bytes validated before publishing (tech-design §3.2c).
 sha2 = "0.10"
+# TD-8 checkpoint: composes file names as Git for macOS does under `core.precomposeunicode`. Already
+# in the tree through `url`'s IDNA support.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # Cross-platform child process-group spawn/kill (P2a-15, TD-5 "stop = kill child process group") —
 # POSIX process group on Unix, job object on Windows, via one `std::process::Command` extension
 # rather than hand-rolled per-OS signal/job-object code.

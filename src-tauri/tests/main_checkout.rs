@@ -7,6 +7,7 @@ use std::fs::{self, OpenOptions};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use emend_lib::agent::project::OpenProject;
 use emend_lib::gitops::main_checkout::{
@@ -944,4 +945,220 @@ fn opening_the_project_recovers_an_interrupted_checkpoint() {
     let _project = OpenProject::open(repo.path(), Default::default()).unwrap();
 
     assert_eq!(repo.leftovers(), Vec::<String>::new());
+}
+
+/// Rewrites the journal as if the volume had been given another device number by a remount.
+fn renumber_the_journals_volume(repo: &Repo) {
+    let path = repo.file(".git/emend-checkpoint.json");
+    let text = fs::read_to_string(&path).unwrap();
+    let mut parts = text.split("\"volume\":");
+    let mut renumbered = parts.next().unwrap().to_string();
+    let mut volumes = 0;
+    for part in parts {
+        let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap();
+        let volume: u64 = part[..digits].parse().unwrap();
+        renumbered.push_str(&format!("\"volume\":{}{}", volume ^ 1, &part[digits..]));
+        volumes += 1;
+    }
+    assert_eq!(volumes, 3);
+    fs::write(path, renumbered).unwrap();
+}
+
+#[test]
+fn recovery_knows_its_own_locks_after_the_volume_is_renumbered() {
+    for (step, moved) in [(Step::BranchLocked, false), (Step::BranchMoved, true)] {
+        let repo = Repo::new();
+        repo.write("a.md", "two\n");
+        let (head, index, logs) = (repo.head(), repo.index_bytes(), repo.reflogs());
+        repo.crash_at(step);
+        renumber_the_journals_volume(&repo);
+
+        MainCheckout::new(repo.path()).recover().unwrap();
+
+        assert_eq!(repo.leftovers(), Vec::<String>::new(), "{step:?}");
+        assert_eq!(repo.head() != head, moved);
+        if moved {
+            assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        } else {
+            assert_eq!(repo.index_bytes(), index);
+            assert_eq!(repo.reflogs(), logs);
+        }
+        repo.write("a.md", "three\n");
+        assert_committed(repo.checkpoint());
+        repo.git(&["commit", "--quiet", "--allow-empty", "-m", "theirs"]);
+    }
+}
+
+#[test]
+fn an_edit_as_old_as_the_index_stays_visible_to_git() {
+    let repo = Repo::new();
+    // The one cached field a test cannot set; everything else Git compares is made equal below.
+    repo.git(&["config", "core.trustctime", "false"]);
+    let second = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let set_time = |relative: &str| {
+        let file = OpenOptions::new().write(true).open(repo.file(relative));
+        file.unwrap().set_modified(second).unwrap();
+    };
+    repo.write("code.rs", "let x = 1;\n");
+    set_time("code.rs");
+    repo.git(&["add", "code.rs"]);
+    repo.write("code.rs", "let x = 2;\n");
+    set_time("code.rs");
+    set_time(".git/index");
+    // `diff-files` reads the index and never refreshes it.
+    assert!(repo.git(&["diff-files", "--name-only"]).contains("code.rs"));
+    repo.write("a.md", "two\n");
+
+    assert_committed(repo.checkpoint());
+
+    assert_eq!(repo.git(&["status", "--porcelain"]), "MM code.rs");
+    repo.git(&["commit", "--quiet", "-a", "-m", "theirs"]);
+    assert_eq!(repo.git(&["show", "main:code.rs"]), "let x = 2;");
+}
+
+#[test]
+fn recovery_finishes_when_main_no_longer_exists() {
+    let repo = Repo::new();
+    repo.write("a.md", "two\n");
+    let index = repo.index_bytes();
+    repo.crash_at(Step::IndexLocked);
+    repo.git(&["branch", "-m", "main", "trunk"]);
+
+    MainCheckout::new(repo.path()).recover().unwrap();
+
+    assert_eq!(repo.leftovers(), Vec::<String>::new());
+    assert_eq!(repo.index_bytes(), index);
+    assert_eq!(repo.checkpoint(), Checkpoint::Deferred(Deferral::NotMain));
+    repo.git(&["add", "a.md"]);
+}
+
+#[test]
+fn main_deleted_after_it_was_read_is_not_recreated() {
+    let repo = Repo::new();
+    repo.write("a.md", "two\n");
+
+    let outcome = repo.checkpoint_injecting(Step::JournalWritten, |repo| {
+        repo.git(&["update-ref", "-d", "refs/heads/main"]);
+    });
+
+    assert_eq!(outcome, Checkpoint::Deferred(Deferral::CheckoutChanged));
+    assert!(!repo.try_git(&["rev-parse", "--verify", "--quiet", "main"]));
+    assert_eq!(repo.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn files_the_last_commits_emend_gitignore_ignores_are_never_committed() {
+    // The rule deleted on disk, and the rule overridden there.
+    for (on_disk, status) in [(None, "D"), (Some("!tab-session.json\n"), "M")] {
+        for tracked in [false, true] {
+            let repo = Repo::new();
+            repo.write(".emend/.gitignore", "tab-session.json\n");
+            repo.commit_all("rules");
+            repo.write(".emend/tab-session.json", "{}\n");
+            if tracked {
+                repo.git(&["add", "-f", ".emend/tab-session.json"]);
+                repo.git(&["commit", "--quiet", "-m", "forced"]);
+                repo.write(".emend/tab-session.json", "{\"changed\":true}\n");
+            }
+            match on_disk {
+                Some(rules) => repo.write(".emend/.gitignore", rules),
+                None => fs::remove_file(repo.file(".emend/.gitignore")).unwrap(),
+            }
+
+            assert_committed(repo.checkpoint());
+
+            assert_eq!(
+                repo.changed().into_iter().collect::<Vec<_>>(),
+                [(".emend/.gitignore".to_string(), status.to_string())],
+                "tracked: {tracked}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_document_in_the_place_of_an_out_of_scope_entry_defers() {
+    // A file that became a folder, and a folder that became a file.
+    for (gone, document) in [("data", "data/x.md"), ("notes.md/x.rs", "notes.md")] {
+        for state in ["staged", "committed", "removal staged"] {
+            let repo = Repo::new();
+            repo.write(gone, "theirs\n");
+            repo.git(&["add", "-A"]);
+            if state != "staged" {
+                repo.git(&["commit", "--quiet", "-m", "theirs"]);
+            }
+            if state == "removal staged" {
+                repo.git(&["rm", "--quiet", "--cached", gone]);
+            }
+            fs::remove_file(repo.file(gone)).unwrap();
+            if let Some((folder, _)) = gone.split_once('/') {
+                fs::remove_dir(repo.file(folder)).unwrap();
+            }
+            repo.write(document, "words\n");
+
+            assert_defers_untouched(&repo, Deferral::PathCollision);
+        }
+    }
+}
+
+#[test]
+fn a_document_that_becomes_a_folder_of_documents_is_recorded() {
+    let repo = Repo::new();
+    fs::remove_file(repo.file("a.md")).unwrap();
+    repo.write("a.md/x.md", "x\n");
+
+    assert_committed(repo.checkpoint());
+
+    assert_eq!(repo.changed_paths(), ["a.md", "a.md/x.md"]);
+}
+
+#[test]
+fn a_symbolic_main_defers_and_stays_symbolic() {
+    let repo = Repo::new();
+    repo.git(&["branch", "other"]);
+    repo.git(&["symbolic-ref", "refs/heads/main", "refs/heads/other"]);
+    repo.write("a.md", "two\n");
+
+    assert_defers_untouched(&repo, Deferral::SymbolicBranch);
+
+    let target = repo.git(&["symbolic-ref", "refs/heads/main"]);
+    assert_eq!(target, "refs/heads/other");
+}
+
+#[test]
+fn main_made_symbolic_after_it_was_read_stays_symbolic() {
+    let repo = Repo::new();
+    repo.git(&["branch", "other"]);
+    repo.write("a.md", "two\n");
+
+    // It still resolves to the commit the checkpoint read.
+    let outcome = repo.checkpoint_injecting(Step::JournalWritten, |repo| {
+        repo.git(&["symbolic-ref", "refs/heads/main", "refs/heads/other"]);
+    });
+
+    assert_eq!(outcome, Checkpoint::Deferred(Deferral::CheckoutChanged));
+    let target = repo.git(&["symbolic-ref", "refs/heads/main"]);
+    assert_eq!(target, "refs/heads/other");
+    assert_eq!(repo.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn a_decomposed_accented_name_is_one_document() {
+    let repo = Repo::new();
+    let name = "cafe\u{301}.md";
+    repo.write(name, "one\n");
+    // Git on macOS commits the composed name (`core.precomposeunicode`), and elsewhere this one.
+    repo.commit_all("accented");
+
+    assert_eq!(repo.checkpoint(), Checkpoint::Unchanged);
+
+    for status in ["M", "D"] {
+        match status {
+            "M" => repo.write(name, "two\n"),
+            _ => fs::remove_file(repo.file(name)).unwrap(),
+        }
+        assert_committed(repo.checkpoint());
+        assert_eq!(repo.changed().into_values().collect::<Vec<_>>(), [status]);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
 }

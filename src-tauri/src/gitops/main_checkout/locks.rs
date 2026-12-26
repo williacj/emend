@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use fs4::FileExt;
+use git2::{ErrorCode, Oid, Repository};
 use serde::{Deserialize, Serialize};
 
 const LANE_FILE: &str = "emend-checkout.lock";
@@ -69,6 +70,28 @@ impl Checkout {
         self.git_dir.join(format!("{IGNORE_PROBE_PREFIX}{nonce}"))
     }
 
+    /// Whether the locks and the journal can be created as hard links, in the Git directory and from
+    /// there into `refs/heads/` (§3.2c (5)). The link is tried under two of this checkpoint's pin
+    /// names. None is tried in `refs/heads/`, because recovery would never clear a file left in the
+    /// common Git directory; a link there needs that directory to be on the same volume.
+    pub fn supports_links(&self, nonce: &str) -> io::Result<bool> {
+        let branches = self.common_dir.join("refs").join("heads");
+        match volume(&branches) {
+            Ok(volume_of_branches) if volume_of_branches == volume(&self.git_dir)? => {}
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => return Ok(false),
+        }
+        let (file, link) = (self.ref_pin(nonce), self.head_pin(nonce));
+        File::create(&file)?;
+        let linked = fs::hard_link(&file, &link);
+        remove_if_present(&link)?;
+        remove_if_present(&file)?;
+        if let Err(error) = &linked {
+            eprintln!("Emend's checkpoint needs hard links, which were refused: {error}");
+        }
+        Ok(linked.is_ok())
+    }
+
     /// Takes the exclusive OS lock every Emend writer of this checkout shares, waiting for it.
     /// Dropping the returned file releases it, as does the death of its holder.
     pub fn lane(&self) -> io::Result<File> {
@@ -100,15 +123,32 @@ pub(super) fn identity(path: &Path) -> io::Result<FileIdentity> {
     })
 }
 
+/// The volume a directory is on, following symlinks as a link created inside it would.
+#[cfg(unix)]
+fn volume(directory: &Path) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(fs::metadata(directory)?.dev())
+}
+
+#[cfg(windows)]
+fn volume(directory: &Path) -> io::Result<u64> {
+    Ok(identity(directory)?.volume)
+}
+
 #[cfg(windows)]
 pub(super) fn identity(path: &Path) -> io::Result<FileIdentity> {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+        FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO,
     };
 
-    // `File::open` shares read, write and delete, so this never blocks a Git writer.
-    let file = File::open(path)?;
+    // The default sharing is read, write and delete, so this never blocks a Git writer. The flag is
+    // what lets a directory be opened.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
     let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
     let succeeded = unsafe {
         GetFileInformationByHandleEx(
@@ -193,15 +233,19 @@ fn read_journal(checkout: &Checkout) -> io::Result<Option<Journal>> {
     }
 }
 
-/// Whether `lock` is Emend's: the same file as the pin the journal names for it. Its bytes are
-/// never consulted, so a later Git writer's lock never passes.
-fn is_ours(lock: &Path, pin: &Path, recorded: FileIdentity) -> io::Result<bool> {
-    let same = |path: &Path| match identity(path) {
-        Ok(found) => Ok(found == recorded),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+/// Whether `lock` is Emend's: the same file as its pin, as both are on disk now. Its bytes are
+/// never consulted, so a later Git writer's lock never passes. Neither are the identities in the
+/// journal, because a remount or a reboot can give the volume another number.
+fn is_ours(lock: &Path, pin: &Path) -> io::Result<bool> {
+    let live = |path: &Path| match identity(path) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     };
-    Ok(same(pin)? && same(lock)?)
+    Ok(match (live(lock)?, live(pin)?) {
+        (Some(lock), Some(pin)) => lock == pin,
+        _ => false,
+    })
 }
 
 pub(super) fn remove_if_present(path: &Path) -> io::Result<()> {
@@ -212,28 +256,14 @@ pub(super) fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 /// Removes this checkpoint's own locks, journal and pins, leaving anyone else's.
-pub(super) fn abort(checkout: &Checkout, nonce: &str, journal: Option<&Journal>) -> io::Result<()> {
-    if let Some(journal) = journal {
-        for (lock, pin, recorded) in [
-            (
-                checkout.branch_lock(),
-                checkout.ref_pin(nonce),
-                journal.ref_pin,
-            ),
-            (
-                checkout.head_lock(),
-                checkout.head_pin(nonce),
-                journal.head_pin,
-            ),
-            (
-                checkout.index_lock(),
-                checkout.index_pin(nonce),
-                journal.index_pin,
-            ),
-        ] {
-            if is_ours(&lock, &pin, recorded)? {
-                fs::remove_file(lock)?;
-            }
+pub(super) fn abort(checkout: &Checkout, nonce: &str) -> io::Result<()> {
+    for (lock, pin) in [
+        (checkout.branch_lock(), checkout.ref_pin(nonce)),
+        (checkout.head_lock(), checkout.head_pin(nonce)),
+        (checkout.index_lock(), checkout.index_pin(nonce)),
+    ] {
+        if is_ours(&lock, &pin)? {
+            fs::remove_file(lock)?;
         }
     }
     remove_if_present(&checkout.journal_temporary(nonce))?;
@@ -250,24 +280,33 @@ pub(super) fn remove_pins(checkout: &Checkout, nonce: &str) -> io::Result<()> {
     remove_if_present(&checkout.ref_pin(nonce))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Branch {
+    Absent,
+    /// A symbolic ref to another branch, whatever that resolves to.
+    Symbolic,
+    At(Oid),
+}
+
+/// What `main` itself holds.
+pub(super) fn branch(repo: &Repository) -> Result<Branch, git2::Error> {
+    match repo.find_reference(BRANCH) {
+        Ok(reference) => Ok(reference.target().map_or(Branch::Symbolic, Branch::At)),
+        Err(error) if error.code() == ErrorCode::NotFound => Ok(Branch::Absent),
+        Err(error) => Err(error),
+    }
+}
+
 /// Finishes or discards a dead checkpoint of this checkout. The caller holds the lane, which
 /// proves that any journal or pin found here has no live owner.
-pub(super) fn recover(repo: &git2::Repository, checkout: &Checkout) -> io::Result<()> {
+pub(super) fn recover(repo: &Repository, checkout: &Checkout) -> io::Result<()> {
     let Some(journal) = read_journal(checkout)? else {
         return remove_strays(checkout);
     };
     let nonce = journal.nonce.as_str();
-    let head_lock_is_ours = is_ours(
-        &checkout.head_lock(),
-        &checkout.head_pin(nonce),
-        journal.head_pin,
-    )?;
+    let head_lock_is_ours = is_ours(&checkout.head_lock(), &checkout.head_pin(nonce))?;
 
-    if is_ours(
-        &checkout.branch_lock(),
-        &checkout.ref_pin(nonce),
-        journal.ref_pin,
-    )? {
+    if is_ours(&checkout.branch_lock(), &checkout.ref_pin(nonce))? {
         for recorded in &journal.reflogs {
             if recorded.log == Reflog::Head && !head_lock_is_ours {
                 continue;
@@ -290,17 +329,9 @@ pub(super) fn recover(repo: &git2::Repository, checkout: &Checkout) -> io::Resul
         fs::remove_file(checkout.branch_lock())?;
     }
 
-    let index_lock_is_ours = is_ours(
-        &checkout.index_lock(),
-        &checkout.index_pin(nonce),
-        journal.index_pin,
-    )?;
-    if index_lock_is_ours {
-        let branch = repo
-            .refname_to_id(BRANCH)
-            .map_err(io::Error::other)?
-            .to_string();
-        if branch == journal.commit {
+    if is_ours(&checkout.index_lock(), &checkout.index_pin(nonce))? {
+        let branch = branch(repo).map_err(io::Error::other)?;
+        if matches!(branch, Branch::At(id) if id.to_string() == journal.commit) {
             fs::rename(checkout.index_lock(), checkout.index())?;
         } else {
             fs::remove_file(checkout.index_lock())?;

@@ -1134,6 +1134,7 @@ dependencies = [
  "fake-agent",
  "fs4",
  "git2",
+ "icu_normalizer",
  "jsonschema",
  "libc",
  "libgit2-sys",

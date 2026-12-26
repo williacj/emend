@@ -1,10 +1,13 @@
 // ABOUTME: The automatic checkpoint's commit scope (TD-8): which paths are the open project's
 // ABOUTME: supported documents and portable `.emend/` sidecars, and what the working tree holds.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use icu_normalizer::ComposingNormalizerBorrowed;
 
 use crate::commands::document::is_supported_document_path;
 use crate::project_files::{is_project_path_enumerable, is_user_visible, EntryKind};
@@ -19,12 +22,14 @@ pub(super) struct Scope {
     /// The project root relative to the working directory, `/`-separated, empty or ending in `/`.
     prefix: String,
     project_root: PathBuf,
+    /// Whether Git composes the names it reads from this checkout's disk.
+    composes_names: bool,
 }
 
 /// What the working tree holds inside the scope.
 #[derive(Default)]
 pub(super) struct Walk {
-    /// Regular files in scope, keyed by repository-relative path.
+    /// Regular files in scope, keyed by repository-relative path in Git's spelling.
     pub files: BTreeMap<String, PathBuf>,
     /// Paths that exist but cannot be read as a file, such as symlinks: left as the parent has them.
     opaque: BTreeSet<String>,
@@ -44,26 +49,28 @@ impl Walk {
 }
 
 impl Scope {
-    pub fn new(workdir: &Path, project_root: &Path) -> io::Result<Scope> {
+    pub fn new(workdir: &Path, project_root: &Path, composes_names: bool) -> io::Result<Scope> {
         let canonical = fs::canonicalize(project_root)?;
         let relative = canonical
             .strip_prefix(fs::canonicalize(workdir)?)
             .map_err(|_| io::Error::other("the project folder is outside its Git working tree"))?;
         let mut prefix = String::new();
+        let mut project_root = workdir.to_path_buf();
         for component in relative.components() {
             let name = component
                 .as_os_str()
                 .to_str()
                 .ok_or_else(|| io::Error::other("the project path is not valid Unicode"))?;
-            prefix.push_str(name);
+            prefix.push_str(&git_spelling(name, composes_names));
             prefix.push('/');
+            // Built on libgit2's spelling of the working tree: it cannot be relied on to take the
+            // `\\?\` form that Windows canonicalization returns.
+            project_root.push(name);
         }
-        // Built on libgit2's spelling of the working tree: it cannot be relied on to take the
-        // `\\?\` form that Windows canonicalization returns.
-        let project_root = workdir.join(&prefix);
         Ok(Scope {
             prefix,
             project_root,
+            composes_names,
         })
     }
 
@@ -95,8 +102,17 @@ impl Scope {
             .map(|(_, rest)| rest)
     }
 
-    pub fn emend_gitignore(&self) -> PathBuf {
-        self.project_root.join(SIDECAR_DIRECTORY).join(".gitignore")
+    /// The project's `.emend/.gitignore`, on disk and as a repository-relative path.
+    pub fn emend_gitignore(&self) -> (PathBuf, String) {
+        (
+            self.project_root.join(SIDECAR_DIRECTORY).join(".gitignore"),
+            format!("{}{SIDECAR_DIRECTORY}/.gitignore", self.prefix),
+        )
+    }
+
+    /// `path` as Git records it when it reads it from this checkout's disk.
+    pub fn git_spelling<'a>(&self, path: &'a str) -> Cow<'a, str> {
+        git_spelling(path, self.composes_names)
     }
 
     /// Lists the working tree's in-scope files without following any symlink.
@@ -120,7 +136,7 @@ impl Scope {
                 let Ok(name) = entry.file_name().into_string() else {
                     continue;
                 };
-                let path = format!("{prefix}{name}");
+                let path = format!("{prefix}{}", self.git_spelling(&name));
                 let kind = entry.file_type()?;
                 if kind.is_dir() {
                     let visible = is_user_visible(&name, EntryKind::Directory)
@@ -145,6 +161,20 @@ impl Scope {
             }
         }
         Ok(walk)
+    }
+}
+
+fn git_spelling(path: &str, composes: bool) -> Cow<'_, str> {
+    if !composes || path.is_ascii() {
+        return Cow::Borrowed(path);
+    }
+    let composed = ComposingNormalizerBorrowed::new_nfc().normalize(path);
+    // Git joins what macOS split. It never swaps one character for another, as normalization does
+    // for some that were never split.
+    if composed.chars().count() < path.chars().count() {
+        composed
+    } else {
+        Cow::Borrowed(path)
     }
 }
 

@@ -6,20 +6,21 @@ mod scope;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Tree};
 use sha2::{Digest, Sha256};
 
 #[doc(hidden)]
 pub use locks::Reflog;
-use locks::{Checkout, Journal, ReflogLength, BRANCH};
+use locks::{Branch, Checkout, Journal, ReflogLength, BRANCH};
 use scope::Scope;
 
 const REGULAR: u32 = 0o100644;
@@ -67,6 +68,11 @@ pub enum Deferral {
     Staged,
     /// `HEAD`, the branch or the index changed while the checkpoint was being built.
     CheckoutChanged,
+    /// A file in scope has taken the place of a folder holding something the checkpoint may not
+    /// remove, or the reverse.
+    PathCollision,
+    /// `main` is itself a symbolic ref, which publishing a checkpoint would replace.
+    SymbolicBranch,
     LinksUnsupported,
 }
 
@@ -217,7 +223,7 @@ impl MainCheckout {
             .workdir()
             .ok_or_else(|| io::Error::other("a bare repository has no checkout"))?;
         let transaction = Transaction {
-            scope: Scope::new(workdir, &self.project_root)?,
+            scope: Scope::new(workdir, &self.project_root, composes_names(&repo)?)?,
             repo: &repo,
             checkout,
             signature: Signature::new(&identity.name, &identity.email, &when)?,
@@ -230,6 +236,16 @@ impl MainCheckout {
             Err(Stop::Die) => Err(io::Error::other("checkpoint interrupted").into()),
         }
     }
+}
+
+/// Whether Git records this checkout's file names composed whatever form the disk holds, which it
+/// does only on macOS.
+fn composes_names(repo: &Repository) -> Result<bool, git2::Error> {
+    Ok(cfg!(target_os = "macos")
+        && repo
+            .config()?
+            .get_bool("core.precomposeunicode")
+            .unwrap_or(false))
 }
 
 fn checkout_of(repo: &Repository) -> Checkout {
@@ -262,22 +278,32 @@ impl Transaction<'_> {
         observer.reached(Step::HeadRead)?;
 
         // Step 2.
-        let index_bytes = read_if_present(&self.checkout.index())?;
-        let digest = index_bytes.as_deref().map(sha256);
-        let mut index = self.parse_index(index_bytes.as_deref())?;
+        let on_disk = read_index(&self.checkout.index())?;
+        let digest = on_disk.as_ref().map(|(bytes, _)| sha256(bytes));
+        let mut index = self.parse_index(on_disk.as_ref().map(|(bytes, _)| bytes.as_slice()))?;
+        if let Some((_, written)) = on_disk {
+            distrust_racy_entries(&mut index, written)?;
+        }
         let parent_commit = self.repo.find_commit(parent)?;
         let parent_tree = parent_commit.tree()?;
         let parent_files = files_of(&parent_tree)?;
         self.check_staging(&index, &parent_files)?;
         self.check_locks()?;
+        if !self.checkout.supports_links(&self.nonce)? {
+            return Err(Stop::Defer(Deferral::LinksUnsupported));
+        }
         observer.reached(Step::IndexRead)?;
 
-        // Step 3.
+        // Step 3. Its blobs are the checkpoint's first objects, and step 5 needs them flushed too.
+        enable_object_fsync()?;
         let changes = self.snapshot(&index, &parent_files, observer)?;
 
         // Step 4.
         if changes.is_empty() {
             return Ok(Checkpoint::Unchanged);
+        }
+        if displaces_another(&index, &changes) {
+            return Err(Stop::Defer(Deferral::PathCollision));
         }
         let tree_id = self.write_tree(&parent_tree, &changes)?;
         if tree_id == parent_tree.id() {
@@ -286,7 +312,6 @@ impl Transaction<'_> {
 
         // Step 5.
         let message = self.message(&changes);
-        enable_object_fsync()?;
         let commit = self.repo.commit(
             None,
             &self.signature,
@@ -299,22 +324,22 @@ impl Transaction<'_> {
 
         // Steps 6 to 10's condition on the parent. A failure here removes only this
         // checkpoint's own files.
-        let mut journal = None;
-        if let Err(stop) = self.prepare(
+        let journal = match self.prepare(
             &mut index,
             &changes,
             &head,
             digest,
             (parent, commit),
-            &mut journal,
             observer,
         ) {
-            if !matches!(stop, Stop::Die) {
-                locks::abort(&self.checkout, &self.nonce, journal.as_ref())?;
+            Ok(journal) => journal,
+            Err(stop) => {
+                if !matches!(stop, Stop::Die) {
+                    locks::abort(&self.checkout, &self.nonce)?;
+                }
+                return Err(stop);
             }
-            return Err(stop);
-        }
-        let journal = journal.ok_or_else(|| io::Error::other("the journal was not written"))?;
+        };
 
         // The rest of step 10, and steps 11 and 12. A failure here is handled as a crash.
         if let Err(stop) = self.publish(journal, (parent, commit), &message, observer) {
@@ -342,12 +367,10 @@ impl Transaction<'_> {
         if branch != BRANCH {
             return Err(Stop::Defer(Deferral::NotMain));
         }
-        match self.repo.refname_to_id(BRANCH) {
-            Ok(id) => Ok(id),
-            Err(error) if error.code() == ErrorCode::NotFound => {
-                Err(Stop::Defer(Deferral::UnbornBranch))
-            }
-            Err(error) => Err(error.into()),
+        match locks::branch(self.repo)? {
+            Branch::At(id) => Ok(id),
+            Branch::Absent => Err(Stop::Defer(Deferral::UnbornBranch)),
+            Branch::Symbolic => Err(Stop::Defer(Deferral::SymbolicBranch)),
         }
     }
 
@@ -418,30 +441,29 @@ impl Transaction<'_> {
                 .get_path(Path::new(path), 0)
                 .is_some_and(|entry| entry.flags_extended & SKIP_WORKTREE != 0)
         };
-        let mut sidecar_rules = None;
+        let sidecar_rules = self.sidecar_rules(parent)?;
         let mut changes = BTreeMap::new();
 
+        // A name committed in another spelling, by Git on another system, keeps it.
+        let committed_as: BTreeMap<_, &String> = parent
+            .keys()
+            .map(|path| (self.scope.git_spelling(path), path))
+            .collect();
+
         for (read, (path, file)) in walk.files.iter().enumerate() {
+            let path = committed_as.get(path.as_str()).copied().unwrap_or(path);
             let committed = parent.get(path);
             if skipped(path) {
                 continue;
             }
-            if self.repo.is_path_ignored(path)? {
-                // Untracked and ignored stays out, as `git add` leaves it. A tracked document is
-                // still recorded; a tracked sidecar only if `.emend/.gitignore` allows it.
-                let Some(_) = committed else { continue };
-                if let Some(sidecar) = self.scope.sidecar_path(path) {
-                    if sidecar_rules.is_none() {
-                        sidecar_rules = Some(SidecarRules::load(
-                            self.checkout.ignore_probe(&self.nonce),
-                            &self.scope.emend_gitignore(),
-                        )?);
-                    }
-                    if let Some(rules) = &sidecar_rules {
-                        if rules.ignores(sidecar)? {
-                            continue;
-                        }
-                    }
+            // Untracked and ignored stays out, as `git add` leaves it. A tracked document is still
+            // recorded; a tracked sidecar only if `.emend/.gitignore` allows it.
+            if committed.is_none() && self.repo.is_path_ignored(path)? {
+                continue;
+            }
+            if let (Some(sidecar), Some(rules)) = (self.scope.sidecar_path(path), &sidecar_rules) {
+                if rules.ignores(sidecar)? {
+                    continue;
                 }
             }
             let mode = match committed {
@@ -460,17 +482,35 @@ impl Transaction<'_> {
         }
 
         for (path, blob) in parent {
+            let spelling = self.scope.git_spelling(path);
             let is_file = blob.mode == REGULAR || blob.mode == EXECUTABLE;
             if is_file
                 && self.scope.contains(path)
-                && !walk.files.contains_key(path)
-                && !walk.is_unknown(path)
+                && !walk.files.contains_key(spelling.as_ref())
+                && !walk.is_unknown(&spelling)
                 && !skipped(path)
             {
                 changes.insert(path.clone(), None);
             }
         }
         Ok(changes)
+    }
+
+    /// The `.emend/.gitignore` on disk and the last commit's, or `None` where neither exists. An
+    /// edit or a deletion that no commit holds yet must not let a file the committed rules ignore
+    /// into this commit (TD-12).
+    fn sidecar_rules(&self, parent: &BTreeMap<String, Blob>) -> Result<Option<SidecarRules>, Stop> {
+        let (on_disk, in_tree) = self.scope.emend_gitignore();
+        let mut sources = Vec::new();
+        if let Some(blob) = parent.get(&in_tree) {
+            sources.push(self.repo.find_blob(blob.id)?.content().to_vec());
+        }
+        sources.extend(read_if_present(&on_disk)?);
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        let directory = self.checkout.ignore_probe(&self.nonce);
+        Ok(Some(SidecarRules::load(directory, &sources)?))
     }
 
     fn write_tree(
@@ -480,6 +520,9 @@ impl Transaction<'_> {
     ) -> Result<Oid, Stop> {
         let mut index = Index::new()?;
         index.read_tree(parent)?;
+        if displaces_another(&index, changes) {
+            return Err(Stop::Defer(Deferral::PathCollision));
+        }
         apply(&mut index, changes)?;
         Ok(index.write_tree_to(self.repo)?)
     }
@@ -501,7 +544,6 @@ impl Transaction<'_> {
     }
 
     /// Steps 6 to 9, and step 10's lock and condition on the parent.
-    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &self,
         index: &mut Index,
@@ -509,9 +551,8 @@ impl Transaction<'_> {
         head: &[u8],
         digest: Option<String>,
         (parent, commit): (Oid, Oid),
-        journal: &mut Option<Journal>,
         observer: &mut Observer<'_>,
-    ) -> Result<(), Stop> {
+    ) -> Result<Journal, Stop> {
         let checkout = &self.checkout;
         let index_pin = checkout.index_pin(&self.nonce);
         let head_pin = checkout.head_pin(&self.nonce);
@@ -526,7 +567,7 @@ impl Transaction<'_> {
         locks::write_synced(&ref_pin, format!("{commit}\n").as_bytes())?;
         observer.reached(Step::PinsWritten)?;
 
-        let record = journal.insert(Journal {
+        let journal = Journal {
             parent: parent.to_string(),
             commit: commit.to_string(),
             index_digest: digest.clone(),
@@ -535,8 +576,8 @@ impl Transaction<'_> {
             head_pin: locks::identity(&head_pin)?,
             ref_pin: locks::identity(&ref_pin)?,
             reflogs: Vec::new(),
-        });
-        locks::create_journal(checkout, record)?;
+        };
+        locks::create_journal(checkout, &journal)?;
         observer.reached(Step::JournalWritten)?;
 
         take_lock(&index_pin, &checkout.index_lock())?;
@@ -552,11 +593,11 @@ impl Transaction<'_> {
 
         take_lock(&ref_pin, &checkout.branch_lock())?;
         observer.reached(Step::BranchLocked)?;
-        if self.repo.refname_to_id(BRANCH)? != parent {
+        if locks::branch(self.repo)? != Branch::At(parent) {
             return Err(Stop::Defer(Deferral::CheckoutChanged));
         }
         observer.reached(Step::BranchChecked)?;
-        Ok(())
+        Ok(journal)
     }
 
     /// Step 10's reflogs and ref publication, then the index's publication and the cleanup.
@@ -659,32 +700,46 @@ fn take_lock(pin: &Path, lock: &Path) -> Result<(), Stop> {
     }
 }
 
-/// The committed `.emend/.gitignore` alone, asked through a scratch repository so that none of the
-/// author's other ignore rules answer for it.
+/// Versions of `.emend/.gitignore` alone, asked through a scratch repository so that none of the
+/// author's other ignore rules answer for them. Each version has a folder of its own there, so that
+/// none can negate another's rule.
 struct SidecarRules {
     directory: PathBuf,
     repo: Repository,
+    versions: usize,
 }
 
 impl SidecarRules {
     /// `directory` is in the Git directory, so no watcher sees it.
-    fn load(directory: PathBuf, gitignore: &Path) -> Result<SidecarRules, CheckpointError> {
+    fn load(directory: PathBuf, versions: &[Vec<u8>]) -> Result<SidecarRules, CheckpointError> {
         let repo = Repository::init(&directory)?;
-        let rules = SidecarRules { directory, repo };
+        let rules = SidecarRules {
+            directory,
+            repo,
+            versions: versions.len(),
+        };
         let mut config = rules.repo.config()?;
         config.set_str(
             "core.excludesfile",
             &rules.directory.join("no-excludes").to_string_lossy(),
         )?;
         locks::remove_if_present(&rules.repo.path().join("info").join("exclude"))?;
-        if let Some(bytes) = read_if_present(gitignore)? {
-            fs::write(rules.directory.join(".gitignore"), bytes)?;
+        for (version, bytes) in versions.iter().enumerate() {
+            let folder = rules.directory.join(version.to_string());
+            fs::create_dir(&folder)?;
+            fs::write(folder.join(".gitignore"), bytes)?;
         }
         Ok(rules)
     }
 
+    /// Whether any version ignores `sidecar`, a path inside `.emend/`.
     fn ignores(&self, sidecar: &str) -> Result<bool, git2::Error> {
-        self.repo.is_path_ignored(sidecar)
+        for version in 0..self.versions {
+            if self.repo.is_path_ignored(format!("{version}/{sidecar}"))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -704,6 +759,41 @@ fn read_if_present(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// The index file's bytes, and the second it was written.
+fn read_index(path: &Path) -> io::Result<Option<(Vec<u8>, u64)>> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let written = file
+        .metadata()?
+        .modified()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some((bytes, written)))
+}
+
+/// Has Git compare the content of each file that was modified no earlier than the second the index
+/// was `written` in. Such a file may have been edited again after it was staged with no change to
+/// its cached size and time. Git knows this from the index file's own time, which a rewrite moves
+/// on, so a rewrite records a size of zero, Git's own mark for an entry it must not trust. libgit2
+/// does this only for an index that a repository owns.
+fn distrust_racy_entries(index: &mut Index, written: u64) -> Result<(), git2::Error> {
+    // The index stores the time as an unsigned 32-bit number.
+    let racy: Vec<IndexEntry> = index
+        .iter()
+        .filter(|entry| u64::from(entry.mtime.seconds() as u32) >= written)
+        .collect();
+    for mut entry in racy {
+        entry.file_size = 0;
+        index.add(&entry)?;
+    }
+    Ok(())
+}
+
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -721,6 +811,27 @@ fn files_of(tree: &Tree<'_>) -> Result<BTreeMap<String, Blob>, git2::Error> {
             Some((String::from_utf8(entry.path).ok()?, blob))
         })
         .collect())
+}
+
+/// Whether adding a changed path would push out an entry that `changes` does not delete: a file
+/// where the path needs a folder, or files under the path itself. libgit2 drops these silently.
+fn displaces_another(index: &Index, changes: &BTreeMap<String, Option<Blob>>) -> bool {
+    let deleted = |path: &[u8]| {
+        std::str::from_utf8(path).is_ok_and(|path| matches!(changes.get(path), Some(None)))
+    };
+    let kept: BTreeSet<Vec<u8>> = index
+        .iter()
+        .map(|entry| entry.path)
+        .filter(|path| !deleted(path))
+        .collect();
+    let added = changes.iter().filter(|(_, blob)| blob.is_some());
+    added.map(|(path, _)| path).any(|path| {
+        let folder = format!("{path}/").into_bytes();
+        let inside = kept.range(folder.clone()..).next();
+        path.match_indices('/')
+            .any(|(end, _)| kept.contains(&path.as_bytes()[..end]))
+            || inside.is_some_and(|entry| entry.starts_with(&folder))
+    })
 }
 
 /// Sets each changed path in `index`, deletions first so a file can give way to a folder.
