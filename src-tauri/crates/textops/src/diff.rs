@@ -389,7 +389,7 @@ mod properties {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
+        #![proptest_config(crate::property_cases::property_config(512))]
 
         // Issue #44 acceptance, half 1: applying the edit list reproduces `new`,
         // for arbitrary old/new text (including empty, unicode, control chars).

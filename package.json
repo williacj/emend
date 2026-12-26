@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
@@ -12,6 +15,8 @@
     "tauri:shared": "node scripts/rust-launcher.mjs --shared tauri",
     "build:rust": "node scripts/rust-launcher.mjs cargo build --package emend",
     "build:rust:shared": "node scripts/rust-launcher.mjs --shared cargo build --package emend",
+    "capture:alignment": "node scripts/capture-alignment.mjs",
+    "icons:generate": "node scripts/generate-app-icons.mjs",
     "matrix:check": "node scripts/check-test-matrix.mjs",
     "scope:tests": "node scripts/scope-tests.mjs",
     "check:vitest-unhandled-errors": "node scripts/check-vitest-unhandled-errors.mjs",
@@ -23,7 +28,8 @@
     "test:scripts": "cd scripts && node --test",
     "test:scripts:ci": "npm run test:scripts -- --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./node-test-results-reporter.mjs --test-reporter-destination=stdout",
     "test:e2e": "playwright test",
-    "test:e2e:ci": "playwright test --grep-invert @quarantine"
+    "test:e2e:ci": "playwright test --grep-invert @quarantine",
+    "test:e2e:quarantined": "node scripts/run-quarantined-e2e.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.10.4",

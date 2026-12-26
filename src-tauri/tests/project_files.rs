@@ -508,7 +508,7 @@ fn deep_paths_and_a_near_windows_limit_relative_path_remain_hierarchical() {
         "fixture should exercise a near-260-character relative path"
     );
     assert_eq!(entry(&snapshot.entries, &relative).kind, EntryKind::File);
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     assert!(entry(&snapshot.entries, &relative)
         .platform_file_id
         .is_some());
@@ -963,7 +963,7 @@ fn an_ordinary_publication_failure_preserves_the_buffer_and_missing_target() {
     );
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn the_real_platform_adapter_retains_file_and_directory_identity_across_a_rename() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -996,7 +996,7 @@ fn the_real_platform_adapter_retains_file_and_directory_identity_across_a_rename
     );
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn the_real_platform_adapter_exposes_hard_links_as_duplicate_identity() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -1012,6 +1012,60 @@ fn the_real_platform_adapter_exposes_hard_links_as_duplicate_identity() {
     assert!(entry(&snapshot.entries, "draft.md")
         .platform_file_id
         .is_some());
+}
+
+/// ext4 hands a new file the inode number a just-deleted file held, so `(device, inode)` alone
+/// would call the two one object. The replacement lands by rename, as an editor's atomic save does,
+/// so the native evidence a move needs is present and only identity can refuse it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_file_reusing_a_deleted_files_inode_is_not_reported_as_its_move() {
+    use std::os::unix::fs::MetadataExt;
+
+    // On the checkout's own filesystem: the system temp directory is often tmpfs, which never
+    // reuses an inode number and so would not exercise the case.
+    let dir = tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let files = ProjectFiles::new(dir.path());
+    let inode = |name: &str| fs::metadata(dir.path().join(name)).unwrap().ino();
+    let mut reused = false;
+    // Anything else on this filesystem may take a freed inode first, so one attempt can miss.
+    for attempt in 0..100 {
+        let deleted = format!("deleted-{attempt}.md");
+        let created = format!("created-{attempt}.md");
+        fs::write(dir.path().join(&deleted), "the deleted document\n").unwrap();
+        files.refresh().unwrap();
+        let freed = inode(&deleted);
+        fs::remove_file(dir.path().join(&deleted)).unwrap();
+        fs::write(dir.path().join("save.tmp"), "an unrelated document\n").unwrap();
+        reused = inode("save.tmp") == freed;
+        fs::rename(dir.path().join("save.tmp"), dir.path().join(&created)).unwrap();
+
+        let snapshot = files
+            .refresh_with_events(vec![rename_event(NativeRenameMode::To, &[&created])])
+            .unwrap();
+
+        assert_eq!(snapshot.moves, Vec::new(), "inode reused: {reused}");
+        if reused {
+            break;
+        }
+    }
+    // Some filesystems never reuse an inode number. ext4 does, so there the case must have run.
+    assert!(
+        reused || !is_on_ext4(dir.path()),
+        "the reused-inode case never occurred"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn is_on_ext4(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `statfs` is plain data, so all-zero is a valid value for the call to overwrite.
+    let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is NUL-terminated and `stats` is a writable `statfs`.
+    assert_eq!(unsafe { libc::statfs(path.as_ptr(), &mut stats) }, 0);
+    stats.f_type == libc::EXT4_SUPER_MAGIC
 }
 
 struct InjectedFailureStore {

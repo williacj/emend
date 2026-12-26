@@ -55,7 +55,8 @@ test('every hosted suite step runs on both legs and after an earlier suite fails
   const suites = job(readFileSync(WORKFLOW_PATH, 'utf8'), 'suites');
   // bash runs with `-eo pipefail`, which is what makes `cargo test 2>&1 | tee` fail on a test failure.
   assert.match(suites, /\n    defaults:\n      run:\n        shell: bash\n/);
-  assert.doesNotMatch(suites, /\n    if:/);
+  // The job-level condition only keeps it running when the selection job fails.
+  assert.deepEqual(suites.match(/^    if:.*$/gm), ['    if: ${{ !cancelled() }}']);
 
   const steps = suites.split(/\n(?=      - (?:name|uses):)/).slice(1);
   const names = steps.map((step) => step.match(/- name: (.*)/)?.[1] ?? step.match(/- uses: (\S+)/)[1]);
@@ -66,10 +67,12 @@ test('every hosted suite step runs on both legs and after an earlier suite fails
   assert.equal(names[first - 1], 'Install dependencies');
   assert.match(steps[first - 1], /\n        id: deps\n/);
   assert.doesNotMatch(steps[first - 1], /^\s+if:/m);
-  // Any other condition could skip a suite on one OS, which reading both legs together cannot see.
+  // Only the suite's own selection may join setup success. Any other condition could skip a suite on
+  // one OS, which reading both legs together cannot see.
   for (const step of steps.slice(first, last + 1)) {
     const conditions = step.match(/^\s+if:.*$/gm)?.map((line) => line.trim());
-    assert.deepEqual(conditions, ["if: ${{ !cancelled() && steps.deps.outcome == 'success' }}"], step.split('\n')[0]);
+    assert.equal(conditions?.length, 1, step.split('\n')[0]);
+    assert.match(conditions[0], /^if: \$\{\{ !cancelled\(\) && steps\.deps\.outcome == 'success' && needs\.select\.outputs\.(rust|tooling|frontend|e2e) != 'false' \}\}$/);
   }
   assert.deepEqual(names.slice(first, last + 1), [
     'tooling self-test',
@@ -83,10 +86,25 @@ test('every hosted suite step runs on both legs and after an earlier suite fails
   ]);
 });
 
+test('a required hosted job checks the repo-skill alias on every run (#126)', () => {
+  // `Test-matrix traceability` is a check the main ruleset requires. It runs on Ubuntu, where Git
+  // checks `.agents/skills` out as the symlink the check expects.
+  const block = job(readFileSync(WORKFLOW_PATH, 'utf8'), 'test-matrix');
+  assert.match(block, /^    name: Test-matrix traceability$/m);
+  assert.match(block, /^    runs-on: ubuntu-latest$/m);
+
+  const step = namedStep(block, 'Validate the repo-skill alias')?.[1];
+  assert.ok(step, 'expected the repo-skill alias step');
+  assert.match(step, /^        run: npm run check:repo-skills$/m);
+  // Neither the job nor the step may be skipped or allowed to fail.
+  assert.doesNotMatch(block, /^    if:|continue-on-error/m);
+  assert.doesNotMatch(step, /^        if:/m);
+});
+
 test('the hosted execution check reads both legs together and fails when a leg did not pass (williacj/emend#8)', () => {
   const evidence = job(readFileSync(WORKFLOW_PATH, 'utf8'), 'matrix-evidence');
 
-  assert.match(evidence, /needs: suites/);
+  assert.match(evidence, /needs: \[select, suites\]/);
   // A job skipped because a leg failed would read as passing, so this job always runs and fails.
   assert.match(evidence, /\n    if: \$\{\{ !cancelled\(\) \}\}/);
   const guard = evidence.match(/- name: Require both Suites legs to pass\n([\s\S]*?)(?=\n\s+- (?:name|uses):|$)/)?.[1];
@@ -94,25 +112,10 @@ test('the hosted execution check reads both legs together and fails when a leg d
   assert.match(guard, /if: \$\{\{ needs\.suites\.result != 'success' \}\}/);
   assert.match(guard, /exit 1/);
 
-  // Every kind from every leg, so a suite that stops producing results on one OS fails here even
-  // though the other leg's results would still satisfy each row.
-  const presence = evidence.match(/- name: Require every suite's results from both legs\n([\s\S]*?)(?=\n\s+- (?:name|uses):|$)/)?.[1];
-  assert.ok(presence, 'expected the per-leg presence check');
-  assert.match(presence, /for label in windows macos; do/);
-  for (const file of ['node-scripts-$label.jsonl', 'vitest-$label.json', 'rust-$label.txt', 'e2e-$label.json']) {
-    assert.ok(presence.includes(`"${file}"`), file);
-  }
-  assert.match(presence, /\[ ! -s "\$dir\/\$file" \]/);
-  assert.match(presence, /exit "\$missing"/);
-  assert.ok(evidence.indexOf('Require every suite') < evidence.indexOf('node scripts/check-test-matrix.mjs'));
-
   assert.match(evidence, /pattern: matrix-results-\*/);
   assert.match(evidence, /merge-multiple: true/);
-  const check = evidence.match(/node scripts\/check-test-matrix\.mjs[^\n]*/)?.[0];
-  assert.ok(check, 'expected the execution check');
-  assert.match(check, /--artifacts "\$RUNNER_TEMP\/matrix-results"/);
-  // Enforced: vitest and e2e. rust and node stay observed: widening the gate is the owner's call (#2234).
-  assert.match(check, /--require-kinds vitest,e2e$/);
+  // Per-leg presence and the enforced kinds are the script's, tested in ci-suite-selection.test.mjs.
+  assert.match(evidence, /run: node scripts\/ci-suite-selection\.mjs evidence --artifacts "\$RUNNER_TEMP\/matrix-results"/);
 });
 
 test('hosted Lint pins one Rust toolchain with rustfmt and clippy, then enforces both checks (#817)', () => {
@@ -155,7 +158,7 @@ test('the Windows Suites leg runs default-feature workspace tests, CPAL capture 
   // Windows provisions verified CMake and libclang before Cargo compiles Whisper.
   const provision = suites.indexOf('- name: Provision Windows Whisper tools');
   assert.ok(provision > 0 && provision < suites.indexOf('- name: Cargo test'));
-  assert.match(suites, /if: matrix\.os == 'windows-latest'\n\s+shell: pwsh\n\s+run: \.\/scripts\/provision-whisper-windows\.ps1/);
+  assert.match(suites, /if: matrix\.os == 'windows-latest' && \([^\n]*\)\n\s+shell: pwsh\n\s+run: \.\/scripts\/provision-whisper-windows\.ps1/);
 });
 
 test('hosted CI checks every pull request and push to main, read-only, with every job bounded (williacj/emend#9)', () => {
@@ -180,7 +183,7 @@ test('rustfmt keeps its Ubuntu Lint leg, so the format check cannot silently sto
   assert.match(lint, /os: \[macos-latest, windows-latest, ubuntu-latest\]/);
   const fmt = lint.match(/- name: Rust fmt check\n([\s\S]*?)(?=\n\s+- name:|$)/)?.[1];
   assert.ok(fmt, 'expected the fmt step');
-  assert.match(fmt, /if: matrix\.os == 'ubuntu-latest'/);
+  assert.match(fmt, /if: matrix\.os == 'ubuntu-latest' && needs\.select\.outputs\.lint != 'false'$/m);
 });
 
 test('test:scripts uses no shell glob, so node:test discovery works the same through cmd.exe on Windows (#388)', () => {

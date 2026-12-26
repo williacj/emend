@@ -378,8 +378,11 @@ export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
    * focus/scroll (the whole point of following a deep link), not a caret-steal to guard against.
    */
   focusAnchor(anchor: Anchor): Promise<boolean>;
-  /** Reveals a comment's live anchor without moving the current editor selection or focus. */
-  revealCommentThread(thread: Pick<CommentThread, "id" | "anchor" | "withdrawn_at">, isCurrent?: () => boolean): Promise<boolean>;
+  /**
+   * Reveals a comment's live anchor without moving the current editor selection or focus.
+   * `null` means no editor view is mounted yet.
+   */
+  revealCommentThread(thread: Pick<CommentThread, "id" | "anchor" | "withdrawn_at">, isCurrent?: () => boolean): Promise<boolean | null>;
   /** Focuses an already-live tracked change by its stable ID, without deciding it. */
   focusChange(changeId: string): boolean;
 }

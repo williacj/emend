@@ -111,6 +111,36 @@ fn one_real_native_write_reaches_both_the_watchdog_and_an_automatic_project_file
     );
 }
 
+/// TD-18 over the production aggregate: a real rename, announced by the real watcher and matched by
+/// the platform's own file identity, is published as a move of that file.
+#[test]
+fn a_real_rename_inside_an_open_project_is_published_as_a_move() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("draft.md"), "# Draft\n").unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let project = OpenProject::open(dir.path(), observing(&recorder)).unwrap();
+    project.project_files().refresh().unwrap();
+
+    std::fs::rename(dir.path().join("draft.md"), dir.path().join("renamed.md")).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let moved = loop {
+        let published = recorder.refreshed.lock().unwrap();
+        if let Some(movement) = published.iter().find_map(|snapshot| snapshot.moves.first()) {
+            break movement.clone();
+        }
+        drop(published);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the rename to be published as a move"
+        );
+        std::thread::yield_now();
+    };
+
+    assert_eq!(moved.old_path, "draft.md");
+    assert_eq!(moved.new_path, "renamed.md");
+}
+
 /// TD-17 (c): the tool boundary and the watchdog read one union. A doc that enters the protected
 /// set *after* the server is already serving is reported protected at the next tool call — no
 /// rebind, no restart. This is what #414's design premise needs and what #497's producers will

@@ -1,5 +1,5 @@
-<!-- ABOUTME: Catalog + provenance of the Emend sidecar JSON Schemas (comment events, track-changes attribution, doc identity). -->
-<!-- ABOUTME: The FR-X-8 portability contract for `.emend/` (TD-4); validated by the `store::schema` conformance module (test-plan §3 stores). -->
+ABOUTME: Catalog + provenance of the Emend sidecar JSON Schemas (comment events, track-changes attribution, doc identity).
+ABOUTME: The FR-X-8 portability contract for `.emend/` (TD-4); validated by the `store::schema` conformance module (test-plan §3 stores).
 
 # Sidecar schemas
 
@@ -21,10 +21,15 @@ revision of the contract that particular value was written under.
 
 | File | What it validates | On disk |
 |---|---|---|
-| `comment-event.schema.json` | One line of a comment event log | `.emend/comments/<doc-hash>/<author>.jsonl` — one JSONL file per document per author, append-only |
-| `change-record.schema.json` | One track-changes attribution record | `.emend/changes/<doc-hash>.json` — a single JSON object per document, keyed by change id: `{"<change-id>": ChangeRecord, ...}`; each value conforms to this schema |
+| `comment-event.schema.json` | One line of a comment event log | `.emend/comments/<document-uuid>/<author>.jsonl` — one JSONL file per document per author, append-only |
+| `change-record.schema.json` | One track-changes attribution record | `.emend/changes/<document-uuid>.json` — a single JSON object per document, keyed by change id: `{"<change-id>": ChangeRecord, ...}`; each value conforms to this schema |
 | `docs-map.schema.json` | The whole document-identity map file | `.emend/docs.json` — one file per project, mapping a per-doc UUID to its current project-relative path |
+| `conversation-event.schema.json` | One line of a conversation event log; `conversations.md` documents the layout, file naming and event types | `.emend/conversations/<conversation-id>/<author>-<device-id>.jsonl` — one JSONL file per conversation per writing device, append-only (FR-CONV-8, TD-4 amended #94) |
 | `project-config.schema.json` | The whole project-config override file | `.emend/config.json` — one file per project, overriding the `skills/` module's discovery defaults (FR-SKILL-5); optional, degrades to the ratified defaults when absent/unreadable/malformed (FR-X-5) |
+
+In the paths above, `<document-uuid>` is the document's UUID from
+`.emend/docs.json`. It is not derived from the document's path or content, so a
+rename or move updates only that map.
 
 ## Grounding & drift tolerance
 
@@ -36,6 +41,13 @@ revision of the contract that particular value was written under.
   whole log. A *known* `type` is checked for its load-bearing fields, including
   that `parent_id` is present and non-null for every type except `create` (the
   one that starts a new thread).
+- **`conversation-event.schema.json` is drift-tolerant in the same way.** An
+  unrecognized `type` validates on its envelope alone (`schema_version`, `id`,
+  `parent_id`, `author`, `device`, `timestamp`, `type`), because the
+  conversation fold also skips unknown event kinds (TD-4 amended #94). A known
+  `type` is checked for its fields. This build has no producer yet, so
+  `store::schema` gains its variant with the card that first writes a
+  conversation record.
 - **`publish` is durable evidence of review visibility (D20/J10).** It names a
   root comment in `parent_id` and is appended by review sync when that root
   reaches an external audience. Its effect is permanent: withdrawing the root
@@ -45,9 +57,36 @@ revision of the contract that particular value was written under.
   skips `publish` can omit that placeholder; a reader that skips `withdraw`
   instead may still show the original body. The append-only log retains both
   facts for readers that understand them.
+- **A reader that skips `withdraw` and `revise` shows the original words
+  (D24, FR-CMT-11).** Skipping `withdraw` shows a withdrawn comment or reply as
+  live, and skipping `revise` shows a revised one at its original body.
+- **A reader that skips `dismiss` shows a dismissed thread as still open
+  (D25, TD-32).** Where the log also resolves the thread, by a `resolve` written
+  at the same time on another machine or by accepted linked changes, that reader
+  can show the thread as resolved instead. It skips `dismissal_note` as well, so
+  it shows no note. `schema_version` does not change: both are new `type`
+  values, which a reader is already required to skip (TD-21 ruling 1).
+  This build has no producer yet, so `store::comments` gains the two variants
+  with the card that first writes them.
+- **A dismissal's `author` need not be the thread's author (FR-CMT-14, TD-32).**
+  `dismiss` records a reader's judgment of someone else's words and changes none
+  of them, so the same-author rule below does not apply to it, to
+  `dismissal_note` or to `reopen`.
+- **A thread has one closure outcome or none (FR-CMT-15, TD-32).** A `resolve`
+  or `dismiss` that the fold applies while a linked change is undecided is
+  skipped. A decision that leaves every linked change decided and at least one
+  accepted also closes the thread, as resolved. The latest closure in
+  fold order is the outcome, until a `reopen`, a newly linked change or a
+  rejection ends it. A thread whose root is withdrawn is never read as closed.
+- **The same-author rule is a convergence rule, not an authenticity check
+  (TD-21 ruling 3).** A `revise` or `withdraw` whose `author` differs from its
+  target's author is skipped by the fold, so every reader reaches the same
+  thread state. It authenticates nothing: `author` is a self-asserted string,
+  Emend signs no comment event, and the trust boundary is write access to the
+  repository (`docs/tech-design.md` §3.2b).
 - **The app's own author value is `emend`.** An event the app records as a
   system-observed fact, not an action a person or the agent took, carries
-  `author: "emend"` and lands in `.emend/comments/<doc-hash>/emend.jsonl`.
+  `author: "emend"` and lands in `.emend/comments/<document-uuid>/emend.jsonl`.
   Today that is the `address_failed` the app appends at load for an
   "Address with AI" run that no longer exists. Under TD-29 nothing reads a
   pre-rename `.cowrite/`, so no event with the old author value is ever folded.
@@ -58,6 +97,20 @@ revision of the contract that particular value was written under.
   CriticMarkup marker live in the document is the source of truth for *what*
   changed (TD-2); this schema only records *who* changed it and how it's
   grouped/noted.
+- **`change-record.schema.json`'s `outcome` keeps a decided change's verdict**
+  (FR-AGENT-9, TD-1 amendment #92, proposed). Accepting or rejecting a change
+  removes its marker from the document, so for a change that belongs to no
+  thread this field is the only record of which way it went. Emend writes it
+  only when it saves the document, in three steps: `null` to every record whose
+  stored value the save changes, then the document, then each `accepted` or
+  `rejected` that document implies. So a stored decision always describes the
+  document on disk, even after an undo, an opposite decision or a crash. A
+  `null` field means undecided or not yet confirmed by a save. An absent field
+  means no save since the field existed has touched the record. A live marker
+  that joins the record outranks the field, so a reader never treats a change
+  whose marker is still in the file as decided. The field is
+  optional and additive, so `schema_version` does not change: an older reader
+  ignores it and loses no attribution fact.
 - **`docs-map.schema.json`'s real producer/consumer is `store::docs_map`**
   (P2a-10, `src-tauri/src/store/docs_map.rs`), wrapped by the sidecar store
   service (`store::service::SidecarStore`) that owns the doc-identity

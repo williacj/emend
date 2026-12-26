@@ -10,6 +10,8 @@ pub mod diff;
 pub mod display;
 pub mod document;
 pub mod normalize;
+#[cfg(test)]
+mod property_cases;
 pub mod reanchor;
 pub mod rebase;
 pub mod revision;

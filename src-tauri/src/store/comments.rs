@@ -11,7 +11,7 @@ use textops::Anchor;
 /// job; this module only needs the field to exist on every event.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// One line of a `.emend/comments/<doc-hash>/<author>.jsonl` event log (TD-4).
+/// One line of a `.emend/comments/<document-uuid>/<author>.jsonl` event log (TD-4).
 ///
 /// Append-only: an author's own file only ever grows. `id` is a globally unique
 /// token the caller mints (this module doesn't generate them — a UUID/ULID from the
@@ -1376,6 +1376,35 @@ mod conformance_tests {
         let mut missing_parent = serde_json::to_value(event).unwrap();
         missing_parent.as_object_mut().unwrap().remove("parent_id");
         assert!(!is_valid(Schema::CommentEvent, &missing_parent));
+    }
+
+    #[test]
+    fn dismissal_events_require_their_published_fields() {
+        // Raw JSON, because this build has no writer for either type yet: the schema is the
+        // contract its first writer binds to (TD-32).
+        let dismiss = serde_json::json!({
+            "schema_version": 1, "id": "d1", "parent_id": "c1",
+            "author": "alice", "timestamp": 2, "type": "dismiss"
+        });
+        let note = serde_json::json!({
+            "schema_version": 1, "id": "n1", "parent_id": "d1",
+            "author": "alice", "timestamp": 3, "type": "dismissal_note", "body": "Not an error."
+        });
+        for event in [&dismiss, &note] {
+            assert!(is_valid(Schema::CommentEvent, event));
+            let mut missing_parent = event.clone();
+            missing_parent.as_object_mut().unwrap().remove("parent_id");
+            assert!(!is_valid(Schema::CommentEvent, &missing_parent));
+            let mut null_parent = event.clone();
+            null_parent["parent_id"] = serde_json::Value::Null;
+            assert!(!is_valid(Schema::CommentEvent, &null_parent));
+        }
+        let mut missing_body = note.clone();
+        missing_body.as_object_mut().unwrap().remove("body");
+        assert!(!is_valid(Schema::CommentEvent, &missing_body));
+        let mut empty_body = note;
+        empty_body["body"] = "".into();
+        assert!(!is_valid(Schema::CommentEvent, &empty_body));
     }
 
     #[test]
@@ -2900,7 +2929,7 @@ mod fold_properties {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
+        #![proptest_config(crate::property_cases::property_config(512))]
 
         // fold never panics on arbitrary (including malformed/dangling/cyclic-ish)
         // input — the whole point of buffer-until-parent + unknown-skip is that

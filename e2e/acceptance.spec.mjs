@@ -2364,6 +2364,10 @@ test.describe("P2a-2 walking skeleton", () => {
 
       for (const width of [825, 760]) {
         await page.setViewportSize({ width, height: 900 });
+        // The wider bar already shows the overflow button, so its visibility says nothing about
+        // this width. Neither narrow column has room for a trailing item: wait for the bar's
+        // re-measure to have moved them all into overflow before reading geometry.
+        await expect(status.locator(".document-status-bar__trailing-item")).toHaveCount(0);
         await expect(status.getByRole("button", { name: "More document status" })).toBeVisible();
         const geometry = await status.evaluate((bar) => {
           const leading = bar.querySelector(".document-status-bar__leading");
@@ -5954,11 +5958,11 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     await expect(page.getByText("Autosave paused — file missing")).toBeVisible();
     await expect(rail.getByRole("treeitem", { name: "notes.md" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Missing on disk: notes\.md/ })).toBeVisible();
-    // macOS has no qualifying confinement adapter by design (TD-18), so Recreate is absent there.
-    if (process.platform === "darwin") {
-      await expect(page.getByRole("button", { name: "Recreate" })).toHaveCount(0);
-    } else {
+    // Recreate is capability-gated (J2) and only Windows has a confinement adapter (TD-18).
+    if (process.platform === "win32") {
       await expect(page.getByRole("button", { name: "Recreate" })).toBeVisible();
+    } else {
+      await expect(page.getByRole("button", { name: "Recreate" })).toHaveCount(0);
     }
 
     // Editing stays safe in memory, and nothing recreates the absent path behind the user's back.

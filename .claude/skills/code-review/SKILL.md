@@ -3,9 +3,8 @@ name: code-review
 description: Judge a change against a card's acceptance and return a verdict. Use when reviewing a pull request, branch or diff as a judge, before every merge, and when ruling on whether an acceptance covered what its card asked.
 ---
 
-ABOUTME: The review procedure a judge runs: read the acceptance, read the work, run the
-repository's own verification, sweep the constitution lenses and then for ordinary defects, rule
-on every acceptance item, and return one of the three verdicts.
+ABOUTME: The review procedure a judge runs: read the acceptance, read the work, run the repository's own verification, sweep
+the constitution lenses and then for ordinary defects, rule on every acceptance item, and return one of the three verdicts.
 
 # Code review
 
@@ -57,11 +56,11 @@ maker's, not yours. Maker reports are context, never proof; read the acceptance 
 implementation.
 
 **What your sandbox cannot run.** The Codex sandbox on macOS blocks exactly this, measured on
-#80:
+#80 and, for the three integration tests, on #105:
 
 - `npm run test:e2e`, because Chromium cannot start;
-- in `cargo test --workspace`, these ten file-watch, settings-publication and second-instance
-  tests, and no others:
+- in `cargo test --workspace`, these thirteen file-watch, settings-publication, second-instance
+  and OS-lock tests, and no others:
   - `store::settings::io_tests::a_patch_in_one_service_is_published_by_another_service_watching_the_shared_file`
   - `store::settings::io_tests::service_keeps_an_initial_load_failure_honest_until_a_valid_replacement`
   - `store::settings::io_tests::service_watches_a_valid_external_replacement_and_retains_last_good_on_invalid_input`
@@ -72,6 +71,19 @@ implementation.
   - `agent::watchdog::watchdog_tests::a_real_rename_reaches_the_project_files_sink_as_rename_class_evidence`
   - `agent::watchdog::watchdog_tests::one_real_native_notification_reaches_both_the_watchdog_and_the_project_files_sink`
   - `agent::watchdog::watchdog_tests::the_real_doc_watcher_advances_an_out_of_run_write_baseline`
+  - `one_real_native_write_reaches_both_the_watchdog_and_an_automatic_project_files_refresh`, in
+    the `open_project` target (`src-tauri/tests/open_project.rs`): it waits for a real native
+    file event, which the sandbox never delivers;
+  - `a_real_owner_process_takes_the_os_lock_and_answers_the_request`, in the
+    `project_routing_rendezvous` target (`src-tauri/tests/project_routing_rendezvous.rs`): it
+    needs a real OS lock and native watching between two processes, and ends `DeadlineExpired`
+    in the sandbox;
+  - `automatic_project_files_events_cross_d23_with_the_tauri_event_name`, in the test-driver
+    crate's `http` target (`src-tauri/crates/test-driver/tests/http.rs`): it needs the same real
+    native write, and the sandbox announces no transitions.
+
+  The last three are integration-test targets. A library failure stops `cargo test --workspace`
+  before it reaches them, so run it with `--no-fail-fast` to see every target's result.
 
 No judge runs on Windows. For that list and for Windows, and nothing else, take the result from
 the pull request's own CI. Any other local failure, an `Operation not permitted` included, is
@@ -80,25 +92,39 @@ investigated as possibly the work's, and is never skipped as the sandbox's.
 **Taking a result from CI.** CI is the forge's own run, not the maker's report, so it counts as
 evidence where a maker's report does not. A failed check is evidence, as a failed local run is.
 Where you take any result from CI, the head you rule on needs every check the "main" ruleset
-requires, which `gh api repos/williacj/emend/rulesets` lists, to have passed. Today those are:
+requires, except `rigger/gate`, to have passed. `gh api repos/williacj/emend/rulesets/27139015`
+lists them. `rigger/gate` waits for the judges' verdicts, yours included, so it need not have
+passed. Its failure is not evidence about the work. Today the others are:
 
 - `Lint (macos-latest)`, `Lint (ubuntu-latest)` and `Lint (windows-latest)`;
-- `Suites (macos-latest)` and `Suites (windows-latest)`, which run the suites;
+- `Suites (macos-latest)` and `Suites (windows-latest)`, which run the suites the run selected;
 - `Unsigned app build (macos-latest)` and `Unsigned app build (windows-latest)`;
 - `Test-matrix traceability`;
-- `Test-matrix execution evidence`, which proves each suite ran.
+- `Test-matrix execution evidence`, which proves each selected suite ran on both
+  systems.
 
-Only `Benchmark (stub)` may be `skipping`. A check that is `cancelled`, `pending`, `skipping` or
-missing is not a pass.
+Only `Benchmark (stub)` may be `skipping`. For any other check these rules need, `cancelled`,
+`pending`, `skipping` or missing is not a pass.
 
 1. **Wait for CI to finish.** `gh pr checks <number> --watch` waits for the checks that exist.
    `Test-matrix execution evidence` appears only once both `Suites` checks finish, so the watch can
    end before it exists. While any check is pending, `gh pr checks` exits 8, which is not an
-   error. If the watch ends or times out before every required check has completed, run it again,
-   or poll `gh pr view <number> --json headRefOid,statusCheckRollup`, until all of them complete.
+   error. If the watch ends or times out before every required check except `rigger/gate` has
+   completed, run it again, or poll `gh pr view <number> --json headRefOid,statusCheckRollup`,
+   until all of them complete.
 2. **Read the head and the results together.** After the wait, read both in one call:
    `gh pr view <number> --json headRefOid,statusCheckRollup`. `headRefOid` must equal the head you
    rule on. A result read for a newer head never counts for an older one.
+
+3. **Read which suites the run selected.** A run selects its suites as `docs/test-plan.md` §8b
+   says, and a required check passes even where nothing was selected for it. So a passed `Suites`
+   check is evidence only for the suites that run selected, and a passed `Lint` or
+   `Unsigned app build` check is evidence only where the run selected that job's work. The
+   `Select suites` job of the same run lists each suite as `selected` or `not selected` under
+   "Suite selection", in its summary and its log (`gh run view --job <job-id> --log`), and its log
+   then prints `lint=` and `build=` as `true` or `false`.
+4. **A suite the run did not select is not proven by it.** Where you need that suite, run it
+   yourself.
 
 Record which suites you ran locally and which you took from CI, naming each check and its
 result. Record exactly which required command you neither ran nor took from CI, and why. A check
@@ -133,7 +159,7 @@ any Critical invariant or constitution violation block merge.
 | Document | The lens asks |
 |---|---|
 | `CLAUDE.md`, non-negotiable invariants | Does the change put a serializer between view and file, make anything on disk unportable or undocumented, deliver an agent change to a protected document other than as an atomic tracked change through the MCP contract, store a secret outside the OS keychain or send traffic from outside the Rust backend, or show git to the user? |
-| `docs/functional-spec.md` | Does the behaviour still meet every D# and FR-* it touches, and does it add behaviour no requirement records? |
+| `docs/functional-spec.md` | Does the behaviour still meet every D# and FR-* it touches, and does it add behaviour no requirement records? Where the change adds or amends an FR-* entry, does the entry state only what must be true, with its reasons in the cited D# or TD-# row's notes column and its open items in §5 (the `spec-style` skill's rule 4)? |
 | `docs/ux-design.md` | Does each state and flow the change reaches match its journey (J#) and state inventory? Does it build behaviour a mock implies but `ux-design.md` does not record? |
 | `docs/tech-design.md` | Is the code where §3.1 says it lives, and does it keep every TD-# contract it touches? |
 | `docs/test-plan.md` | Are the properties P1–P6 and the substitution discipline (§7b) still held, and does every FR the change touches still have named tests in `docs/test-matrix.md`? |
@@ -141,6 +167,11 @@ any Critical invariant or constitution violation block merge.
 
 Then the rules that bind every change in this repository, whatever it touches:
 
+- **Recorded decisions.** Does the change alter a D#, FR-*, J# or TD-#? That is in scope when the
+  card's acceptance asks for it and the pull request carries its log entry in the owning document
+  (`CLAUDE.md`, "Cards and Rigger", "Judged"). An asked-for change with no such entry leaves its
+  acceptance item unmet. A change the acceptance did not ask for leaves the item it falls under
+  unmet, or is `critical` where only the owner can resolve it.
 - **Placement and boundaries.** Is the code where `docs/tech-design.md` §3.1 says it lives, and
   does it reach through a boundary for something two layers down?
 - **Test-first evidence.** Is there a test, does it discriminate as the `tdd` skill's "Make the

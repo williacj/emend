@@ -51,11 +51,11 @@ fn no_socket_is_read_through_a_duplicated_handle() {
     );
 }
 
-/// Permit only the retained-file-descriptor probe in the tab writer's tests. Replacing one exact
+/// Permit only the retained-file-descriptor probe the lock-release tests share. Replacing one exact
 /// typed function keeps any other clone in that same file visible to the unconditional scan.
 fn contains_handle_clone(path: &Path, source: &str) -> bool {
     let source = strip_comments(source);
-    let source = if path == manifest_dir().join("src/commands/tabs.rs") {
+    let source = if path == manifest_dir().join("src/test_support.rs") {
         source.replacen(&file_lease_probe(), "", 1)
     } else {
         source
@@ -65,14 +65,14 @@ fn contains_handle_clone(path: &Path, source: &str) -> bool {
 
 fn file_lease_probe() -> String {
     format!(
-        "    fn retain_lease_descriptor(lease: &std::fs::File) -> std::fs::File {{\n        lease.{}().unwrap()\n    }}",
+        "pub fn retain_lease_descriptor(lease: &std::fs::File) -> std::fs::File {{\n    lease.{}().unwrap()\n}}",
         banned_call()
     )
 }
 
 #[test]
 fn the_file_lease_probe_does_not_exempt_other_handle_clones() {
-    let path = manifest_dir().join("src/commands/tabs.rs");
+    let path = manifest_dir().join("src/test_support.rs");
     let probe = file_lease_probe();
     assert!(!contains_handle_clone(&path, &probe));
     let extra = format!(

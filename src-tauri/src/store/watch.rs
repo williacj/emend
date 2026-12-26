@@ -13,11 +13,13 @@
 //! [`SidecarChange`]s a caller can match on (which doc, which kind of sidecar).
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
 
+use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use uuid::Uuid;
 
@@ -48,7 +50,9 @@ pub struct SidecarChange {
 /// A live watch on one project's `.emend/` directory. Dropping this stops the watch (the
 /// underlying `notify` watcher is torn down with it).
 pub struct SidecarWatcher {
-    _watcher: RecommendedWatcher,
+    /// The only strong reference: the event thread holds a weak one, so dropping this tears the
+    /// native watch down and so ends the thread.
+    _watcher: Arc<Mutex<RecommendedWatcher>>,
     changes: Receiver<SidecarChange>,
 }
 
@@ -59,6 +63,9 @@ impl SidecarWatcher {
         let (raw_tx, raw_rx) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(raw_tx)?;
         watcher.watch(emend_dir, RecursiveMode::Recursive)?;
+        let watcher = Arc::new(Mutex::new(watcher));
+        let native = Arc::downgrade(&watcher);
+        let root = emend_dir.canonicalize()?;
 
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -70,10 +77,23 @@ impl SidecarWatcher {
                 if matches!(event.kind, EventKind::Access(_)) {
                     continue;
                 }
+                let may_bring_a_directory = matches!(
+                    event.kind,
+                    EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+                );
                 for path in event.paths {
-                    if let Some(change) = classify(&path) {
-                        if tx.send(change).is_err() {
-                            return; // no subscriber left — stop the background thread
+                    if !send_change(&tx, &path) {
+                        return; // no subscriber left — stop the background thread
+                    }
+                    // The root is exempt: macOS can report it as new just after the watch starts,
+                    // and everything already under it predates the watch.
+                    if may_bring_a_directory
+                        && is_directory(&path)
+                        && path.canonicalize().is_ok_and(|found| found != root)
+                    {
+                        watch_new_directory(&native, &path);
+                        if !send_files_under(&tx, &path) {
+                            return;
                         }
                     }
                 }
@@ -90,6 +110,49 @@ impl SidecarWatcher {
     pub fn recv_timeout(&self, timeout: Duration) -> Result<SidecarChange, RecvTimeoutError> {
         self.changes.recv_timeout(timeout)
     }
+}
+
+/// Sends the change `path` classifies to; `false` once no subscriber is left.
+fn send_change(tx: &Sender<SidecarChange>, path: &Path) -> bool {
+    classify(path).is_none_or(|change| tx.send(change).is_ok())
+}
+
+fn is_directory(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// inotify watches one directory at a time, so a new directory's watch is installed some time after
+/// the directory exists, and possibly after its event reaches us. This returns once the watch is in
+/// place, so a listing made afterwards and the events that follow leave no gap between them. The
+/// other platforms watch a whole tree natively.
+fn watch_new_directory(native: &Weak<Mutex<RecommendedWatcher>>, directory: &Path) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let Some(watcher) = native.upgrade() else {
+        return;
+    };
+    let mut watcher = watcher.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Err(error) = watcher.watch(directory, RecursiveMode::Recursive) {
+        eprintln!("could not watch {}: {error}", directory.display());
+    }
+}
+
+/// Reports the files a new directory already holds: they were created or moved in with it, or before
+/// its watch existed, so no event of their own is coming. A subscriber may hear of a file twice.
+fn send_files_under(tx: &Sender<SidecarChange>, directory: &Path) -> bool {
+    // A directory removed since its event has nothing left to report.
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return true;
+    };
+    entries.flatten().all(|entry| {
+        let path = entry.path();
+        if is_directory(&path) {
+            send_files_under(tx, &path)
+        } else {
+            send_change(tx, &path)
+        }
+    })
 }
 
 /// Test-only helper: a real watch can legitimately deliver more than one event for one write —
@@ -251,7 +314,9 @@ mod live_watch_tests {
         })
         .unwrap();
         let watcher = SidecarWatcher {
-            _watcher: notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap(),
+            _watcher: Arc::new(Mutex::new(
+                notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap(),
+            )),
             changes: rx,
         };
 
@@ -281,5 +346,26 @@ mod live_watch_tests {
                 }
             }
         }
+    }
+
+    /// A native watch on a new directory can be installed only after entries already exist in it
+    /// (inotify watches one directory at a time), and those entries then raise no event of their
+    /// own. Renaming an already-populated tree into the watched directory produces that state on
+    /// every run, with no race: the only native event names the directory.
+    #[test]
+    fn a_file_already_inside_a_directory_that_appears_is_reported() {
+        let dir = TempDir::new().unwrap();
+        let emend = dir.path().join(".emend");
+        let staged = dir.path().join("staged");
+        let id = Uuid::from_bytes([9; 16]);
+        std::fs::create_dir(&emend).unwrap();
+        std::fs::create_dir_all(staged.join(id.to_string())).unwrap();
+        std::fs::write(staged.join(id.to_string()).join("alice.jsonl"), "{}\n").unwrap();
+        let watcher = SidecarWatcher::watch(&emend).unwrap();
+
+        std::fs::rename(&staged, emend.join("comments")).unwrap();
+
+        let change = recv_matching(&watcher, Duration::from_secs(5), |c| c.doc_id == Some(id));
+        assert_eq!(change.kind, SidecarKind::Comments);
     }
 }

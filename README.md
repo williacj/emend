@@ -1,10 +1,13 @@
+ABOUTME: Overview of Emend v2, a cross-platform desktop app for writing and reviewing markdown with agentic CLIs.
+ABOUTME: Points to the constitution documents that own the project's decisions, and covers local development.
+
 # Emend (v2)
 
 A cross-platform desktop app (macOS + Windows) providing a Word-like writing and reviewing experience for markdown files, deeply enhanced by LLM agents (Claude Code CLI, GitHub Copilot CLI). The markdown file is always the source of truth; everything Emend adds — comments, tracked changes, skills, workflows — lives in portable, repo-owned formats.
 
 ## Status
 
-**v2 ground-up rewrite — planning complete, implementation starting.** The v1 application lives on the [`legacy/v1`](../../tree/legacy/v1) branch (tag `v1-legacy`), fully buildable.
+Emend v2 is a ground-up rewrite. For where the v1 application lives, see [`CLAUDE.md`](CLAUDE.md)'s ["Project Context"](CLAUDE.md#project-context).
 
 ## The constitution
 
@@ -12,10 +15,10 @@ All product and engineering decisions are recorded, with IDs, in four documents.
 
 | Document | Contents |
 |---|---|
-| [`docs/functional-spec.md`](docs/functional-spec.md) | What the product does — decisions D1–D23, requirements FR-* |
-| [`docs/ux-design.md`](docs/ux-design.md) | How it behaves — principles, state inventories, journeys J1–J8 |
-| [`docs/tech-design.md`](docs/tech-design.md) | How it's built — decisions TD-1..8, component designs, spikes, build order |
-| [`docs/test-plan.md`](docs/test-plan.md) | How it's proven — properties P1–P6, fake-agent parity, release gates |
+| [`docs/functional-spec.md`](docs/functional-spec.md) | What the product does — decisions, requirements |
+| [`docs/ux-design.md`](docs/ux-design.md) | How it behaves — principles, state inventories, journeys |
+| [`docs/tech-design.md`](docs/tech-design.md) | How it's built — decisions, component designs, spikes, build order |
+| [`docs/test-plan.md`](docs/test-plan.md) | How it's proven — properties, fake-agent parity, release gates |
 
 Supporting: [`docs/journal.md`](docs/journal.md) (engineering journal) · [`docs/spikes/`](docs/spikes/) (executed spike findings) · `spikes/` (untracked throwaway prototypes — never merged, per test plan).
 
@@ -36,7 +39,7 @@ section; how the engine itself works is Rigger's
 
 Emend is a [Tauri 2](https://tauri.app) desktop app: a Rust backend (`src-tauri/`) with a React + TypeScript + Vite frontend (`src/`). Module homes are defined in [`docs/tech-design.md`](docs/tech-design.md) §3.1.
 
-**Prerequisites:** [Node.js](https://nodejs.org) 20+, the stable [Rust toolchain](https://rustup.rs), and Tauri's [platform prerequisites](https://tauri.app/start/prerequisites/) — on Windows the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (preinstalled on Windows 11) plus the MSVC C++ build tools; on macOS the Xcode Command Line Tools.
+**Prerequisites:** [Node.js](https://nodejs.org) at a version that [`package.json`](package.json)'s `engines.node` admits, the stable [Rust toolchain](https://rustup.rs), and Tauri's [platform prerequisites](https://tauri.app/start/prerequisites/) — on Windows the [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (preinstalled on Windows 11) plus the MSVC C++ build tools; on macOS the Xcode Command Line Tools.
 
 ```sh
 npm install            # install frontend dependencies

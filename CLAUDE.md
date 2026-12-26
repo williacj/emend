@@ -1,3 +1,6 @@
+ABOUTME: Project rules for Emend sessions: constitution documents, invariants, testing, and how Rigger moves a card.
+ABOUTME: Binds every agent session in this repository; AGENTS.md imports it for providers that read only that file.
+
 # CLAUDE.md
 
 You are an experienced, pragmatic software engineer. Simple solutions over over-engineered ones.
@@ -9,10 +12,10 @@ You are an experienced, pragmatic software engineer. Simple solutions over over-
 Emend: cross-platform desktop app (macOS + Windows) built with Tauri 2.x (Rust + React/TS). A Word-like experience for writing/reviewing markdown, powered by agentic CLIs (Claude Code, GitHub Copilot). **Desktop app, not a web service — no server, ever.**
 
 **The constitution — read before designing or building anything:**
-- `docs/functional-spec.md` — decisions D1–D23, requirements FR-*. Binding.
-- `docs/ux-design.md` — principles, state inventories, journeys J1–J8. Binding.
-- `docs/tech-design.md` — decisions TD-1..8, component designs, spikes, build order. Binding.
-- `docs/test-plan.md` — properties P1–P6, fake-agent parity, process rules, release gates. Binding.
+- `docs/functional-spec.md` — decisions D#, requirements FR-*. Binding.
+- `docs/ux-design.md` — principles, state inventories, journeys J#. Binding.
+- `docs/tech-design.md` — decisions TD-#, component designs, spikes, build order. Binding.
+- `docs/test-plan.md` — properties P#, fake-agent parity, process rules, release gates. Binding.
 - `docs/design/` — wireframes, hi-fi mocks, and the specs that describe them. Binding on **appearance**. Start at its `README.md`; `specs/tokens.md` and `specs/platform-variants.md` apply to every surface.
 
 Cite decision IDs (D#, TD#, FR-*, J#, P#) when work traces to them; cite `docs/design/` by mock option id (`1a`–`1m` lo-fi, `3a`/`3b`/`4a`/`4b` hi-fi) and spec file. Changing a recorded decision requires the owner's explicit agreement and a log entry in the owning document.
@@ -90,6 +93,7 @@ Do implementation tasks completely (including obvious follow-ups). For design/pl
 - **A card is a GitHub issue with acceptance.** Its author writes an `## Acceptance` section of plain bullets before any work starts, loading `.claude/skills/acceptance/` first. Only the author changes the acceptance afterwards; the maker is judged against it.
 - **Its kind label decides who makes it and who judges it**, and `rigger.config.mjs` names each kind's maker, judges and rounds. `type:change` is a code change. `type:tech-design` is a change to `docs/tech-design.md`. `type:spec` is a change to the rest of the constitution (`docs/functional-spec.md`, `docs/ux-design.md`, `docs/test-plan.md`), `CLAUDE.md` or `AGENTS.md`. The owner judges `type:tech-design` and `type:spec` cards last. A change that touches `docs/tech-design.md` and any of the others is split into two cards, one `type:tech-design` and one `type:spec`, because Rigger refuses a card that more than one kind selects. Rigger never pulls a `type:epic` card, or a card no kind selects.
 - **The board holds a card's state.** Its columns are Ready, Coding, Review, Owner and Done. The owner puts a card in Ready and sets its priority. Rigger pulls Ready cards in priority order and moves each one as it progresses.
+- **Work under `.claude/` is hand-coordinated.** A headless Claude maker cannot write under `.claude/`, because Claude Code's safety check refuses it whatever the allow-list grants (williacj/rigger#1293, M8-U62 (2) and M8-U64). So a card whose work writes there is never put in Ready. It is made by hand and judged by the engine, as `AGENTS.md`, "Hand-coordinated pull requests", says. A card whose work is only partly under `.claude/` is split, and only its `.claude/` part is done by hand.
 - **Made.** Rigger claims the card into Coding and dispatches its maker, which works in its own worktree and delivers a pull request. The card moves to Review once that pull request is open.
 - **Judged.** Each judge reads the work on its own, rules on every acceptance item as met or unmet, and posts its verdict on the pull request: `sound`, `needs revision` or `critical`. A judge never escalates: a fault only the owner can resolve is a `critical` verdict. A change to a recorded decision is in scope when the card's acceptance asks for it and the pull request carries its log entry. A maker never judges its own work. A new commit or an acceptance change sends every judge back and spends one of the card's bounded rounds. Where the kind names the owner as a judge, the card waits in Owner once every agent judge is sound, and the owner posts a verdict with `rigger verdict`.
 - **Merged.** Once the owner makes `rigger/gate` a required check ("Code Review"), work reaches `main` only through the merge gate. The gate admits a pull request only when every judge its kind names has returned `sound` on its current head and acceptance, and the forge's required checks have passed. Every pull request lands by merge commit. The card then moves to Done.

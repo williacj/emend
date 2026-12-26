@@ -1,5 +1,5 @@
-<!-- ABOUTME: Root instructions for agents working in Emend checkouts: roles under Rigger, review and merge, -->
-<!-- ABOUTME: hand-coordinated pull requests, keeping hand work apart from the engine, the git operations reserved to the owner, and worktrees. -->
+ABOUTME: Root instructions for agents working in Emend checkouts: roles under Rigger, review and merge,
+ABOUTME: hand-coordinated pull requests, keeping hand work apart from the engine, the git operations reserved to the owner, and worktrees.
 
 # Emend agent instructions
 
@@ -54,6 +54,13 @@ Only the owner performs these. An agent that needs one asks the owner, and never
 - **Force-pushing**, in any spelling: `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec, `git push --mirror`, or `gh pr update-branch --rebase`.
 - **Deleting a branch**, local or remote: `git branch -d`, `-D` or `--delete`; `git push --delete`, `git push -d`, a `:branch` refspec, or `git push --prune`; `git update-ref -d`; or `gh pr merge --delete-branch` or `-d`. The forge deletes a merged pull request's head branch itself.
 - **Skipping or disabling the hooks**: `git commit -n` or `--no-verify`, `git push --no-verify`, `git -c core.hooksPath=…`, or changing or unsetting `core.hooksPath` with `git config`.
+- **Editing a pull request**, except with a `gh pr edit` that carries only the body-file option (`--body-file` or `-F`) and names the session's own pull request. The session's own pull request is the one in `williacj/emend` whose head is the branch the session's checkout is on, in `williacj/emend`; a `gh pr edit` that names no pull request counts as naming that one. This rule binds every session, and reserves each of these to the owner:
+  - a `gh pr edit` that carries any other option, in any spelling gh accepts, such as `--title x`, `--title=x`, `-t x` or `-tx`;
+  - a `gh pr edit` that names any other pull request, whether by number, URL or head branch;
+  - selecting the repository for a `gh pr edit`, with `--repo` or `-R` or by setting `GH_REPO`, whichever repository it names, `williacj/emend` included;
+  - editing a pull request, the session's own included, by any route other than `gh pr edit`, such as a `gh api` PATCH on pulls.
+
+  The owner's rulings M8-U146, M8-U149, M8-U208 (ruling 3, D2) and M8-U211 on williacj/rigger#1293 are its source.
 
 **Nobody pushes to `main`, the owner included.**
 

@@ -479,7 +479,7 @@ mod properties {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
+        #![proptest_config(crate::property_cases::property_config(512))]
 
         // P2 exact-mapping, untouched: whatever the surrounding edits do, the
         // anchor's mapped range in the resulting text is still exactly its

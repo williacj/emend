@@ -343,8 +343,11 @@ export interface TabbedEditorHandle {
    * fails (the anchor's text has moved on since it was captured — see that method's own docs).
    */
   focusAnchor(anchor: Anchor): Promise<boolean>;
-  /** Reveals a live comment by identity without changing the active editor selection or focus. */
-  revealCommentThread(thread: Pick<CommentThread, "id" | "anchor" | "withdrawn_at">): Promise<boolean>;
+  /**
+   * Reveals a live comment by identity without changing the active editor selection or focus.
+   * `null` means there is no mounted editor to look in.
+   */
+  revealCommentThread(thread: Pick<CommentThread, "id" | "anchor" | "withdrawn_at">): Promise<boolean | null>;
   /** Invalidates a pending passage lookup when the gutter selects a newer comment directly. */
   cancelCommentReveal(): void;
   /** Focuses one live tracked change in the active tab by stable ID. */
@@ -863,13 +866,14 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       revealCommentThread: async (thread) => {
         const navigationGeneration = ++commentNavigationGenerationRef.current;
         const activePath = tabsRef.current.activePath;
-        if (activePath === null) return false;
+        const handle = activePath === null ? undefined : editorHandles.current.get(activePath);
+        if (!handle) return null;
         const activationGeneration = tabActivationRef.current.generation;
-        return (await editorHandles.current.get(activePath)?.revealCommentThread(
+        return handle.revealCommentThread(
           thread, () => tabsRef.current.activePath === activePath
             && tabActivationRef.current.generation === activationGeneration
             && commentNavigationGenerationRef.current === navigationGeneration,
-        )) ?? false;
+        );
       },
       cancelCommentReveal: () => { commentNavigationGenerationRef.current += 1; },
       focusChange: (changeId) => {

@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import type { SelectionSnapshot } from "./editor/selectionWatcher";
 import { rangeOf } from "./editor/testRanges";
+import { waitForActiveEditorView } from "./editor/waitForActiveEditorView";
 import { sizeContainer } from "./timeline/virtualListTestUtils";
 
 const openDocumentMock = vi.fn();
@@ -718,6 +719,7 @@ describe("App", () => {
       await window.__EMEND_E2E__?.openProject("/project", "notes/draft.md");
     });
     await waitFor(() => expect(openDocumentMock).toHaveBeenCalledOnce());
+    await waitForActiveEditorView();
     act(() => publishVoiceStatus(status));
     const mic = within(screen.getByRole("toolbar", { name: "Editor view controls" }))
       .getByRole("button", { name: "Dictate — no microphone found" });
@@ -746,6 +748,7 @@ describe("App", () => {
     });
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
     fireEvent.click(screen.getByRole("tab", { name: "notes/one.md" }));
+    await waitForActiveEditorView();
     act(() => publishVoiceStatus(status));
     const mic = within(screen.getByRole("toolbar", { name: "Editor view controls" }))
       .getByRole("button", { name: "Dictate — no microphone found" });
@@ -929,6 +932,7 @@ describe("App", () => {
       });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const column = screen.getByRole("region", { name: "Comments" });
       const card = await within(column).findByText("clarify this");
@@ -969,6 +973,7 @@ describe("App", () => {
       saveDocumentMock.mockResolvedValue("r2");
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
       const editor = document.querySelector(".cm-editor") as HTMLElement;
       const view = EditorView.findFromDOM(editor)!;
@@ -984,6 +989,7 @@ describe("App", () => {
       firstOwner = failed;
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/second.md"); });
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       card = screen.getByRole("region", { name: "Comments" }).querySelector<HTMLElement>('[data-card-id="same"]')!;
       await waitFor(() => expect(within(card).getByRole("button", { name: "Try again" })).toBeInTheDocument());
       expect(within(card).getAllByRole("button", { name: "Show the run" })).toHaveLength(1);
@@ -1045,6 +1051,7 @@ describe("App", () => {
         });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
       const view = EditorView.findFromDOM(document.querySelector(".cm-editor") as HTMLElement)!;
       await act(async () => { view.dispatch({ changes: { from: view.state.doc.length, insert: " unsaved" } }); });
@@ -1062,6 +1069,7 @@ describe("App", () => {
       expect(within(card).queryByText("Unsaved text sent with this run")).toBeNull();
 
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       card = screen.getByRole("region", { name: "Comments" }).querySelector<HTMLElement>('[data-card-id="shared"]')!;
       await waitFor(() => expect(within(card).getByText("first document")).toBeInTheDocument());
       expect(within(card).getAllByRole("button", { name: "Show the run" })).toHaveLength(1);
@@ -1088,6 +1096,7 @@ describe("App", () => {
         });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       sizeContainer(document.body, 800);
@@ -1134,6 +1143,7 @@ describe("App", () => {
         });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       sizeContainer(document.body, 800);
@@ -1166,6 +1176,7 @@ describe("App", () => {
       await act(async () => {
         await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md");
       });
+      await waitForActiveEditorView();
 
       const timeline = await screen.findByRole("region", { name: "Timeline" });
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
@@ -1178,6 +1189,7 @@ describe("App", () => {
       await act(async () => {
         await window.__EMEND_E2E__?.openProject("/project", "notes/second.md");
       });
+      await waitForActiveEditorView();
       expect(screen.getByRole("region", { name: "Comments" })).toBeInTheDocument();
       expect(timeline).toHaveAttribute("hidden");
 
@@ -1191,6 +1203,7 @@ describe("App", () => {
       await act(async () => {
         await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md");
       });
+      await waitForActiveEditorView();
       const composer = await screen.findByRole("textbox", { name: "Message" });
       const editor = document.querySelector<HTMLElement>(".cm-content[role='textbox']");
       expect(editor).not.toBeNull();
@@ -1214,6 +1227,7 @@ describe("App", () => {
       await act(async () => {
         await window.__EMEND_E2E__?.openProject("/project-a", "notes/a.md");
       });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const returnChip = screen.getByRole("button", { name: "Show Timeline" });
       returnChip.focus();
@@ -1280,6 +1294,7 @@ describe("App", () => {
       await act(async () => {
         await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md");
       });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       fireEvent.click(screen.getByRole("button", { name: "Close notes/outline.md" }));
       await waitFor(() => expect(document.querySelector(".app-body")).toHaveClass("app-body--workshop"));
@@ -1304,6 +1319,7 @@ describe("App", () => {
       })]);
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       const trigger = within(screen.getByRole("toolbar", { name: "Editor view controls" }))
         .getByRole("button", { name: /Address all/ });
       fireEvent.click(trigger);
@@ -1315,6 +1331,7 @@ describe("App", () => {
       expect(screen.getByRole("checkbox", { name: "include them too" })).toBeChecked();
 
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/second.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(within(screen.getByRole("toolbar", { name: "Editor view controls" }))
         .getByRole("button", { name: /Address all/ }));
       expect(screen.getByLabelText("Source")).toHaveValue("");
@@ -1338,6 +1355,7 @@ describe("App", () => {
       });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const toolbar = screen.getByRole("toolbar", { name: "Editor view controls" });
       expect(screen.getAllByRole("button", { name: /Address all/ })).toHaveLength(1);
@@ -1366,6 +1384,7 @@ describe("App", () => {
       });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       expect(screen.getByRole("region", { name: "Timeline" })).toBeVisible();
       fireEvent.click(within(screen.getByRole("toolbar", { name: "Editor view controls" }))
         .getByRole("button", { name: /Address all/ }));
@@ -1385,6 +1404,7 @@ describe("App", () => {
       startAddressRunMock.mockImplementation(() => new Promise((resolve) => { completeAdmission = resolve; }));
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(within(screen.getByRole("toolbar", { name: "Editor view controls" }))
         .getByRole("button", { name: /Address all/ }));
       fireEvent.click(screen.getByRole("button", { name: "Address 2 comments" }));
@@ -1413,6 +1433,7 @@ describe("App", () => {
       startAddressRunMock.mockRejectedValue(new Error("Batch admission refused"));
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       const trigger = within(screen.getByRole("toolbar", { name: "Editor view controls" }))
         .getByRole("button", { name: /Address all/ });
       fireEvent.click(trigger);
@@ -1428,6 +1449,7 @@ describe("App", () => {
       startAddressRunMock.mockRejectedValue(new Error("Batch admission refused"));
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       fireEvent.click(within(screen.getByRole("toolbar", { name: "Editor view controls" })).getByRole("button", { name: /Address all/ }));
       fireEvent.click(screen.getByRole("button", { name: "Address 2 comments" }));
@@ -1448,6 +1470,7 @@ describe("App", () => {
       });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Chat" }));
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       fireEvent.click(within(screen.getByRole("toolbar", { name: "Editor view controls" })).getByRole("button", { name: /Address all/ }));
@@ -1476,6 +1499,7 @@ describe("App", () => {
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProjectFolder("/project"); });
       await waitFor(() => expect(screen.getByRole("tab", { name: /notes\/outline\.md/ })).toHaveAttribute("data-dirty", "true"));
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       fireEvent.click(within(screen.getByRole("toolbar", { name: "Editor view controls" })).getByRole("button", { name: /Address all/ }));
       fireEvent.click(screen.getByRole("button", { name: "Address 2 comments" }));
@@ -1495,6 +1519,7 @@ describe("App", () => {
       saveDocumentMock.mockResolvedValue("r2");
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const column = screen.getByRole("region", { name: "Comments" });
@@ -1558,6 +1583,7 @@ describe("App", () => {
       resolveAnchorMock.mockImplementation(() => new Promise((resolve) => { finishResolve.push(resolve); }));
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "a.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const column = screen.getByRole("region", { name: "Comments" });
       fireEvent.click(await within(column).findByRole("button", { name: "1 hidden threads" }));
@@ -1580,6 +1606,47 @@ describe("App", () => {
       expect(document.querySelector(".shell-status")).toBeNull();
     });
 
+    it("#255 does not report an unavailable passage while the document is still loading", async () => {
+      const anchor = { offset: 6, length: 5, text_snapshot: "world", context_before: "hello ",
+        context_after: "\n", base_revision: "r1" };
+      openDocumentMock.mockImplementation(() => new Promise(() => {}));
+      loadCommentThreadsMock.mockResolvedValue([
+        thread("withdrawn-a", { anchor, withdrawn_at: 1, visible_when_withdrawn: true }),
+      ]);
+      render(<App />);
+      await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "a.md"); });
+      fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
+      const column = screen.getByRole("region", { name: "Comments" });
+      fireEvent.click(await within(column).findByRole("button", { name: "1 hidden threads" }));
+      expect(openDocumentMock).toHaveBeenCalledWith("/project", "a.md");
+      expect(document.querySelector(".cm-editor")).toBeNull();
+
+      await act(async () => {
+        fireEvent.click(within(column).getByRole("button", { name: "→ Go to passage" }));
+      });
+      expect(document.querySelector(".shell-status")).toBeNull();
+    });
+
+    it("#255 reports an unavailable passage when a mounted editor cannot resolve it", async () => {
+      const anchor = { offset: 6, length: 4, text_snapshot: "gone", context_before: "hello ",
+        context_after: "\n", base_revision: "r1" };
+      openDocumentMock.mockResolvedValue({ content: "hello world\n", revision: "r1" });
+      loadCommentThreadsMock.mockResolvedValue([
+        thread("withdrawn-a", { anchor, withdrawn_at: 1, visible_when_withdrawn: true }),
+      ]);
+      resolveAnchorMock.mockResolvedValue(null);
+      render(<App />);
+      await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "a.md"); });
+      await waitForActiveEditorView();
+      fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
+      const column = screen.getByRole("region", { name: "Comments" });
+      fireEvent.click(await within(column).findByRole("button", { name: "1 hidden threads" }));
+
+      fireEvent.click(within(column).getByRole("button", { name: "→ Go to passage" }));
+      await waitFor(() => expect(document.querySelector(".shell-status"))
+        .toHaveTextContent("This comment's passage is no longer available in the document."));
+    });
+
     it("does not report an unavailable passage from an A reveal after switching A→B→A", async () => {
       const anchor = {
         offset: 6, length: 5, text_snapshot: "world", context_before: "hello ",
@@ -1597,6 +1664,9 @@ describe("App", () => {
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const column = screen.getByRole("region", { name: "Comments" });
       fireEvent.click(await within(column).findByRole("button", { name: "1 hidden threads" }));
+      // The column can list the thread before the editor mounts, and a reveal then looks nothing up.
+      await waitFor(() => expect(document.querySelector(".editor-shell .cm-content"))
+        .toHaveTextContent("hello world"));
       fireEvent.click(within(column).getByRole("button", { name: "→ Go to passage" }));
       await waitFor(() => expect(finishResolve).toBeTypeOf("function"));
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "b.md"); });
@@ -1621,6 +1691,7 @@ describe("App", () => {
       ]);
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const column = screen.getByRole("region", { name: "Comments" });
       await waitFor(() => expect(within(column).getByRole("button", { name: "Position" })).toBeInTheDocument());
@@ -1684,6 +1755,7 @@ describe("App", () => {
       ]);
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const column = screen.getByRole("region", { name: "Comments" });
       await waitFor(() => expect(within(column).getByText("COMMENTS · 1 OPEN")).toBeInTheDocument());
@@ -1713,6 +1785,7 @@ describe("App", () => {
       }] }]);
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const column = screen.getByRole("region", { name: "Comments" });
       const cardOrder = () => [...column.querySelectorAll<HTMLElement>(".comments-column__body [data-card-kind='comment']")]
@@ -2193,6 +2266,46 @@ describe("App", () => {
         );
       },
     );
+
+    it("a same-root null open request keeps the open document visible instead of entering workshop mode (#76)", async () => {
+      render(<App />);
+      await act(async () => {
+        await window.__EMEND_E2E__?.openProject("/project-a", "notes/a.md");
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: /notes\/a\.md/ })).toBeInTheDocument(),
+      );
+
+      await act(async () => {
+        await window.__EMEND_E2E__?.openProject("/project-a", null);
+      });
+
+      expect(document.querySelector(".app-body")).not.toHaveClass("app-body--workshop");
+      expect(screen.getByRole("main", { name: "Editor" })).toBeVisible();
+      expect(screen.getByRole("tab", { name: /notes\/a\.md/ })).toBeInTheDocument();
+    });
+
+    it("a same-root null request keeps the document visible after a different-root session acquisition fails (#76)", async () => {
+      render(<App />);
+      await act(async () => {
+        await window.__EMEND_E2E__?.openProject("/project-a", "notes/a.md");
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: /notes\/a\.md/ })).toBeInTheDocument(),
+      );
+
+      beginTabSessionMock.mockRejectedValueOnce(new Error("authority refused"));
+      await act(async () => {
+        await window.__EMEND_E2E__?.openProject("/project-b", null);
+      });
+      await act(async () => {
+        await window.__EMEND_E2E__?.openProject("/project-a", null);
+      });
+
+      expect(document.querySelector(".app-body")).not.toHaveClass("app-body--workshop");
+      expect(screen.getByRole("main", { name: "Editor" })).toBeVisible();
+      expect(screen.getByRole("tab", { name: /notes\/a\.md/ })).toBeInTheDocument();
+    });
 
     it("the D23 null project fixture clears the previous editor into the bound replacement workshop", async () => {
       render(<App />);
@@ -3079,6 +3192,7 @@ describe("App", () => {
       fireEvent.click(within(card).getByRole("button", { name: "Go to changes" }));
 
       await waitForAsyncRender(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "a.md"));
+      await waitForActiveEditorView();
       await waitForAsyncRender(() => {
         const editor = [...document.querySelectorAll(".cm-editor")].find((element) => element.textContent?.includes("hello world")) as HTMLElement | undefined;
         expect(editor).not.toBeNull();
@@ -3140,11 +3254,7 @@ describe("App", () => {
       await waitForAsyncRender(() =>
         expect(loadCommentThreadsMock).toHaveBeenCalledWith("/project", "notes/outline.md"),
       );
-      const editor = await waitForAsyncRender(() => {
-        const element = document.querySelector(".cm-editor");
-        expect(element).not.toBeNull();
-        return element;
-      });
+      const editor = (await waitForActiveEditorView()).dom;
       const status = screen.getByRole("region", { name: "Document status" });
       await waitForAsyncRender(() => expect(status).toHaveTextContent("1 tracked change1 open comment"));
 
@@ -3180,6 +3290,7 @@ describe("App", () => {
       await waitForAsyncRender(() =>
         expect(openDocumentMock).toHaveBeenCalledWith("/project", "notes/outline.md"),
       );
+      await waitForActiveEditorView();
       await waitForAsyncRender(() => expect(screen.getByRole("button", { name: /Address all/ })).toBeTruthy());
 
       // Waited for, not read once (#1448): the header trigger and this card are not the same
@@ -3215,6 +3326,7 @@ describe("App", () => {
 
       window.__EMEND_E2E__?.openProject("/project", "a.md");
       await waitForAsyncRender(() => expect(loadCommentThreadsMock).toHaveBeenCalledWith("/project", "a.md"));
+      await waitForActiveEditorView();
       await waitForAsyncRender(() => expect(screen.getByRole("button", { name: /Address all/ })).toBeTruthy());
 
       window.__EMEND_E2E__?.openProject("/project", "b.md");
@@ -3247,6 +3359,7 @@ describe("App", () => {
 
       window.__EMEND_E2E__?.openProject("/project", "a.md");
       await waitForAsyncRender(() => expect(loadCommentThreadsMock).toHaveBeenCalledWith("/project", "a.md"));
+      await waitForActiveEditorView();
       await waitForAsyncRender(() => expect(screen.getByRole("button", { name: /Address all/ })).toBeTruthy());
 
       window.__EMEND_E2E__?.openProject("/project", "b.md");
@@ -3279,6 +3392,7 @@ describe("App", () => {
       await waitForAsyncRender(() =>
         expect(loadCommentThreadsMock).toHaveBeenCalledWith("/project", "notes/outline.md"),
       );
+      await waitForActiveEditorView();
       await waitForAsyncRender(() => expect(screen.getByRole("button", { name: /Address all/ })).toBeTruthy());
 
       fireEvent.click(screen.getByRole("button", { name: "Close notes/outline.md" }));
@@ -3308,6 +3422,7 @@ describe("App", () => {
       );
       // Only one open thread so far — J4's ">1 open comment" header condition hasn't been met yet.
       expect(screen.queryByRole("button", { name: /Address all/ })).toBeNull();
+      await waitForActiveEditorView();
       await waitForAsyncRender(() => expect(capturedOnSelectionChange).not.toBeNull());
 
       act(() => capturedOnSelectionChange?.({ offset: 6, length: 5, text: "world" }));
@@ -3344,6 +3459,7 @@ describe("App", () => {
       await waitForAsyncRender(() =>
         expect(loadCommentThreadsMock).toHaveBeenCalledWith("/project", "notes/outline.md"),
       );
+      await waitForActiveEditorView();
       await waitForAsyncRender(() => expect(capturedOnSelectionChange).not.toBeNull());
 
       act(() => capturedOnSelectionChange?.({ offset: 6, length: 5, text: "world" }));
@@ -3373,6 +3489,7 @@ describe("App", () => {
       await waitForAsyncRender(() =>
         expect(loadCommentThreadsMock).toHaveBeenCalledWith("/project", "notes/outline.md"),
       );
+      await waitForActiveEditorView();
       await waitForAsyncRender(() => expect(capturedOnSelectionChange).not.toBeNull());
 
       act(() => capturedOnSelectionChange?.({ offset: 6, length: 5, text: "world" }));
@@ -3426,6 +3543,8 @@ describe("App", () => {
         expect(loadCommentThreadsMock).toHaveBeenCalledWith("/project", "notes/outline.md"),
       );
 
+      await waitForActiveEditorView();
+
       // The live highlight `commentHighlights.ts` draws for this thread's anchor; a mousedown on it
       // is the production deep-link that opens the popover in view mode.
       const highlight = await waitForAsyncRender(() => {
@@ -3463,6 +3582,7 @@ describe("App", () => {
       });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       sizeContainer(document.body, 800);
       const timelineCard = await waitForAsyncRender(() => {
         const card = document.querySelector<HTMLElement>('.timeline-panel [data-card-kind="comment"][data-card-id="queued-comment"]');
@@ -3503,6 +3623,7 @@ describe("App", () => {
       });
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
       sizeContainer(document.body, 800);
       const highlight = await waitForAsyncRender(() => {
         const found = document.querySelector<HTMLElement>('[data-comment-thread="popover-comment"]');
@@ -3558,6 +3679,7 @@ describe("App", () => {
       loadCommentThreadsMock.mockImplementation(async (root: string) => root === "/project-a" ? [anchored] : []);
       render(<App />);
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project-a", "notes/shared.md"); });
+      await waitForActiveEditorView();
       const highlight = await waitForAsyncRender(() => {
         const found = document.querySelector<HTMLElement>('[data-comment-thread="project-a-comment"]');
         expect(found).not.toBeNull();
@@ -4210,6 +4332,7 @@ describe("App — an agent delivery reaches both surfaces (#346, J1 Phase B)", (
     window.__EMEND_E2E__?.openProject("/project", "notes/outline.md");
     await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "notes/outline.md"));
     await waitFor(() => expect(emit).toBeDefined());
+    await waitForActiveEditorView();
     return { ...rendered, emit: emit! };
   }
 
@@ -4952,6 +5075,7 @@ describe("App — live project path transitions and Missing on disk (#932/#933)"
     expect(
       await screen.findByRole("button", { name: /Missing on disk: notes\/missing\.md/ }),
     ).toBeInTheDocument();
+    await waitForActiveEditorView();
     expect(container.querySelector(".cm-content")).toHaveTextContent("restored work");
     expect(refreshProjectFilesMock).toHaveBeenCalledTimes(1);
   });
@@ -5002,6 +5126,7 @@ describe("App — live project path transitions and Missing on disk (#932/#933)"
 
     await waitFor(() => expect(isProjectPathEnumerableMock).toHaveBeenCalledWith(path));
     expect(screen.queryByRole("button", { name: /Missing on disk/ })).toBeNull();
+    await waitForActiveEditorView();
     expect(container.querySelector(".cm-content")).toHaveTextContent("restored work");
     expect(refreshProjectFilesMock).toHaveBeenCalledTimes(1);
   });
@@ -5278,6 +5403,8 @@ describe("App — live project path transitions and Missing on disk (#932/#933)"
     );
     const rail = await screen.findByRole("complementary", { name: "Project files" });
     await waitFor(() => expect(announce).toBeDefined());
+    // The move displaces a buffer the editor holds, so the editor has to hold it first.
+    await waitForActiveEditorView();
 
     act(() => {
       announce?.({
