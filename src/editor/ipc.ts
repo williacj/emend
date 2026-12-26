@@ -69,6 +69,8 @@ export interface RecreateCapability {
 export type RecreateOutcome =
   | {
       status: "created";
+      /** Names the published bytes: the next save's `baseRevision`. */
+      revision: string;
       /**
        * The generation the backend's own post-publication refresh produced, or `null` with
        * `refresh_error` set when that refresh failed *after* the file was created. Carried for

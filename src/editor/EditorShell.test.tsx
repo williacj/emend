@@ -2502,7 +2502,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
     });
 
     it("sends the live buffer, clears Missing, and leaves the tab clean on Created", async () => {
-      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      recreateMock.mockResolvedValue({ status: "created", revision: "r-new", snapshot: null, refresh_error: null });
       const onMissingResolved = vi.fn();
       const onDirtyChange = vi.fn();
       // The document loads as it is on disk; every later read — the polls running throughout this
@@ -2847,7 +2847,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
     });
 
     it("invalidates a pre-Missing read when Recreate publishes the current bytes without another read", async () => {
-      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      recreateMock.mockResolvedValue({ status: "created", revision: "r-new", snapshot: null, refresh_error: null });
       const olderRead = heldRead();
       const onMissingResolved = vi.fn();
       const { rerender } = await enterMissingWithOlderRead(olderRead, { onMissingResolved });
@@ -3138,7 +3138,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
       // while the file was still absent is outstanding across exactly that window. Its answer
       // predates the publication, so reporting it would raise FR-ED-7 against bytes Recreate has
       // already replaced (finding M11's rule, arrived at from the other side).
-      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      recreateMock.mockResolvedValue({ status: "created", revision: "r-new", snapshot: null, refresh_error: null });
       const duringEpisode = heldRead();
       const { rerender } = await mountMissing({ ...paused, externalChangePollMs: 1 });
       // The poller arms its next tick only once the previous read settles, so holding this one
@@ -3406,7 +3406,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
     });
 
     it("resumes autosave after a Recreate created the file even if the path cannot be read", async () => {
-      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      recreateMock.mockResolvedValue({ status: "created", revision: "r-new", snapshot: null, refresh_error: null });
       const { container, rerender } = await mountMissing(paused);
       const recreate = await screen.findByRole("button", { name: "Recreate" });
       const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement);
@@ -4003,6 +4003,51 @@ describe("editor/EditorShell — agent delivery lands in the open buffer (#346, 
       expect(saveDocumentMock).toHaveBeenCalledWith(
         "/project", "a.md", "x# Hi\n", true, "rev-delivered",
       );
+    });
+
+    it("keeps a revision that a delayed save after Recreate would replace, behind the banner", async () => {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "# Hi\n", revision: "r1" });
+      recreateCapabilityMock.mockReset().mockImplementation(async (path) => ({ path, status: "available" }));
+      recreateMock.mockReset().mockResolvedValue({
+        status: "created", revision: "rev-recreated", snapshot: null, refresh_error: null,
+      });
+      const ref = createRef<EditorShellHandle>();
+      const surface = (missing: boolean) => (
+        <EditorShell ref={ref} root="/project" path="a.md" missing={missing}
+          autosaveIntervalMs={1000} />
+      );
+      const { container, rerender } = render(surface(false));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => rerender(surface(true)));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      fireEvent.click(screen.getByRole("button", { name: "Recreate" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => rerender(surface(false)));
+      // The delivery is on disk, and its notice has not arrived. As the backend does, refuse a save
+      // based on other bytes, and leave one that names no base unchecked.
+      let disk = DELIVERED;
+      openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-delivered" });
+      saveDocumentMock.mockImplementation(async (_root, _path, content, _normalize, base) => {
+        if (base !== null && base !== "rev-delivered") {
+          throw { kind: "RevisionConflict", message: "unseen revision" };
+        }
+        disk = content;
+        return "rev-typed";
+      });
+      const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+
+      act(() => view.dispatch({ changes: { from: 0, insert: "x" } }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(saveDocumentMock).toHaveBeenCalledWith(
+        "/project", "a.md", "x# Hi\n", true, "rev-recreated",
+      );
+      expect(disk).toBe(DELIVERED);
+      expect(screen.getByText(BANNER)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(ref.current?.getContent()).toBe(DELIVERED);
     });
 
     it("Keep mine stays based on the revision after an earlier save completes late", async () => {

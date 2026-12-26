@@ -1527,8 +1527,8 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           case "created": {
             savedContentRef.current = content;
             diskContentRef.current = normalize ? normalizeContentLineEndings(content) : content;
-            // Recreate reports no revision; the next read supplies one.
-            diskRevisionRef.current = null;
+            // The next save builds on these bytes, and may be issued before any read of them.
+            diskRevisionRef.current = outcome.revision;
             // This publication *is* what is at the path — written under transaction-long confinement
             // with replacement disabled — so the Missing episode's write pause ends here, with no
             // read needed to establish it (ux-design: Recreate "clears the missing state, and

@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use emend_lib::agent::project::{OpenProject, ProjectObservers};
+use emend_lib::agent::state::McpContext;
 use emend_lib::agent::watchdog::WriteOutcome;
+use emend_lib::commands::document::{save_document_over_on, CommandError};
+use emend_lib::commands::project::new_session;
 use emend_lib::project_files::{
     is_project_path_enumerable, is_user_visible, reconcile, EntryKind, NativeRenameMode,
     NormalizedEvent, NormalizedEventKind, PlatformFileId, ProjectFileEntry, ProjectFileMove,
@@ -18,6 +21,7 @@ use emend_lib::project_files::{
 };
 use emend_lib::store::service::{SidecarError, SidecarStore};
 use serde_json::json;
+use textops::Revision;
 use uuid::Uuid;
 
 fn paths(entries: &[ProjectFileEntry]) -> Vec<&str> {
@@ -913,6 +917,7 @@ fn created_runs_the_ordinary_refresh_and_returns_its_completed_snapshot() {
     let RecreateOutcome::Created {
         snapshot: Some(snapshot),
         refresh_error: None,
+        ..
     } = outcome
     else {
         panic!("expected Created with a completed refresh, got {outcome:?}");
@@ -927,6 +932,48 @@ fn created_runs_the_ordinary_refresh_and_returns_its_completed_snapshot() {
             "refresh"
         ]
     );
+}
+
+#[test]
+fn a_save_based_on_recreated_bytes_leaves_a_later_delivery_on_disk() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (files, _events) = files_with_recreate_adapter(
+        dir.path(),
+        RecreateCapabilityStatus::Available,
+        AcquireResult::Publish(RecreatePublishStatus::Created),
+    );
+    let outcome = files.recreate("draft.md", "draft\r\n".to_string(), true);
+    let RecreateOutcome::Created { revision, .. } = outcome else {
+        panic!("expected Created, got {outcome:?}");
+    };
+    // The audited adapter records its publication without writing it.
+    let target = dir.path().join("draft.md");
+    fs::write(&target, "draft\n").unwrap();
+    assert_eq!(revision, Revision::of("draft\n").as_str());
+    McpContext::new(dir.path(), vec![])
+        .propose_changes(&json!({
+            "doc": "draft.md",
+            "revision": revision,
+            "edits": [{ "range": { "offset": 6, "length": 0 }, "replacement": "by the agent\n" }],
+            "summary": "s",
+        }))
+        .unwrap();
+    let delivered = fs::read_to_string(&target).unwrap();
+
+    let saved = save_document_over_on(
+        &new_session(),
+        dir.path().to_string_lossy().into_owned(),
+        "draft.md".into(),
+        "draft typed\n".into(),
+        true,
+        Some(revision),
+    );
+
+    assert!(
+        matches!(saved, Err(CommandError::RevisionConflict(_))),
+        "{saved:?}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), delivered);
 }
 
 #[test]

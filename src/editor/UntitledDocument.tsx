@@ -736,8 +736,10 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
           diskContentRef.current = normalize
             ? normalizeContentLineEndings(liveContent)
             : liveContent;
-          // Recreate reports no revision; the next read supplies one.
-          diskRevisionRef.current = null;
+          // The next save builds on these bytes, and may be issued before any read of them. A read
+          // still in flight was asked before they existed.
+          diskRevisionRef.current = outcome.revision;
+          diskReadGenerationRef.current += 1;
           publishDirty(false);
           setLastSavedAt(Date.now());
           setMissingBannerOpen(false);
