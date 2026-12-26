@@ -1147,7 +1147,10 @@ const GRAPHQL_EDITS = [
   "gh api graphql -f query='mutation { ... on Mutation { updatePullRequest(input: {}) { clientMutationId } } }'",
   "gh api graphql -f query='mutation { ... @include(if: true) { updatePullRequest(input: {}) { clientMutationId } } }'",
   "gh api graphql -f query='\"d\" mutation { updatePullRequest(input: {}) { clientMutationId } }'",
-  "gh api graphql -f query='# c\rmutation { updatePullRequest(input: {}) { clientMutationId } }'",
+  // GitHub ends a comment at a line feed only, and a lone quote ends nothing.
+  "gh api graphql -f query=$'#\\r{\\nmutation M { updatePullRequest(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query=$'query A { a } #\\r\"\"\"\\nmutation M { updatePullRequest(input: {}) { clientMutationId } } #\"\"\"' -f operationName=M",
+  "gh api graphql -f query=\"query Q { a(b: \\\"$X) { c } } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
 ];
 
 const API_READS = [
@@ -1171,6 +1174,11 @@ const API_READS = [
   "gh api -p PATCH repos/williacj/emend/pulls/5 -q '-f title=x'",
   "gh api graphql -f query='query { viewer { login } }'",
   "gh api graphql -f query='{ updatePullRequest: viewer { login } }'",
+  // Text that GitHub may divide otherwise, or that the shell fills in, holds no mutation here.
+  "gh api graphql -f query=$'# a\\r\\nquery { viewer { login } }'",
+  "gh api graphql -f query='query { search(query: \"\"\"a \"b\" \\d\"\"\", type: ISSUE, first: 1) { issueCount } }'",
+  "gh api graphql -f query=\"query { mutation: node(id: \\\"$ID\\\") { id } }\"",
+  "gh api graphql -F n=5 -f query='query($n: Int!) { search(query: \"mutation updatePullRequest\", type: ISSUE, first: $n) { issueCount } }'",
   // Aliases, operation names, variables and directives are not operation types or invoked fields.
   "gh api graphql -f query='query { mutation: viewer { login } updatePullRequest: viewer { login } }'",
   "gh api graphql -f query='query mutation { updatePullRequest: viewer { login } }'",
@@ -1245,6 +1253,18 @@ const ISSUE_EDITS = [
 ];
 
 const UNRESOLVED_API_WRITES = [
+  // GitHub ends a comment at a line feed only, and a block string at the last quotes of a run.
+  "gh api graphql -f query='# c\rmutation { updatePullRequest(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query='query A { nodes(ids: [\"\"\"x\"\"\"\"\"\" y\"]) { id } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\"\"\"' -f operationName=M",
+  // What the shell puts in may end the braces, the parentheses or the string that a mutation stands in.
+  "gh api graphql -f query=\"query Q { a { b $X } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
+  "gh api graphql -f query=\"query Q { a { b $(c) } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
+  "gh api graphql -f query=\"query Q { a { b `c` } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
+  "gh api graphql -f query=\"query Q { a { b ${X} } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
+  "gh api graphql -f query=\"query Q { a(b: $X { c } } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
+  "gh api graphql -f query=\"query Q { a(b: \\\"$X) { c } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\\\") { c } }\" -f operationName=M",
+  "gh api graphql -f query=\"query Q { a } #$X mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
+  "bash -c \"gh api graphql -f query='query Q { a { b $X } mutation M { updatePullRequest(input: {}) { clientMutationId } }' -f operationName=M\"",
   // The lookup fails, or gives an answer that is no issue.
   "gh api -X PATCH repos/williacj/emend/issues/404 -f title=x",
   "gh api -X PATCH repos/williacj/emend/issues/22 -f title=x",

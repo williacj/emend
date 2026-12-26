@@ -1075,7 +1075,8 @@ const MUTATIONS_OF_A_PROJECT_ITEM = new Set(['deleteProjectCard', 'deleteProject
 const PULL_REQUEST_ID = /^(?:PR_|MDExOlB1bGxSZXF1ZXN0)/;
 const ISSUE_ID = /^(?:I_|MDU6SXNzdW)/;
 const QUERY_BEGINNINGS = new Set(['{', 'fragment', 'query', 'subscription']);
-const GRAPHQL_TOKEN = /"""(?:\\"""|[^])*?"""|"(?:\\.|[^"\\\n])*"|#[^\n\r]*|[A-Za-z_][A-Za-z0-9_]*|[^\s]/g;
+// A comment ends as GitHub ends it, at a line feed. A block string takes in every quote that closes it.
+const GRAPHQL_TOKEN = /"""(?:\\"""|[^])*?"{3,}|"(?:\\.|[^"\\\n])*"|#[^\n]*|[A-Za-z_][A-Za-z0-9_]*|[^\s]/g;
 
 /**
  * Whether the shell adds to this query outside all its braces, where another operation may stand. A
@@ -1096,16 +1097,34 @@ function expandsBetweenOperations(value) {
 }
 
 /**
- * Whether these tokens hold a mutation operation, and the names they select as fields. An alias, an
- * argument, a variable, a directive and the name of an operation or fragment are none of those.
+ * Whether GitHub may end this token elsewhere: a comment or string with a carriage return inside it,
+ * a block string closed by more than three quotes or with a backslash before a quote, or a lone quote.
+ */
+const mayEndElsewhere = (token) =>
+  token === '"' ||
+  (/^(?:#|"(?!""))/.test(token) && /\r(?!$)/.test(token)) ||
+  (token.startsWith('"""') && /\\"|""""$/.test(token.slice(3)));
+
+/** This query's tokens, without the commas and comments that GraphQL ignores. */
+const graphqlTokens = (value) =>
+  (asWritten(value).match(GRAPHQL_TOKEN) ?? []).filter((token) => token !== ',' && !token.startsWith('#'));
+
+/**
+ * Whether these tokens hold a mutation operation, the names they select as fields, and whether
+ * `mutation` stands anywhere else but as an alias or a variable. An alias, an argument, a variable,
+ * a directive and the name of an operation or fragment are not fields.
  */
 function operationsAndFields(tokens) {
   let braces = 0;
   let parentheses = 0;
   let mutates = false;
+  let namesMutation = false;
   const fields = [];
   tokens.forEach((token, at) => {
     const before = tokens[at - 1];
+    const beginsDefinition =
+      braces === 0 && parentheses === 0 && (before === undefined || before === '}' || before.startsWith('"'));
+    if (token === 'mutation' && !beginsDefinition && before !== '$' && tokens[at + 1] !== ':') namesMutation = true;
     if (token === '{') braces++;
     else if (token === '}') braces--;
     else if (token === '(') parentheses++;
@@ -1114,12 +1133,34 @@ function operationsAndFields(tokens) {
     else if (braces > 0) {
       // `.` ends the `...` of a fragment spread, and a name before `:` is an alias.
       if (before !== '.' && before !== '@' && tokens[at + 1] !== ':') fields.push(token);
-    } else if (token === 'mutation') {
-      // An operation type begins a definition, or follows its description.
-      mutates ||= before === undefined || before === '}' || before.startsWith('"');
-    }
+    } else if (token === 'mutation' && beginsDefinition) mutates = true;
   });
-  return { mutates, fields };
+  return { mutates, fields, namesMutation };
+}
+
+/**
+ * Whether a mutation written in this query may stand where GitHub runs it, though it is read here as
+ * standing inside something else. GitHub may divide the text otherwise, and what a shell puts in may
+ * end the braces or the string around it. Text that an outer shell may fill in looks the same as a
+ * variable of GraphQL's own, so there the query must also name a mutation that edits.
+ */
+function mayHideAMutation(value) {
+  const written = asWritten(value);
+  if (!written.includes('mutation')) return false;
+  const tokens = written.match(GRAPHQL_TOKEN) ?? [];
+  const namesAnEdit = [
+    ...MUTATIONS_OF_A_PULL_REQUEST,
+    ...MUTATIONS_OF_AN_ISSUE_OR_PULL_REQUEST,
+    ...MUTATIONS_OF_A_PROJECT_ITEM,
+  ].some((name) => written.includes(name));
+  const expanded = isExpanded(value);
+  if (!expanded && !namesAnEdit) return false;
+  if (tokens.some(mayEndElsewhere)) return true;
+  if (!expanded && !/[$`]/.test(written)) return false;
+  return (
+    operationsAndFields(graphqlTokens(value)).namesMutation ||
+    tokens.some((token) => /^["#]/.test(token) && token.includes('mutation') && (expanded || /[$`]/.test(token)))
+  );
 }
 
 /** Rule on the GraphQL a request sends, given its fields. Only what is written on the line is known. */
@@ -1131,10 +1172,7 @@ function graphqlObjection({ fields, input, unresolved }) {
     return couldNotCheckRequest('its GraphQL query is in a file or on standard input');
   }
 
-  // GraphQL ignores commas and comments.
-  const documents = queries.map(({ value }) =>
-    (asWritten(value).match(GRAPHQL_TOKEN) ?? []).filter((token) => token !== ',' && !token.startsWith('#')),
-  );
+  const documents = queries.map(({ value }) => graphqlTokens(value));
   const tokens = documents.flat();
   const operations = documents.map(operationsAndFields);
   const names = new Set(operations.flatMap(({ fields: selected }) => selected));
@@ -1149,6 +1187,9 @@ function graphqlObjection({ fields, input, unresolved }) {
   ];
   if (mayNameAPullRequest && ids.some((id) => PULL_REQUEST_ID.test(id))) return API_EDIT;
 
+  if (queries.some(({ value }) => mayHideAMutation(value))) {
+    return couldNotCheckRequest('its GraphQL query may be read in more than one way, so write it out more simply');
+  }
   const [begins] = tokens;
   const mayMutate = ({ value }) => (mutates ? isExpanded(value) : expandsBetweenOperations(value));
   if (queries.some(mayMutate) || (!mutates && !QUERY_BEGINNINGS.has(begins))) {
