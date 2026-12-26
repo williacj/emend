@@ -104,14 +104,25 @@ export async function openDocument(root: string, path: string): Promise<Document
  * `openDocument` would return for the file afterwards, so `EditorShell` can re-declare the buffer's
  * revision to the comment-highlight layer without re-opening the document (#1121): a save is the
  * one moment after a load when the buffer provably *is* a named revision again.
+ *
+ * `baseRevision` names the disk bytes the caller last saw at `path`. The backend rejects with
+ * `RevisionConflict`, writing nothing, when the file has since taken an agent's delivery (TD-7's
+ * write-hold), so a save never replaces a revision the editor has not shown. `null` skips the check.
  */
 export async function saveDocument(
   root: string,
   path: string,
   content: string,
   normalizeLineEndings: boolean,
+  baseRevision: string | null,
 ): Promise<string> {
-  return callBackend<string>("save_document", { root, path, content, normalizeLineEndings });
+  return callBackend<string>("save_document", {
+    root,
+    path,
+    content,
+    normalizeLineEndings,
+    baseRevision,
+  });
 }
 
 /**

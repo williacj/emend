@@ -587,7 +587,7 @@ describe("editor/EditorShell — session restore + dirty tracking", () => {
 
     await ref.current?.save();
 
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", "# Hi\n", true);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", "# Hi\n", true, "blake3:abc");
     expect(onSaved).toHaveBeenCalled();
   });
 
@@ -854,7 +854,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
     expect(screen.queryByText(/normalized to LF/)).toBeNull();
 
     await ref.current?.save();
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", expect.any(String), true);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", expect.any(String), true, "r1");
   });
 
   it("a normalizing save of a CRLF file still reports the tab clean (dirty baseline stays in the view's own line endings)", async () => {
@@ -894,7 +894,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
     expect(screen.queryByText(/normalized to LF/)).toBeNull();
 
     await ref.current?.save();
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", expect.any(String), false);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", expect.any(String), false, "r1");
   });
 
   // Real timers + condition-based `waitFor` (test-plan §7), matching `autosave.test.ts`'s save-
@@ -1318,6 +1318,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
           "a.md",
           "Original disk bytesX",
           true,
+          "r2",
         ),
       );
       expect(scheduler.cancel).toHaveBeenCalledOnce();
@@ -1699,6 +1700,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
         "a.md",
         "line one\r\nline two\r\n",
         true,
+        "r1",
       );
 
       await waitFor(() => expect(openDocumentMock.mock.calls.length).toBeGreaterThanOrEqual(3));
@@ -2003,6 +2005,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
         "a.md",
         "External bytes C",
         true,
+        "r2",
       );
       expect(ref.current?.getContent()).toBe("External bytes C");
     });
@@ -2030,6 +2033,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
           "a.md",
           "External bytes C and more",
           true,
+          "r2",
         ),
       );
     });
@@ -2370,6 +2374,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
           "a.md",
           "External bytes C and more",
           true,
+          "r2",
         ),
       );
 
@@ -3123,6 +3128,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
         "notes/b.md",
         "an edit in the next document\n# B\n",
         true,
+        "rb",
       );
     });
 
@@ -3213,6 +3219,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
         "notes/a.md",
         "deferred behind the newest read\n# Hi\n",
         true,
+        "r1",
       );
       expect(screen.queryByText("This file changed outside the editor")).toBeNull();
     });
@@ -3323,6 +3330,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
         "notes/a.md",
         "and kept typing\ntyped while the file was gone\n# Hi\n",
         true,
+        "r1",
       );
       expect(screen.queryByText("This file changed outside the editor")).toBeNull();
     });
@@ -3877,6 +3885,131 @@ describe("editor/EditorShell — agent delivery lands in the open buffer (#346, 
       expect(ref.current?.getContent()).toBe(UNSAVED);
     });
   });
+
+  // #288: the revision is on disk the moment `propose_changes` answers, so the dirty tab must stop
+  // writing at once. Apart from the last case, no test here lets the FR-ED-7 poll tick (its interval
+  // is the 5s default and the fake clock never reaches it), so only the delivery itself or a refused
+  // save can raise the banner.
+  describe("an autosave never overwrites an agent's revision (#288)", () => {
+    const BANNER = "This file changed outside the editor";
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** A dirty tab with an autosave armed on a fake clock: one typed character, not yet due. */
+    async function typedDirty() {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "# Hi\n", revision: "r1" });
+      const ref = createRef<EditorShellHandle>();
+      const rendered = render(
+        <EditorShell ref={ref} root="/project" path="a.md" autosaveIntervalMs={1000} />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const view = EditorView.findFromDOM(rendered.container.querySelector<HTMLElement>(".cm-editor")!)!;
+      act(() => view.dispatch({ changes: { from: 0, insert: "x" } }));
+      return { ref, view, ...rendered };
+    }
+
+    const deliver = (ref: { current: EditorShellHandle | null }) =>
+      act(() => ref.current!.applyDelivery(DELIVERED, parsed(DELIVERED), "rev-delivered"));
+
+    it("issues no write when the autosave falls due after the revision landed", async () => {
+      const { ref } = await typedDirty();
+
+      deliver(ref);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(saveDocumentMock).not.toHaveBeenCalled();
+    });
+
+    it("shows the banner at once with Keep mine highlighted and the typed text unchanged", async () => {
+      const { ref } = await typedDirty();
+
+      deliver(ref);
+
+      expect(screen.getByText(BANNER)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Keep mine" }).className).toContain(
+        "integrity-banner__action--default",
+      );
+      expect(ref.current?.getContent()).toBe("x# Hi\n");
+    });
+
+    it("lets no later typing, manual save or dirty-close save write until the user chooses", async () => {
+      const { ref, view } = await typedDirty();
+      deliver(ref);
+
+      act(() => view.dispatch({ changes: { from: 0, insert: "y" } }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      fireEvent.keyDown(view.contentDOM, { key: "s", ctrlKey: true });
+      let saved: boolean | undefined;
+      await act(async () => {
+        saved = await ref.current!.save();
+      });
+
+      expect(saved).toBe(false);
+      expect(saveDocumentMock).not.toHaveBeenCalled();
+    });
+
+    it("Reload shows the revision's tracked changes and writes it over the delivered revision", async () => {
+      parseChangesMock.mockImplementation(async (_doc: unknown, content: string) =>
+        content === DELIVERED ? parsed(DELIVERED) : [],
+      );
+      const { ref, container } = await typedDirty();
+      deliver(ref);
+
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(ref.current?.getContent()).toBe(DELIVERED);
+      expect(container.querySelector(".cm-redlineInsert")).toBeInTheDocument();
+      expect(saveDocumentMock).toHaveBeenCalledWith(
+        "/project", "a.md", DELIVERED, true, "rev-delivered",
+      );
+    });
+
+    it("Keep mine writes the typed text against the revision the user was shown", async () => {
+      const { ref } = await typedDirty();
+      deliver(ref);
+
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(saveDocumentMock).toHaveBeenCalledWith(
+        "/project", "a.md", "x# Hi\n", true, "rev-delivered",
+      );
+    });
+
+    it("turns a save the backend refuses into the banner, with the revision recoverable", async () => {
+      // The save was issued before the delivery notice reached this tab: the backend finds the
+      // revision on disk and writes nothing (TD-7's write-hold).
+      const { ref } = await typedDirty();
+      openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-delivered" });
+      saveDocumentMock.mockRejectedValueOnce({ kind: "RevisionConflict", message: "moved on" });
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", "x# Hi\n", true, "r1");
+      expect(screen.getByText(BANNER)).toBeTruthy();
+      expect(ref.current?.getContent()).toBe("x# Hi\n");
+
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      expect(ref.current?.getContent()).toBe(DELIVERED);
+    });
+
+    it("applies a revision to a clean tab a poll had already flagged with those bytes", async () => {
+      // The poll can read the revision before its notice has been parsed. A clean tab still takes
+      // it as tracked changes, so the banner goes away (J1 Phase B).
+      const { ref } = await mounted({ externalChangePollMs: 10 });
+      openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-delivered" });
+      await waitFor(() => expect(screen.getByText(BANNER)).toBeTruthy());
+
+      deliver(ref);
+
+      expect(ref.current?.getContent()).toBe(DELIVERED);
+      expect(screen.queryByText(BANNER)).toBeNull();
+    });
+  });
 });
 
 describe("editor/EditorShell — editor-anchored comment popover (#259)", () => {
@@ -4370,7 +4503,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
       await ref.current?.save();
     });
 
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", content, false);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", content, false, "r0");
     await waitFor(() =>
       expect(container.querySelector(".cm-commentHighlight-resolved")).not.toBeNull(),
     );
