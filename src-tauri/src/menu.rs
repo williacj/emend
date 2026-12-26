@@ -1,13 +1,20 @@
-// ABOUTME: Native application menu (FR-X-1) with File > Open… and Save As… routes using
-// ABOUTME: platform-aware Cmd/Ctrl accelerators and frontend event bridges.
+// ABOUTME: Native application menu (FR-X-1): routes File > Open… and Save As… to the frontend and
+// ABOUTME: Quit/Exit to the main window's close request, with platform-aware accelerators.
 use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemBuilder, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 const FILE_MENU_ID: &str = "file";
 const SAVE_DOCUMENT_AS_LABEL: &str = "Save As…";
 const SAVE_DOCUMENT_AS_ACCELERATOR: &str = "CmdOrCtrl+Shift+S";
+const MAIN_WINDOW_LABEL: &str = "main";
+/// The app menu's Quit item on macOS and `File > Exit` on Windows.
+const QUIT_MENU_ID: &str = "quit";
+#[cfg(target_os = "macos")]
+const QUIT_LABEL: &str = "Quit Emend";
+#[cfg(not(target_os = "macos"))]
+const QUIT_LABEL: &str = "E&xit";
 
-/// The `File > Open…` item's id — `lib.rs`'s `on_menu_event` handler compares every fired event's
+/// The `File > Open…` item's id — [`handle_event`] compares every fired event's
 /// id against this constant ([`is_open_document_event`]) to decide whether to raise the picker.
 pub const OPEN_DOCUMENT_MENU_ID: &str = "open_document";
 /// The general `File > Save As…` item's id (#1519, FR-ED-2/FR-ED-8).
@@ -37,7 +44,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .hide_others()
             .show_all()
             .separator()
-            .quit()
+            .item(&quit_item(app)?)
             .build()?;
         menu.append(&app_menu)?;
     }
@@ -60,7 +67,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .separator()
             .close_window();
         #[cfg(not(target_os = "macos"))]
-        let builder = builder.separator().quit();
+        let builder = builder.separator().item(&quit_item(app)?);
         builder.build()?
     };
     menu.append(&file)?;
@@ -79,8 +86,46 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Ok(menu)
 }
 
-/// Whether `event` is `File > Open…` firing — the pure routing decision `lib.rs`'s
-/// `on_menu_event` handler acts on, factored out so it is unit-testable without a live window:
+/// A custom item rather than Tauri's predefined Quit, which ends the app natively: no close
+/// request is raised, so none of the window's close safeguards run.
+fn quit_item<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<MenuItem<R>> {
+    let builder = MenuItemBuilder::with_id(QUIT_MENU_ID, QUIT_LABEL);
+    #[cfg(target_os = "macos")]
+    let builder = builder.accelerator("Cmd+Q");
+    builder.build(app)
+}
+
+/// Routes each native menu action. Dialogs stay on the frontend (`stores/menu.ts`), so the File
+/// actions only announce which one fired.
+pub fn handle_event<R: Runtime>(app: &AppHandle<R>, event: &MenuEvent) {
+    if is_open_document_event(event) {
+        notify_open_document_requested(app);
+    } else if is_save_document_as_event(event) {
+        notify_save_document_as_requested(app);
+    } else if event.id().as_ref() == QUIT_MENU_ID {
+        request_quit(app);
+    }
+}
+
+/// Asks the main window to close, which is what its own close control does, so the frontend's one
+/// close sequence decides whether the app ends (FR-X-11, FR-ED-3). The window is brought forward
+/// first so that a refusal or a question is on screen.
+fn request_quit<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        app.exit(0);
+        return;
+    };
+    // Raising is best effort: a failure must not stop the close request.
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    if let Err(error) = window.close() {
+        eprintln!("Emend could not ask its window to close: {error}");
+    }
+}
+
+/// Whether `event` is `File > Open…` firing — the pure routing decision [`handle_event`]
+/// acts on, factored out so it is unit-testable without a live window:
 /// `tauri::menu::MenuEvent`'s `id` field is a plain `MenuId(String)`, constructible with no
 /// `AppHandle`/`Menu` at all (see the tests below).
 pub fn is_open_document_event(event: &MenuEvent) -> bool {
@@ -124,7 +169,7 @@ pub fn set_save_document_as_enabled<R: Runtime>(
 
 /// Emits [`OPEN_DOCUMENT_EVENT`] so the frontend can raise the native file picker and route the
 /// chosen path into the existing open-tab request (`App.tsx`'s `request` state, P2a-6) — the only
-/// side effect `lib.rs`'s `on_menu_event` handler performs for this item. A send failure here
+/// side effect [`handle_event`] performs for this item. A send failure here
 /// (e.g. no window has mounted a listener yet) is inert, mirroring `TauriActivityEmitter::emit`'s
 /// identical best-effort push.
 pub fn notify_open_document_requested<R: Runtime>(app: &AppHandle<R>) {
@@ -190,5 +235,45 @@ mod tests {
         ));
         assert!(save_document_as_available(&paths, Some("notes/one.md")));
         assert!(save_document_as_available(&paths, Some("notes/two.md")));
+    }
+
+    /// Fires the Quit/Exit item at a mock app and vetoes the close request, the way the frontend's
+    /// close sequence does while it has a reason or a question to show.
+    #[test]
+    fn quit_asks_the_main_window_to_close_and_a_veto_keeps_it_open() {
+        use std::sync::{Arc, Mutex};
+        use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
+
+        let app = tauri::test::mock_app();
+        WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("mock window");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+
+        app.run(move |handle, event| match event {
+            RunEvent::Ready => handle_event(handle, &event_for("quit")),
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } => {
+                api.prevent_close();
+                let window = handle
+                    .get_webview_window(&label)
+                    .expect("a vetoed close leaves the window open");
+                seen.lock().unwrap().push(label);
+                window.destroy().expect("end the mock event loop");
+            }
+            // Ends the loop, and so fails the assertion, when Quit raised no close request.
+            RunEvent::MainEventsCleared => {
+                if let Some(window) = handle.get_webview_window("main") {
+                    window.destroy().expect("end the mock event loop");
+                }
+            }
+            _ => {}
+        });
+
+        assert_eq!(*requests.lock().unwrap(), ["main"]);
     }
 }
