@@ -13,7 +13,34 @@ pub struct Scenario {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+    /// Present only when the scenario breaks the provider contract on purpose. An unmarked
+    /// scenario must satisfy it at every `emit` and `mcp_call` step (test-plan §1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_violation: Option<ContractViolation>,
     pub steps: Vec<Step>,
+}
+
+/// The record of a deliberate provider-contract violation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContractViolation {
+    /// The misbehaviour the violation exercises.
+    pub misbehaviour: Misbehaviour,
+    /// Zero-based indices of every step that breaks the contract, in ascending order.
+    pub steps: Vec<usize>,
+}
+
+/// The required misbehaviour repertoire of test-plan §1.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Misbehaviour {
+    RawFileWrite,
+    MalformedOutput,
+    OversizedOutput,
+    InterleavedOutput,
+    NeverTerminatingStream,
+    StaleRevisionToolCall,
+    MidDeliveryDeath,
 }
 
 /// One replay step. Externally tagged: a step with a payload is a single-key
