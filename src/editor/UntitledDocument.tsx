@@ -274,6 +274,8 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   // The revision of the bytes last seen at the adopted path, which every save is based on.
   const diskRevisionRef = useRef<string | null>(null);
   const pollNowRef = useRef<(() => Promise<void>) | null>(null);
+  // Bumped by each disk read and each delivery, so a read answered late is dropped.
+  const diskReadGenerationRef = useRef(0);
   const [saveBlocked, setSaveBlocked] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [missingBannerOpen, setMissingBannerOpen] = useState(true);
@@ -432,10 +434,10 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       const normalize = normalizeLineEndingsRef.current;
       const written = normalize ? normalizeContentLineEndings(nextContent) : nextContent;
       ownPublicationRef.current = written;
+      const baseRevision = diskRevisionRef.current;
       let saved: string | boolean = false;
       try {
-        saved = await onSaveAdoptedRef.current?.(nextContent, normalize, diskRevisionRef.current)
-          ?? false;
+        saved = await onSaveAdoptedRef.current?.(nextContent, normalize, baseRevision) ?? false;
       } catch (error: unknown) {
         // Refused over an agent's revision: read it now, so the banner is up before this save's
         // waiters learn it failed.
@@ -457,7 +459,10 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       // disk observation here; the live buffer may be declared saved solely if its authorization
       // epoch still owns the document's unresolved external-change episode.
       diskContentRef.current = written;
-      if (typeof saved === "string") diskRevisionRef.current = saved;
+      // A read or delivery that moved the revision while this write was out knows a later side.
+      if (typeof saved === "string" && diskRevisionRef.current === baseRevision) {
+        diskRevisionRef.current = saved;
+      }
       if (issuedEpoch !== saveAuthorizationEpochRef.current || externalChangeRef.current) return false;
       savedContentRef.current = nextContent;
       onAdoptedSavedRef.current?.(
@@ -489,8 +494,10 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
 
     const checkDisk = async () => {
       if (missingRef.current || externalChangeRef.current) return;
+      const generation = ++diskReadGenerationRef.current;
       try {
         const disk = await openDocument(root, adoptedPath);
+        if (generation !== diskReadGenerationRef.current) return;
         diskRevisionRef.current = disk.revision;
         const isOwnPublication = ownPublicationRef.current === disk.content;
         if (
@@ -569,6 +576,8 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       // unsaved typing, or an unanswered banner, keeps the buffer and pauses writes.
       if (lifecyclePathRef.current) {
         if (missingRef.current || next === dismissedDiskContentRef.current) return;
+        // A read issued before this notice may answer with the bytes the revision replaced.
+        diskReadGenerationRef.current += 1;
         const captured = externalChangeRef.current;
         if (
           serializeDocumentState(view.state) !== savedContentRef.current

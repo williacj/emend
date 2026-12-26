@@ -7,6 +7,7 @@ import { undo } from "@codemirror/commands";
 import { act, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UntitledDocument } from "./UntitledDocument";
+import { DEFAULT_EXTERNAL_CHANGE_POLL_MS } from "./externalChange";
 import type { EditorShellHandle } from "./EditorShell";
 import type { CommentThread } from "../comments/types";
 import { linkedChange, thread } from "../comments/threadFixture";
@@ -884,6 +885,37 @@ describe("editor/UntitledDocument", () => {
       expect(onSaveAdopted).not.toHaveBeenCalled();
       expect(ref.current!.getContent()).toBe("draft typed");
       expect(screen.getByText("This file changed outside the editor")).toBeInTheDocument();
+    });
+
+    it("saves over the revision on Keep mine after a read issued before it answers late", async () => {
+      const { ref, onSaveAdopted } = await adoptedDirty();
+      onSaveAdopted.mockImplementation(async () => "r3");
+      let answer!: (payload: { content: string; revision: string }) => void;
+      openDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      // The poll's next read starts, and stays unanswered; the typing is not saved yet.
+      act(() => ref.current!.setAutosaveSettings({ enabled: false, interval_ms: 1000 }));
+      await act(() => vi.advanceTimersByTimeAsync(DEFAULT_EXTERNAL_CHANGE_POLL_MS));
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+      await act(async () => answer({ content: "draft", revision: "r1" }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r2");
+    });
+
+    it("saves over the revision on Keep mine after an earlier save completes late", async () => {
+      const { ref, onSaveAdopted } = await adoptedDirty();
+      let answer!: (revision: string) => void;
+      onSaveAdopted.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(async () => answer("r-earlier"));
+
+      expect(onSaveAdopted).toHaveBeenCalledTimes(2);
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r2");
     });
 
     it("turns a save the backend refuses into the banner and saves over it only on Keep mine", async () => {

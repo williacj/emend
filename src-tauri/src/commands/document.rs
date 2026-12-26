@@ -216,9 +216,33 @@ pub fn save_document_over_on(
     normalize_line_endings: bool,
     base_revision: Option<String>,
 ) -> Result<String, CommandError> {
+    let delivered = atomic::hold_document_writes();
+    save_held_document_on(
+        &delivered,
+        session,
+        root,
+        path,
+        content,
+        normalize_line_endings,
+        base_revision,
+    )
+}
+
+/// [`save_document_over_on`] for a caller that already has TD-7's write-hold, which it shows by
+/// passing the set the hold guards. The write-hold is always taken before the docs-map writer lock
+/// (`propose_changes` takes them in that order), so a caller that saves while holding that lock must
+/// have taken the write-hold first.
+pub(crate) fn save_held_document_on(
+    delivered: &BTreeSet<String>,
+    session: &SharedOpenProject,
+    root: String,
+    path: String,
+    content: String,
+    normalize_line_endings: bool,
+    base_revision: Option<String>,
+) -> Result<String, CommandError> {
     let confined = confine(Path::new(&root), &path)?;
     require_supported_document(&confined)?;
-    let delivered = atomic::hold_document_writes();
     let mut session = super::project::lock(session);
     if let Some(project) = session.as_mut().filter(|project| project.is_root(&root)) {
         let identity = identity_relative(Path::new(&root), &confined)?;
@@ -228,7 +252,7 @@ pub fn save_document_over_on(
             content,
             normalize_line_endings,
             base_revision.as_deref(),
-            &delivered,
+            delivered,
         )?;
         let revision = Revision::of(&written).as_str().to_string();
         watchdog.refresh_baseline_to(&identity, written);
@@ -241,7 +265,7 @@ pub fn save_document_over_on(
         content,
         normalize_line_endings,
         base_revision.as_deref(),
-        &delivered,
+        delivered,
     )?;
     Ok(Revision::of(&written).as_str().to_string())
 }

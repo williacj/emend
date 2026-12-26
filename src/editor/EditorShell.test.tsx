@@ -3980,6 +3980,48 @@ describe("editor/EditorShell — agent delivery lands in the open buffer (#346, 
       );
     });
 
+    it("Keep mine stays based on the revision after a read issued before it answers late", async () => {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "# Hi\n", revision: "r1" });
+      const ref = createRef<EditorShellHandle>();
+      const rendered = render(
+        <EditorShell ref={ref} root="/project" path="a.md" autosaveIntervalMs={1000}
+          externalChangePollMs={500} />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const view = EditorView.findFromDOM(rendered.container.querySelector<HTMLElement>(".cm-editor")!)!;
+      act(() => view.dispatch({ changes: { from: 0, insert: "x" } }));
+      let answer!: (payload: { content: string; revision: string }) => void;
+      openDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      await act(() => vi.advanceTimersByTimeAsync(500));
+
+      deliver(ref);
+      await act(async () => answer({ content: "# Hi\n", revision: "r1" }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(saveDocumentMock).toHaveBeenCalledWith(
+        "/project", "a.md", "x# Hi\n", true, "rev-delivered",
+      );
+    });
+
+    it("Keep mine stays based on the revision after an earlier save completes late", async () => {
+      // The first save reached the file before the delivery read it; its answer arrives after.
+      const { ref } = await typedDirty();
+      let answer!: (revision: string) => void;
+      saveDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      deliver(ref);
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(async () => answer("rev-earlier"));
+
+      expect(saveDocumentMock).toHaveBeenCalledTimes(2);
+      expect(saveDocumentMock).toHaveBeenLastCalledWith(
+        "/project", "a.md", "x# Hi\n", true, "rev-delivered",
+      );
+    });
+
     it("turns a save the backend refuses into the banner, with the revision recoverable", async () => {
       // The save was issued before the delivery notice reached this tab: the backend finds the
       // revision on disk and writes nothing (TD-7's write-hold).

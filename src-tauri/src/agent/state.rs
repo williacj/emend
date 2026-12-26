@@ -161,7 +161,7 @@ pub struct McpContext {
     /// Runs inside `propose_changes`, after its read of the document and before its write, so a
     /// test can order a save against that interval.
     #[cfg(test)]
-    between_read_and_write: Option<Box<dyn Fn() + Send + Sync>>,
+    pub(crate) between_read_and_write: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl McpContext {

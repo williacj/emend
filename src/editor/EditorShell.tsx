@@ -783,6 +783,8 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         // A missing document has no disk side to compare (J2); bytes the user has already answered
         // the banner for are not a new revision.
         if (!viewRef.current || missingRef.current || content === dismissedDiskContentRef.current) return;
+        // A read issued before this notice may answer with the bytes the revision replaced.
+        diskReadGenerationRef.current += 1;
         // UXR-Q3 (ux-design §5 + J1 Phase B edge state — "suppress + banner"): a delivery may only
         // land in the buffer when the tab is *clean*. On a dirty tab the buffer holds unsaved user
         // edits; replacing it (and moving the baselines) would silently destroy that work and mark
@@ -1032,13 +1034,14 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         : content;
       const publication = { content: written };
       ownPublication = publication;
+      const baseRevision = diskRevisionRef.current;
       try {
         const revision = await saveDocument(
           root,
           path,
           content,
           normalizeLineEndingsRef.current,
-          diskRevisionRef.current,
+          baseRevision,
         );
         // Whatever else changed while this write was in flight, its atomic completion is the newest
         // disk state Emend itself has observed. Keep this disk-only baseline current so a poll
@@ -1050,7 +1053,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         if (ownPublication === publication) ownPublication = null;
         if (cancelled || missingRef.current) return false;
         diskContentRef.current = written;
-        diskRevisionRef.current = revision;
+        // A read or delivery that moved the revision while this write was out knows a later side
+        // than this answer does, and it is the side the user will be asked to choose against.
+        if (diskRevisionRef.current === baseRevision) diskRevisionRef.current = revision;
         // CJ-ratified detection-bound v1 (#1599): an atomic save issued before detection may finish,
         // but its completion handling cannot replace the capture or declare the buffer clean.
         if (

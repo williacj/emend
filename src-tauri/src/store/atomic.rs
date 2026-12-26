@@ -21,8 +21,24 @@ use serde::Serialize;
 /// tells an agent's revision from any other change to the file.
 static DOCUMENT_WRITE_HOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
+}
+
+/// Runs `observer` when this thread next asks for the write-hold, before it can block on it, so a
+/// test can order another holder against that moment.
+#[cfg(test)]
+pub(crate) fn before_next_document_write_hold(observer: impl FnOnce() + 'static) {
+    BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
+}
+
 /// Takes TD-7's write-hold until the guard drops.
 pub(crate) fn hold_document_writes() -> MutexGuard<'static, BTreeSet<String>> {
+    #[cfg(test)]
+    if let Some(observer) = BEFORE_HOLD.with(|slot| slot.borrow_mut().take()) {
+        observer();
+    }
     // The set only ever gains whole entries, so a panic under the hold leaves it sound.
     DOCUMENT_WRITE_HOLD
         .lock()
