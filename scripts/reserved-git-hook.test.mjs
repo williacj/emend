@@ -306,6 +306,25 @@ const GH_BRANCH_DELETIONS = [
   "env -u FOO gh pr merge 5 -d",
   "eval gh pr merge 5 -d",
   "{ gh pr merge 5 -d; }",
+  // gh skips an empty word when it looks for the command.
+  "gh '' pr merge -d",
+  'gh pr "" merge -d',
+  "gh pr -b '' merge 5 -d",
+  "gh pr merge 5 -b '' -d",
+  "gh pr merge 5 --body '' --delete-branch",
+  // A quoted `<` or `>` is text, so each of these is the value of the option before it.
+  "gh pr -b '>x' merge 5 -d",
+  "gh pr -b '>' merge 5 -d",
+  "gh pr -b \\<x merge 5 -d",
+  "gh pr merge 5 -b '>' -d",
+  "gh pr merge 5 -b'>x' -d",
+  "bash -c \"gh pr -b '>x' merge 5 -d\"",
+  "gh pr merge>/dev/null 5 -d",
+  "gh pr>/dev/null merge 5 -d",
+  "gh pr merge 5 -d>/dev/null",
+  "gh pr merge 5 &>/dev/null -d",
+  "gh pr merge 5 \\\n  -d",
+  "gh \\\n  pr merge 5 -d",
 ];
 
 const GH_REBASE_UPDATES = [
@@ -318,6 +337,9 @@ const GH_REBASE_UPDATES = [
   "gh pr --rebase=true update-branch 5",
   "/opt/homebrew/bin/gh pr update-branch 5 --rebase",
   "bash -c 'gh pr update-branch 5 --rebase'",
+  "gh pr '' update-branch --rebase",
+  "gh pr update-branch>/dev/null 5 --rebase",
+  "gh pr update-branch 5 --rebase>/dev/null",
 ];
 
 const ORDINARY_GH_COMMANDS = [
@@ -332,6 +354,11 @@ const ORDINARY_GH_COMMANDS = [
   "gh pr merge 5 --merge -b -d",
   "gh pr merge 5 --merge -bdelete",
   "gh pr merge 5 --merge -t -d",
+  "gh pr merge 5 --merge --body '> -d'",
+  "gh pr merge 5 --merge -b'> -d'",
+  "gh pr merge 5 --merge>/dev/null",
+  "gh pr merge 5 --merge &>merged-delete.txt",
+  "gh pr update-branch 5>/dev/null",
   "gh pr merge 5 --merge -R williacj/emend",
   "gh pr update-branch",
   "gh pr update-branch 5",

@@ -625,13 +625,14 @@ const CONFIG_SUBCOMMANDS = new Set([
  *
  * gh accepts a command's options ahead of the command itself, and finds the command by skipping
  * them. An option it does not know there takes the word after it, unless it holds an `=` or is a
- * cluster of letters. So `gh pr -b view merge 5` is a merge whose body is `view`.
+ * cluster of letters. So `gh pr -b view merge 5` is a merge whose body is `view`. An empty word is
+ * skipped too, so `gh pr "" merge` is a merge.
  */
-function ghCommand(given) {
-  const words = withoutRedirections(given);
+function ghCommand(words) {
   const path = ['gh'];
   for (let i = 0; i < words.length && path.length < 3; i++) {
     const word = words[i];
+    if (word === '') continue;
     if (!word.startsWith('-')) path.push(word);
     else if (!word.includes('=') && (word.startsWith('--') || word.length === 2)) i++;
   }

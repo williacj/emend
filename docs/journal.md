@@ -7,7 +7,7 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 # 2026-12-25 — williacj/emend#124: the reserved-git hook covers gh pr merge, close and update-branch
 
-- **Technical Insights: gh does not parse options as git does** (probed with `--help` on gh 2.108). It rejects an abbreviated long option. It accepts a command's options ahead of the command, so `gh --delete-branch=true pr merge 5` parses as a merge. An option ahead of the command takes the next word unless it holds an `=` or is a cluster, so `gh pr -b view merge 5` is a merge. `gh pr close` has the same `--delete-branch` as `gh pr merge`, so the hook refuses it there too.
+- **Technical Insights: gh does not parse options as git does** (probed with `--help` on gh 2.108). It rejects an abbreviated long option. It accepts a command's options ahead of the command, so `gh --delete-branch=true pr merge 5` parses as a merge. An option ahead of the command takes the next word unless it holds an `=` or is a cluster, so `gh pr -b view merge 5` is a merge. It skips an empty word when it looks for the command, so `gh pr '' merge` is a merge too. `gh pr close` has the same `--delete-branch` as `gh pr merge`, so the hook refuses it there too.
 
 # 2026-12-25 — williacj/emend#123: the reserved-git hook covers mirror, prune, update-ref and git config
 
