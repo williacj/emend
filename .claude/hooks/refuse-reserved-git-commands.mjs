@@ -1,5 +1,6 @@
 // ABOUTME: Claude Code's PreToolUse gate on Bash. Refuses reserved git and gh spellings and
-// literal pushes to the default branch, whose name it reads from the local remote HEAD.
+// literal pushes to the default branch, whose name it reads from the local remote HEAD, and holds a
+// `gh pr edit` to the body of the session's own pull request, which it looks up with `gh pr view`.
 // Reads the hook payload on stdin; prints a deny decision, or nothing when it has no objection.
 
 import { spawnSync } from 'node:child_process';
@@ -46,13 +47,28 @@ const REDIRECTION_OPERATOR = new Set(['<&', '>&', '>|', '>>', '<>']);
 
 // A `<` or `>` that was quoted, or that belongs to an expansion, is text rather than a redirection.
 // The tokens carry no quoting, so the lexer writes such a one as a character Unicode reserves from
-// text, and every `<` or `>` left in a token is an operator. A command that holds either reserved
-// character itself is unreadable.
-const LITERAL_LESS = '\uFDD0';
-const LITERAL_GREATER = '\uFDD1';
-const asText = (read) => read.replaceAll('<', LITERAL_LESS).replaceAll('>', LITERAL_GREATER);
-/** A token as the program would receive it, for a token that is itself read as shell text. */
-const asWritten = (token) => token.replaceAll(LITERAL_LESS, '<').replaceAll(LITERAL_GREATER, '>');
+// text, and every `<` or `>` left in a token is an operator. The characters that begin an expansion
+// are written the same way where quoting makes them text, so one left in a token is one bash
+// expands. A command that holds a reserved character itself is unreadable.
+const SHELL_CHARACTERS = '<>$`*?[{';
+const RESERVED_FROM_TEXT = /[\uFDD0-\uFDEF]/;
+const literal = (ch) => String.fromCharCode(0xfdd0 + SHELL_CHARACTERS.indexOf(ch));
+/** A `$` before a variable's name inside double quotes, whose value stays part of the one word. */
+const QUOTED_VARIABLE = '\uFDDF';
+/** Text of an expansion: its `<` and `>` are no redirection, and bash still expands the rest. */
+const asText = (read) => read.replace(/[<>]/g, literal);
+/** Quoted text, which bash neither redirects nor expands. */
+const asLiteral = (read) => read.replace(/[<>$`*?[{]/g, literal);
+/** A token as it was written but for its quoting, for a token that is itself read as shell text. */
+const asWritten = (token) =>
+  token.replace(/[\uFDD0-\uFDEF]/g, (ch) =>
+    ch === QUOTED_VARIABLE ? '$' : SHELL_CHARACTERS[ch.charCodeAt(0) - 0xfdd0],
+  );
+/**
+ * Whether bash may make several words of this token, or words this gate does not see: it holds an
+ * unquoted expansion, a `$@`, a command substitution or a process substitution.
+ */
+const mayBecomeOtherWords = (token) => /[$`*?[{]|[\uFDD0\uFDD1]\(/.test(token);
 
 /**
  * The part of a word that may come before a redirection operator and belong to it: a descriptor's
@@ -241,7 +257,7 @@ function closingBacktick(text, start) {
 
 /** Refuse text that holds a character the lexer gives a meaning of its own. */
 function requireUnreserved(text) {
-  if (text.includes(LITERAL_LESS) || text.includes(LITERAL_GREATER)) {
+  if (RESERVED_FROM_TEXT.test(text)) {
     throw new Unreadable('the command holds a character reserved from text');
   }
 }
@@ -355,6 +371,14 @@ function commandsIn(text, wholeExpansions) {
       i++;
       continue;
     }
+    if (quote === '"' && ch === '$') {
+      const [variable] = /^\$(?:[A-Za-z_]|\{[A-Za-z_][A-Za-z0-9_]*\})/.exec(text.slice(i, i + 256)) ?? [];
+      if (variable) {
+        add(QUOTED_VARIABLE + asLiteral(variable.slice(1)));
+        i += variable.length - 1;
+        continue;
+      }
+    }
     if (wholeExpansions && (quote === null || quote === '"') && ch === '$' && text[i + 1] === '{') {
       openExpansion('${', '}');
       i++;
@@ -364,7 +388,7 @@ function commandsIn(text, wholeExpansions) {
       const { decoded, end } = ansiQuotedAt(text, i + 2);
       requireUnreserved(decoded);
       word += "'";
-      add(asText(decoded));
+      add(asLiteral(decoded));
       i = end;
       continue;
     }
@@ -377,11 +401,12 @@ function commandsIn(text, wholeExpansions) {
       continue;
     }
     if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < text.length) add(asText(text[++i]));
+      if (ch === '\\' && quote === '"' && i + 1 < text.length) add(asLiteral(text[++i]));
       else if (ch === quote) {
         quote = null;
         open = true;
-      } else add(asText(ch));
+      } else if (quote === '"' && (ch === '$' || ch === '`')) add(ch);
+      else add(asLiteral(ch));
       continue;
     }
 
@@ -399,7 +424,7 @@ function commandsIn(text, wholeExpansions) {
     if (ch === '\\' && i + 1 < text.length) {
       // The backslash marks the word as quoted, as a quote does above.
       word += ch;
-      add(asText(text[++i]));
+      add(asLiteral(text[++i]));
       continue;
     }
     if (inParameter) {
@@ -573,6 +598,11 @@ const VALUE_OPTIONS = {
     long: new Set(['--comment', '--repo']),
     short: new Set(['c', 'R']),
   },
+  // Any option but the body file's is refused, so no other option's value has to be stepped over.
+  'gh pr edit': {
+    long: new Set(['--body-file']),
+    short: new Set(['F']),
+  },
   'gh pr merge': {
     long: new Set([
       '--author-email',
@@ -652,6 +682,9 @@ function walkArguments(words, subcommand, onOption, onOperand) {
   }
 }
 
+/** Where AGENTS.md states what a `gh pr edit` may do. */
+const PULL_REQUEST_EDIT_RULE = '"Git operations reserved to the owner"';
+
 const deletesTheHeadBranch = (option) =>
   option === '--delete-branch' || option === '-d'
     ? 'deleting a pull request\'s head branch (--delete-branch)'
@@ -685,6 +718,10 @@ const RESERVED = {
       ? 'deleting a ref (update-ref -d)'
       : null,
   'gh pr close': deletesTheHeadBranch,
+  'gh pr edit': (option) =>
+    option === '--body-file' || option === '-F'
+      ? null
+      : `editing more of a pull request than its body, or selecting its repository (${PULL_REQUEST_EDIT_RULE})`,
   'gh pr merge': deletesTheHeadBranch,
   'gh pr update-branch': (option) =>
     option === '--rebase' ? 'a force push (update-branch --rebase)' : null,
@@ -806,9 +843,140 @@ function literalDefaultPush(words, cwd) {
   return null;
 }
 
+/** The repository whose pull requests a session may edit, by the rule in AGENTS.md. */
+const REPOSITORY = 'williacj/emend';
+
+/**
+ * Why a `gh pr edit` could not be ruled on, once one could not. It is kept rather than thrown, so a
+ * reserved command found later in the same text is still the reason given.
+ */
+let uncheckable = null;
+function couldNotCheck(why) {
+  uncheckable ??= why;
+  return null;
+}
+
+// Claude Code lets the call go on when this hook outlasts the timeout .claude/settings.json gives
+// it, so what these limits add up to stays well inside that timeout.
+const GIT_TIMEOUT_MS = 1_500;
+const GH_TIMEOUT_MS = 5_000;
+
+/** The one line a git command printed in that checkout, or null when it failed. */
+function gitLine(args, cwd) {
+  const { status, stdout } = spawnSync('git', args, {
+    cwd, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, windowsHide: true,
+  });
+  return status === 0 ? stdout.trim() : null;
+}
+
+/**
+ * Whether this selector names the session's own pull request: the one in REPOSITORY whose head is
+ * the branch the checkout is on, in REPOSITORY. Returns the reason to refuse, or null.
+ *
+ * `gh pr view` finds a pull request by the same rules as `gh pr edit`, so it is asked with the
+ * selector as given, an empty one included, and nothing here decides what a selector means. No text
+ * it returns is repeated in a reason, because anyone may name a branch on a fork.
+ */
+function otherPullRequest(selector, cwd) {
+  const head = gitLine(['symbolic-ref', '-q', 'HEAD'], cwd);
+  if (!head?.startsWith('refs/heads/')) return couldNotCheck('the session is on no branch of a git checkout');
+  const branch = head.slice('refs/heads/'.length);
+  const origin = gitLine(['remote', 'get-url', 'origin'], cwd);
+  if (!/^(?:https:\/\/(?:[^/@]+@)?|ssh:\/\/git@|git@)github\.com[:/]williacj\/emend(?:\.git)?\/?$/i.test(origin ?? '')) {
+    return couldNotCheck(`the session's checkout has no origin that is ${REPOSITORY}`);
+  }
+
+  const { status, stdout, error } = spawnSync(
+    'gh',
+    ['pr', 'view', '--json', 'url,headRefName,headRepository,headRepositoryOwner', ...(selector ? ['--', selector] : [])],
+    {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: GH_TIMEOUT_MS,
+      windowsHide: true,
+    },
+  );
+  if (error?.code === 'ETIMEDOUT') return couldNotCheck('`gh pr view` did not answer in time');
+  if (status !== 0) return couldNotCheck('`gh pr view` did not find the pull request, or could not run');
+  let found;
+  try {
+    found = JSON.parse(stdout);
+  } catch {
+    return couldNotCheck('`gh pr view` gave an answer this hook cannot read');
+  }
+  const base = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(found?.url)?.[1];
+  const owner = found?.headRepositoryOwner?.login;
+  const name = found?.headRepository?.name;
+  if (!base || !owner || !name || !found.headRefName) {
+    return couldNotCheck('`gh pr view` did not say which repository and branch the pull request is from');
+  }
+
+  const other = (why) =>
+    `editing a pull request that is not the session's own: ${why} (${PULL_REQUEST_EDIT_RULE})`;
+  if (base.toLowerCase() !== REPOSITORY) return other(`it is not in ${REPOSITORY}`);
+  if (`${owner}/${name}`.toLowerCase() !== REPOSITORY) return other(`its head is not in ${REPOSITORY}`);
+  if (found.headRefName !== branch) return other(`its head is not ${branch}, the branch this session is on`);
+  return null;
+}
+
+/** Each lookup's answer, because one command is read more than once. */
+const lookups = new Map();
+
+/**
+ * Rule on a `gh pr edit`, given the words after `gh` and the session it runs in. AGENTS.md excepts
+ * one edit from its rule: the body-file option alone, on the session's own pull request.
+ */
+function pullRequestEditObjection(given, session) {
+  if (session.repositorySelected || process.env.GH_REPO) {
+    return `selecting the repository of a pull request edit with GH_REPO (${PULL_REQUEST_EDIT_RULE})`;
+  }
+  const words = withoutRedirections(given);
+  const operands = [];
+  let objection = null;
+  let carriesABody = false;
+  walkArguments(
+    words,
+    'gh pr edit',
+    (option) => {
+      carriesABody = true;
+      objection ??= RESERVED['gh pr edit'](option);
+    },
+    (operand) => operands.push(operand),
+  );
+  if (objection) return objection;
+  if (!carriesABody) {
+    return `editing a pull request with no body-file option (${PULL_REQUEST_EDIT_RULE})`;
+  }
+
+  if (session.unknown) return couldNotCheck(session.unknown);
+  if (!session.isOnlyCommand()) {
+    return couldNotCheck('it could not tell which checkout the edit runs in, because the line holds another command');
+  }
+  // The command's own two words are operands too, wherever gh accepted them.
+  for (const word of ['pr', 'edit']) operands.splice(operands.indexOf(word), 1);
+  if (given.some(mayBecomeOtherWords) || operands.some((operand) => operand.includes(QUOTED_VARIABLE))) {
+    return couldNotCheck('the shell works out some of its words, so write each one out');
+  }
+  if (operands.length > 1) return couldNotCheck('it names more than one pull request');
+
+  const selector = asWritten(operands[0] ?? '');
+  // gh asks the host a URL names, so a URL for anywhere else is refused before anything is asked.
+  if (/^https?:/i.test(selector) && !/^https?:\/\/(?:www\.)?github\.com\/williacj\/emend\/pull\/\d/i.test(selector)) {
+    return `editing a pull request outside ${REPOSITORY} (${PULL_REQUEST_EDIT_RULE})`;
+  }
+  if (!lookups.has(selector)) {
+    // There is time for one lookup only, whatever shells may make of the command.
+    if (lookups.size) return couldNotCheck('shells may read it as naming more than one pull request');
+    lookups.set(selector, otherPullRequest(selector, session.cwd));
+  }
+  return lookups.get(selector);
+}
+
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 // A shell keyword is a word, not an operator, so `commandsIn` leaves it as the first word of the
 // command bash goes on to run and puts the program in the word after it. `{ git push --force; }`
@@ -972,6 +1140,12 @@ const PREFIX_PROGRAMS = new Set([
 ]);
 
 /**
+ * The programs on `PREFIX_PROGRAMS` that may give a command another directory, environment, user or
+ * argument, so that what it does cannot be read from the session and the words written here.
+ */
+const PREFIX_THAT_CHANGES_THE_COMMAND = new Set(['doas', 'env', 'sudo', 'xargs']);
+
+/**
  * Options of programs on `PREFIX_PROGRAMS` that carry a **whole command inside one word**. The
  * prefix scan reads every word after the prefix looking for a program, so a command written inside
  * one of those words is a word that is no program and the scan reaches nothing. `env -S` splits the
@@ -1046,13 +1220,22 @@ function commandsCarriedInAWord(words, option) {
  *
  * Bash and zsh read `&>` as one redirection, and dash reads it as `&` and then `>`. The lexer reads
  * it as dash does, so the text is also read with each one written as a plain `>`.
+ *
+ * `session` is what the text runs in, which a `gh pr edit` is ruled on by: the session's directory
+ * as `cwd`, `unknown` as the reason an edit here could not be checked, `repositorySelected` when
+ * GH_REPO is set, and `isOnlyCommand` for whether anything else runs beside it.
  */
-function objectionToText(text, depth, cwd) {
+function objectionToText(text, depth, cwd, outer) {
+  const bashReading = text.replaceAll('&>', '>');
+  const session = {
+    ...outer,
+    isOnlyCommand: () => outer.isOnlyCommand() && commandsIn(bashReading, true).length === 1,
+  };
   for (const wholeExpansions of [true, false]) {
-    for (const reading of new Set([text, text.replaceAll('&>', '>')])) {
+    for (const reading of new Set([text, bashReading])) {
       const commands = commandsIn(reading, wholeExpansions);
       for (const words of commands) {
-        const objection = objectionTo(words, depth, commands.length === 1 ? cwd : null);
+        const objection = objectionTo(words, depth, commands.length === 1 ? cwd : null, session);
         if (objection) return objection;
       }
     }
@@ -1061,30 +1244,46 @@ function objectionToText(text, depth, cwd) {
 }
 
 /** Inspect one command. Returns the reason to refuse, or null. */
-function objectionTo(given, depth, cwd) {
+function objectionTo(given, depth, cwd, outer) {
   // A command may carry environment assignments and shell keywords before the program it runs:
   // `GIT_AUTHOR_DATE=… git commit …` and `{ git push --force; }` both run git, and neither has it
   // as word one.
   const words = programWords(given);
   if (!words.length) return null;
 
+  const session = { ...outer };
+  for (const word of given.slice(0, given.length - words.length)) {
+    if (!ASSIGNMENT.test(word)) continue;
+    if (/^GH_REPO\+?=/.test(word)) session.repositorySelected = true;
+    else session.unknown ??= 'a variable set for it may change the checkout or the repository it uses';
+  }
+
   // Read the words the program receives as well as the words as written. The first reading reaches
   // an option or a subcommand behind a redirection. The second is kept because the reading that
   // divides expansions takes the `>` in `${x:-a > b}` for a redirection, where it is text.
-  const received = withoutRedirections(words);
-  if (received.length < words.length) {
-    const objection = objectionTo(received, depth, cwd);
+  const received = withoutRedirections(given);
+  if (received.length < given.length) {
+    const objection = objectionTo(received, depth, cwd, outer);
     if (objection) return objection;
   }
 
-  // A shell asked to run a command string is that command string; look inside it once.
   const program = basename(words[0]);
+  if (PREFIX_THAT_CHANGES_THE_COMMAND.has(program)) {
+    session.unknown ??= `${program} may change where the edit runs, or what it is given`;
+  }
+  // Text carried in a word is not fully known when the shell around it expands part of that word.
+  const carried = (text) =>
+    mayBecomeOtherWords(text) || text.includes(QUOTED_VARIABLE)
+      ? { ...session, unknown: session.unknown ?? 'the shell works out some of its words, so write each one out' }
+      : session;
+
+  // A shell asked to run a command string is that command string; look inside it once.
   if (SHELLS.has(program) && depth < 2) {
     // -c may be written in a cluster, as `bash -lc "…"`.
     const flag = words.findIndex((word) => word === '-c' || (isCluster(word) && word.includes('c')));
     const script = flag === -1 ? undefined : words[flag + 1];
     if (script !== undefined) {
-      return objectionToText(asWritten(script), depth + 1);
+      return objectionToText(asWritten(script), depth + 1, undefined, carried(script));
     }
     return null;
   }
@@ -1092,7 +1291,8 @@ function objectionTo(given, depth, cwd) {
   // `eval` joins its arguments with a blank and runs the result as shell text, so no one word is
   // the command it runs and the text is re-read the way a shell's `-c` argument is.
   if (program === 'eval' && depth < 2) {
-    return objectionToText(asWritten(words.slice(1).join(' ')), depth + 1);
+    const text = words.slice(1).join(' ');
+    return objectionToText(asWritten(text), depth + 1, undefined, carried(text));
   }
 
   // `env -S`, `flock -c` and `sudo -s` / `-i` carry the whole command inside one word, so the scan
@@ -1103,7 +1303,7 @@ function objectionTo(given, depth, cwd) {
   // also ordinary prefixes and `env -u FOO git push --force` is reached by the scan.
   for (const option of COMMANDS_CARRIED_IN_A_WORD.get(program) ?? []) {
     for (const text of commandsCarriedInAWord(words, option)) {
-      const objection = objectionToText(asWritten(text), depth);
+      const objection = objectionToText(asWritten(text), depth, undefined, carried(text));
       if (objection) return objection;
     }
   }
@@ -1114,7 +1314,7 @@ function objectionTo(given, depth, cwd) {
   // budget for looking inside one: `sudo bash -c '…'` has to reach the script.
   if (PREFIX_PROGRAMS.has(program)) {
     for (let at = 1; at < words.length; at++) {
-      const objection = objectionTo(words.slice(at), depth);
+      const objection = objectionTo(words.slice(at), depth, undefined, session);
       if (objection) return objection;
     }
     return null;
@@ -1124,6 +1324,7 @@ function objectionTo(given, depth, cwd) {
     const command = ghCommand(words.slice(1));
     const rule = RESERVED[command];
     if (!rule) return null;
+    if (command === 'gh pr edit') return pullRequestEditObjection(words.slice(1), session);
 
     let objection = null;
     walkArguments(
@@ -1214,7 +1415,12 @@ function main() {
 
   let objection;
   try {
-    objection = objectionToText(command, 0, payload.cwd);
+    objection = objectionToText(command, 0, payload.cwd, {
+      cwd: payload.cwd,
+      unknown: typeof payload.cwd === 'string' ? null : 'the session gave no directory',
+      repositorySelected: false,
+      isOnlyCommand: () => true,
+    });
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error;
     refuse(`This hook could not read the command (${error.message}), so it refused.`);
@@ -1224,6 +1430,8 @@ function main() {
       `AGENTS.md reserves this to the owner: ${objection}. Ask, rather than working around it.`,
     );
   }
+
+  if (uncheckable) refuse(`This hook could not check this pull request edit, so it refused: ${uncheckable}.`);
 
   stepAside();
 }

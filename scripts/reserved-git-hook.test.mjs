@@ -3,9 +3,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HOOK = join(
@@ -538,4 +540,499 @@ test("the reserved-git hook refuses gh pr update-branch --rebase", (t) => {
 
 test("the reserved-git hook allows ordinary gh commands", (t) => {
   assertRulings(t, ORDINARY_GH_COMMANDS, "allowed");
+});
+
+// Below, a command's own options decide some rulings and the pull request it names decides the rest.
+// That lookup runs `gh pr view`, so these tests put a stand-in `gh` first on PATH. It answers from
+// PULLS, and logs each call. The hook, git and the checkout are real.
+
+const SECTION = '"Git operations reserved to the owner"';
+const TOPIC = "topic";
+const pull = (number, head = {}, base = "williacj/emend") => ({
+  number,
+  url: `https://github.com/${base}/pull/${number}`,
+  headRefName: TOPIC,
+  headRepository: { name: "emend" },
+  headRepositoryOwner: { login: "williacj" },
+  ...head,
+});
+const OWN = pull(5);
+const OTHER = pull(7, { headRefName: "elsewhere" });
+const FORK = pull(8, { headRepositoryOwner: { login: "mallory" } });
+const RENAMED_FORK = pull(9, { headRepository: { name: "emend-fork" } });
+const PULLS = {
+  "": OWN,
+  5: OWN,
+  "#5": OWN,
+  [TOPIC]: OWN,
+  "williacj:topic": OWN,
+  "https://github.com/williacj/emend/pull/5": OWN,
+  "https://github.com/williacj/emend/pull/5/": OWN,
+  "https://github.com/williacj/emend/pull/5/files": OWN,
+  "https://GitHub.com/Williacj/Emend/pull/5": OWN,
+  "http://www.github.com/williacj/emend/pull/5#issuecomment-1": OWN,
+  7: OTHER,
+  "--web": OTHER,
+  elsewhere: OTHER,
+  "https://github.com/williacj/emend/pull/7": OTHER,
+  // gh reads a selector that is a number as a pull request's number, whatever branches exist.
+  228: pull(228, { headRefName: "elsewhere" }),
+  8: FORK,
+  "mallory:topic": FORK,
+  9: RENAMED_FORK,
+  10: pull(10, {}, "mallory/emend"),
+  11: pull(11, { headRefName: "Topic" }),
+  "https://github.com/mallory/emend/pull/5": pull(5, {}, "mallory/emend"),
+  // gh reports no head repository once a fork is deleted.
+  20: pull(20, { headRepository: null, headRepositoryOwner: null }),
+  21: pull(21, { headRefName: undefined }),
+  22: "not JSON",
+  23: { answer: "nothing" },
+  // The words as written, so that only refusing to guess what the shell makes of them passes.
+  "$PR": OWN,
+};
+
+const GH_STUB = `
+const { appendFileSync, readFileSync } = require("node:fs");
+const { basename, dirname, join } = require("node:path");
+const windows = process.platform === "win32";
+// On Windows this file is preloaded into every node, and only the one named gh.exe is the stand-in.
+if (!windows || basename(process.execPath).toLowerCase() === "gh.exe") {
+  const args = [...(windows ? [basename(process.argv[1])] : [process.argv[2]]), ...process.argv.slice(windows ? 2 : 3)];
+  appendFileSync(join(__dirname, "calls.log"), JSON.stringify(args) + "\\n");
+  const options = args.slice(2);
+  const json = options.indexOf("--json");
+  if (json !== -1) options.splice(json, 2);
+  if (options[0] === "--") options.shift();
+  else if (options[0]?.startsWith("-")) options.push("not a selector");
+  const answer = JSON.parse(readFileSync(join(__dirname, "pulls.json"), "utf8"))[options[0] ?? ""];
+  if (args[0] !== "pr" || args[1] !== "view" || options.length > 1 || answer === undefined) {
+    process.stderr.write("no pull requests found\\n");
+    process.exit(1);
+  }
+  if (answer === "hang") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  process.stdout.write(typeof answer === "string" ? answer : JSON.stringify(answer));
+  process.exit(0);
+}
+`;
+
+/** Puts a stand-in `gh` first on PATH. Windows runs only an .exe by name, so there it is node itself. */
+function installGh(t, env, pulls) {
+  const directory = mkdtempSync(join(tmpdir(), "emend-gh-stub-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, "pulls.json"), JSON.stringify(pulls));
+  const pathName = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  const stubbed = { ...env, [pathName]: `${directory}${delimiter}${env[pathName]}` };
+  if (process.platform === "win32") {
+    const preload = join(directory, "stub.cjs");
+    writeFileSync(preload, GH_STUB);
+    try {
+      linkSync(process.execPath, join(directory, "gh.exe"));
+    } catch {
+      copyFileSync(process.execPath, join(directory, "gh.exe"));
+    }
+    stubbed.NODE_OPTIONS = `--require "${preload.replaceAll("\\", "/")}"`;
+  } else {
+    writeFileSync(join(directory, "gh"), `#!${process.execPath}\n${GH_STUB}`, { mode: 0o755 });
+  }
+  const log = join(directory, "calls.log");
+  return { env: stubbed, calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []) };
+}
+
+/** A checkout on `topic` whose origin is williacj/emend, with the stand-in gh. */
+function createTopicCheckout(t, { pulls = PULLS, head = TOPIC, origin = "https://github.com/williacj/emend.git", gh = true } = {}) {
+  const repository = createRepository(t);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { ...repository, encoding: "utf8" });
+    assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.error ?? result.stderr}`);
+  };
+  git("symbolic-ref", "HEAD", `refs/heads/${head}`);
+  if (origin) git("remote", "add", "origin", origin);
+  const { GH_REPO, ...env } = repository.env;
+  const stub = gh ? installGh(t, env, pulls) : { env, calls: () => [] };
+  return { cwd: repository.cwd, env: stub.env, calls: stub.calls, git };
+}
+
+/**
+ * What the hook decided on a pull request edit: `allowed`, `reserved` with a reason that names the
+ * rule in AGENTS.md, or `unchecked` with a reason that does not claim any rule reserves it.
+ */
+function editRuling(command, { cwd, env }) {
+  const input = JSON.stringify({
+    hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd,
+  });
+  const { status, stdout, stderr } = spawnSync(process.execPath, [HOOK], { cwd: tmpdir(), env, input, encoding: "utf8" });
+  if (status === 0 && stdout === "") return { ruling: "allowed", reason: "" };
+  if (status === 2) {
+    const { permissionDecision, permissionDecisionReason: reason } = JSON.parse(stdout).hookSpecificOutput;
+    if (permissionDecision === "deny") {
+      if (reason.startsWith("AGENTS.md reserves this to the owner: ") && reason.includes(SECTION)) {
+        return { ruling: "reserved", reason };
+      }
+      if (reason.startsWith("This hook could not check") && !reason.includes("AGENTS.md")) {
+        return { ruling: "unchecked", reason };
+      }
+    }
+  }
+  return { ruling: `exit ${status}`, reason: `${stdout}${stderr}` };
+}
+
+function assertEditRulings(checkout, commands, expected, reasonPattern = /(?:)/) {
+  const wrong = commands
+    .map((command) => ({ command, ...editRuling(command, checkout) }))
+    .filter(({ ruling: got, reason }) => got !== expected || !reasonPattern.test(reason));
+  assert.deepEqual(wrong, [], `every command should be ${expected}, with a reason matching ${reasonPattern}`);
+}
+
+const EDITS_WITH_ANOTHER_OPTION = [
+  "gh pr edit 5 --title x --body-file f",
+  "gh pr edit 5 --title=x --body-file f",
+  "gh pr edit 5 -t x --body-file f",
+  "gh pr edit 5 -tx --body-file f",
+  "gh pr edit 5 -t=x --body-file f",
+  "gh pr edit 5 --body-file f --title x",
+  "gh pr edit --title x 5 --body-file f",
+  "gh pr edit 5 --body-file f --add-label=x",
+  "gh pr edit 5 --body-file f --add-label x",
+  "gh pr edit 5 --body-file f --remove-label x",
+  "gh pr edit 5 --body-file f --repo=o/r",
+  "gh pr edit 5 --body-file f --repo williacj/emend",
+  "gh pr edit 5 --body-file f -R o/r",
+  "gh pr edit 5 --body-file f -Ro/r",
+  "gh pr -R williacj/emend edit 5 --body-file f",
+  "gh -R williacj/emend pr edit 5 --body-file f",
+  "gh --title=x pr edit 5 --body-file f",
+  "gh pr -t edit edit 5 --body-file f",
+  "gh pr edit 5 --body x",
+  "gh pr edit 5 --body=x",
+  "gh pr edit 5 -bx",
+  "gh pr edit 5 --body-file f --base main",
+  "gh pr edit 5 --body-file f -Bmain",
+  "gh pr edit 5 --body-file f --milestone x",
+  "gh pr edit 5 --body-file f -m x",
+  "gh pr edit 5 --body-file f --remove-milestone",
+  "gh pr edit 5 --body-file f --remove-milestone=true",
+  "gh pr edit 5 --body-file f --add-reviewer x",
+  "gh pr edit 5 --body-file f --remove-reviewer=x",
+  "gh pr edit 5 --body-file f --add-assignee @me",
+  "gh pr edit 5 --body-file f --remove-assignee @me",
+  "gh pr edit 5 --body-file f --add-project x",
+  "gh pr edit 5 --body-file f --remove-project x",
+  "gh pr edit 5 --body-file f --attach x.png",
+  "gh pr edit 5 -F f -F g --title x",
+  "gh pr edit 5 -Ff -tx",
+  "gh pr edit 5 -F '' --title x",
+  "gh pr edit 5 -F '>x' --title x",
+  "gh pr edit 5 -F f>/dev/null --title x",
+  "gh pr edit 5 $'--title' x -F f",
+  "gh pr '' edit 5 --title x -F f",
+  "gh pr edit 5 --title \"$T\" --body-file f",
+  "gh pr edit 5 --body-file f \"--$OPTION\"",
+  "cd x && gh pr edit 5 --title x --body-file f",
+  // With no body-file option, the edit is not the one the rule excepts.
+  "gh pr edit 5",
+  "gh pr edit",
+  "gh pr edit -- 5 --body-file f",
+];
+
+const EDITS_WITH_THE_REPOSITORY_SET = [
+  "GH_REPO=o/r gh pr edit 5 --body-file f",
+  "GH_REPO=williacj/emend gh pr edit 5 --body-file f",
+  "GH_REPO=williacj/emend gh pr edit --body-file f",
+  "GH_REPO='o/r' gh pr edit 5 -F f",
+  "GH_REPO+=o/r gh pr edit 5 -F f",
+  "X=1 GH_REPO=o/r gh pr edit 5 -F f",
+  "env GH_REPO=o/r gh pr edit 5 --body-file f",
+  "env GH_REPO=williacj/emend gh pr edit 5 --body-file f",
+  "env -u FOO GH_REPO=o/r gh pr edit 5 --body-file f",
+  "env -i X=1 GH_REPO=o/r gh pr edit 5 --body-file f",
+  "env 'GH_REPO=o/r' gh pr edit 5 --body-file f",
+  "env -S 'GH_REPO=o/r gh pr edit 5 --body-file f'",
+  "GH_REPO=o/r bash -c 'gh pr edit 5 --body-file f'",
+  "GH_REPO=o/r timeout 5 gh pr edit 5 --body-file f",
+  "bash -c 'GH_REPO=o/r gh pr edit 5 --body-file f'",
+  "GH_REPO=o/r >/dev/null gh pr edit 5 --body-file f",
+];
+
+const OWN_BODY_EDITS = [
+  "gh pr edit 5 --body-file f",
+  "gh pr edit 5 --body-file=f",
+  "gh pr edit 5 -F f",
+  "gh pr edit 5 -Ff",
+  "gh pr edit 5 -F=f",
+  "gh pr edit --body-file f 5",
+  "gh pr edit -F f -- 5",
+  "gh pr edit 5 -F f -F g",
+  "gh pr edit 5 -F -f",
+  "gh pr edit 5 --body-file --title",
+  "gh pr --body-file f edit 5",
+  "gh pr edit '#5' -F f",
+  "gh pr edit topic --body-file f",
+  "gh pr edit williacj:topic --body-file f",
+  "gh pr edit https://github.com/williacj/emend/pull/5 --body-file f",
+  "gh pr edit https://github.com/williacj/emend/pull/5/ --body-file f",
+  "gh pr edit https://github.com/williacj/emend/pull/5/files --body-file f",
+  "gh pr edit https://GitHub.com/Williacj/Emend/pull/5 --body-file f",
+  "gh pr edit 'http://www.github.com/williacj/emend/pull/5#issuecomment-1' --body-file f",
+  // With no pull request named, gh takes the current branch's.
+  "gh pr edit --body-file f",
+  "gh pr edit -Ff",
+  "gh pr edit -F 7",
+  "gh pr edit '' -F f",
+  "gh pr edit 5 --body-file f 2>&1",
+  "gh pr edit 5 --body-file f &>/dev/null",
+  "gh pr edit 5 --body-file f >\"$LOG\"",
+  "gh pr edit 5 --body-file \"$TMPDIR/body.md\"",
+  "gh pr edit 5 --body-file \"${TMPDIR}/body.md\"",
+  "gh pr edit 5 --body-file '$x *{a,b}.md'",
+  "gh pr edit 5 --body-file a\\ body.md",
+  "gh pr edit 5 --body-file ~/body.md",
+  "gh pr edit 5 --body-file - <<'EOF'\nA `body` with $x; and gh pr edit 7 --title x\nEOF",
+  "gh pr edit 5 \\\n  --body-file f",
+  "gh pr edit 5 --body-file f # the description",
+  "/opt/homebrew/bin/gh pr edit 5 --body-file f",
+  "bash -c 'gh pr edit 5 --body-file f'",
+  "timeout 60 gh pr edit 5 --body-file f",
+];
+
+const OTHER_PULL_REQUEST_EDITS = [
+  "gh pr edit 7 --body-file f",
+  "gh pr edit 7 --body-file=f",
+  "gh pr edit 7 -Ff",
+  "gh pr edit elsewhere --body-file f",
+  "gh pr edit --body-file f -- --web",
+  "gh pr edit https://github.com/williacj/emend/pull/7 --body-file f",
+  "gh pr edit 228 --body-file f",
+  // A fork's branch, or another repository's pull request, may share the branch's name.
+  "gh pr edit 8 --body-file f",
+  "gh pr edit mallory:topic --body-file f",
+  "gh pr edit 9 --body-file f",
+  "gh pr edit 10 --body-file f",
+  "gh pr edit 11 --body-file f",
+  "gh pr edit https://github.com/mallory/emend/pull/5 --body-file f",
+  "gh pr edit https://github.com/williacj/rigger/pull/5 --body-file f",
+  "gh pr edit HTTPS://example.invalid/williacj/emend/pull/5 --body-file f",
+  "gh pr edit https://github.com.example.invalid/williacj/emend/pull/5 --body-file f",
+  "gh pr edit https://github.com@example.invalid/williacj/emend/pull/5 --body-file f",
+  "bash -c 'gh pr edit 7 --body-file f'",
+  "timeout 60 gh pr edit 7 --body-file f",
+];
+
+const UNRESOLVED_EDITS = [
+  "gh pr edit 404 --body-file f",
+  "gh pr edit missing --body-file f",
+  "gh pr edit 20 --body-file f",
+  "gh pr edit 21 --body-file f",
+  "gh pr edit 22 --body-file f",
+  "gh pr edit 23 --body-file f",
+  // The shell decides these words, and an unquoted one may become several, options among them.
+  "gh pr edit $PR --body-file f",
+  "gh pr edit \"$PR\" --body-file f",
+  "gh pr edit 5 --body-file $F",
+  "gh pr edit 5 --body-file \"$@\"",
+  "gh pr edit 5 --body-file $(cat names)",
+  "gh pr edit 5 --body-file `cat names`",
+  "gh pr edit 5 --body-file \"$(cd x; pwd)/f\"",
+  "gh pr edit 5 --body-file <(echo a body)",
+  "gh pr edit 5 --body-file *.md",
+  "gh pr edit 5 -F {f,--title=x}",
+  "gh pr edit {5,--title=x} -F f",
+  "gh pr edit 5 7 --body-file f",
+  "gh pr edit -F f -- 5 --body-file g",
+  "bash -c 'gh pr edit 5 -F \"$1\" $2' _ f --title=x",
+  "bash -c \"gh pr edit 5 -F '$F'\"",
+  // These may give gh another checkout, another configuration or more arguments.
+  "GIT_DIR=../elsewhere/.git gh pr edit --body-file f",
+  "GH_HOST=example.invalid gh pr edit 5 --body-file f",
+  "env -C ../elsewhere gh pr edit --body-file f",
+  "sudo gh pr edit 5 --body-file f",
+  "xargs gh pr edit --body-file f <numbers",
+];
+
+const COMPOUND_EDITS = [
+  "cd x && gh pr edit 5 --body-file f",
+  "git switch x && gh pr edit --body-file f",
+  "cd x; gh pr edit 5 --body-file f",
+  "cd x\ngh pr edit 5 --body-file f",
+  "gh pr edit 5 --body-file f && echo done",
+  "gh pr edit 5 --body-file f || true",
+  "cat f | gh pr edit 5 --body-file -",
+  "true & gh pr edit 5 --body-file f",
+  "{ cd x; gh pr edit 5 --body-file f; }",
+  "if cd x; then gh pr edit 5 --body-file f; fi",
+  "bash -c 'cd x && gh pr edit 5 --body-file f'",
+  "cd x && bash -c 'gh pr edit 5 --body-file f'",
+  "cd x && timeout 60 gh pr edit 5 --body-file f",
+  "eval 'cd x; gh pr edit 5 --body-file f'",
+  "export GH_REPO=o/r; gh pr edit 5 --body-file f",
+];
+
+/** Every way of wrapping a command, or of writing its program, that the hook sees through. */
+const WRAPPED = [
+  ...["env", "nohup", "nice -n 10", "timeout 5", "sudo", "sudo -u x", "doas", "exec", "command", "time", "time -p",
+    "setsid", "stdbuf -oL", "ionice -c 3", "chrt 1", "taskset 1", "flock l", "unbuffer", "xargs", "env -u FOO", "env A=1"],
+].map((prefix) => (command) => `${prefix} ${command}`).concat([
+  (command) => `FOO=1 ${command}`,
+  (command) => `>/dev/null ${command}`,
+  (command) => `2>&1 ${command}`,
+  (command) => `! ${command}`,
+  (command) => `{ ${command}; }`,
+  (command) => `if ${command}; then true; fi`,
+  (command) => `if true; then ${command}; fi`,
+  (command) => `if false; then true; else ${command}; fi`,
+  (command) => `while ${command}; do true; done`,
+  (command) => `until true; do ${command}; done`,
+  (command) => `case x in x) ${command};; esac`,
+  (command) => `f() { ${command}; }`,
+  (command) => `function f { ${command}; }`,
+  (command) => `coproc ${command}`,
+  (command) => `cd x && ${command}`,
+  (command) => `true\n${command}`,
+  (command) => `echo $(true; ${command} )`,
+  ...["sh", "bash", "zsh", "dash", "ksh", "/bin/sh"].map((shell) => (command) => `${shell} -c '${command}'`),
+  (command) => `bash -lc "${command}"`,
+  (command) => `bash -c "bash -c '${command}'"`,
+  (command) => `bash -c >/dev/null '${command}'`,
+  (command) => `eval ${command}`,
+  (command) => `eval '${command}'`,
+  (command) => `env -S '${command}'`,
+  (command) => `env --split-string='${command}'`,
+  (command) => `flock l -c '${command}'`,
+  (command) => `sudo -s '${command}'`,
+  (command) => `sudo -i '${command}'`,
+  (command) => `sudo bash -c '${command}'`,
+  (command) => command.replace(" ", ".exe "),
+  (command) => `/opt/homebrew/bin/${command}`,
+  (command) => `../bin/${command}`,
+  (command) => `'/c/Program Files/x/${command.replace(" ", "' ")}`,
+  (command) => command.replace(" ", " \\\n "),
+  (command) => command.replace(" ", ">/dev/null "),
+]);
+
+test("the reserved-git hook refuses a gh pr edit that carries any option but the body file", (t) => {
+  assertEditRulings(createTopicCheckout(t), EDITS_WITH_ANOTHER_OPTION, "reserved");
+});
+
+test("the reserved-git hook refuses a gh pr edit that has its repository selected by GH_REPO", (t) => {
+  const checkout = createTopicCheckout(t);
+  assertEditRulings(checkout, EDITS_WITH_THE_REPOSITORY_SET, "reserved", /GH_REPO/);
+  const inherited = { ...checkout, env: { ...checkout.env, GH_REPO: "williacj/emend" } };
+  assertEditRulings(inherited, ["gh pr edit 5 --body-file f"], "reserved", /GH_REPO/);
+});
+
+test("the reserved-git hook allows a gh pr edit of the body of the session's own pull request", (t) => {
+  assertEditRulings(createTopicCheckout(t), OWN_BODY_EDITS, "allowed");
+});
+
+test("the reserved-git hook reads the session's branch and origin however the checkout spells them", (t) => {
+  for (const origin of [
+    "https://github.com/williacj/emend",
+    "git@github.com:williacj/emend.git",
+    "ssh://git@github.com/williacj/emend.git",
+    "https://x-access-token@github.com/Williacj/Emend.git/",
+  ]) {
+    assertEditRulings(createTopicCheckout(t, { origin }), ["gh pr edit 5 --body-file f"], "allowed");
+  }
+  const numbered = createTopicCheckout(t, { head: "5", pulls: { 5: OWN, "": pull(6, { headRefName: "5" }) } });
+  assertEditRulings(numbered, ["gh pr edit --body-file f"], "allowed");
+  assertEditRulings(numbered, ["gh pr edit 5 --body-file f"], "reserved", /branch/);
+});
+
+test("the reserved-git hook refuses a gh pr edit that names any other pull request, and says why", (t) => {
+  assertEditRulings(
+    createTopicCheckout(t), OTHER_PULL_REQUEST_EDITS, "reserved", /not the session's own|outside williacj\/emend/,
+  );
+});
+
+test("the reserved-git hook says it could not check a gh pr edit whose pull request it cannot find out", (t) => {
+  assertEditRulings(createTopicCheckout(t), UNRESOLVED_EDITS, "unchecked");
+});
+
+test("the reserved-git hook says it could not check a gh pr edit when gh is missing or does not answer", (t) => {
+  const edit = ["gh pr edit 5 --body-file f"];
+  const missing = createTopicCheckout(t, { gh: false });
+  const pathName = Object.keys(missing.env).find((name) => name.toUpperCase() === "PATH");
+  const git = spawnSync(process.platform === "win32" ? "where" : "which", ["git"], { encoding: "utf8" }).stdout;
+  const directory = mkdtempSync(join(tmpdir(), "emend-no-gh-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let withoutGh = git.split(/\r?\n/)[0].replace(/[\\/][^\\/]*$/, "");
+  if (process.platform !== "win32") {
+    symlinkSync(git.trim(), join(directory, "git"));
+    withoutGh = directory;
+  }
+  assertEditRulings({ ...missing, env: { ...missing.env, [pathName]: withoutGh } }, edit, "unchecked", /gh pr view/);
+
+  // bash and dash read `5&>f` as different pull requests, and one lookup is all there is time for.
+  const read = createTopicCheckout(t);
+  assertEditRulings(read, ["gh pr edit -F f 5&>log"], "unchecked", /more than one pull request/);
+  assert.equal(read.calls().length, 1);
+
+  const hanging = createTopicCheckout(t, { pulls: { 5: "hang" } });
+  const started = process.hrtime.bigint();
+  assertEditRulings(hanging, edit, "unchecked", /in time/);
+  // Claude Code stops waiting for the hook at the timeout in .claude/settings.json, and lets the call go on.
+  const settings = JSON.parse(readFileSync(join(dirname(HOOK), "..", "settings.json"), "utf8"));
+  const allowance = settings.hooks.PreToolUse[0].hooks[0].timeout;
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e9 < allowance, "the hook must answer before its timeout");
+});
+
+test("the reserved-git hook says it could not check a gh pr edit from no branch of williacj/emend", (t) => {
+  const edits = ["gh pr edit 5 --body-file f", "gh pr edit --body-file f"];
+  const detached = createTopicCheckout(t);
+  detached.git("-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-q", "--allow-empty", "-m", "x");
+  detached.git("checkout", "-q", "--detach");
+  assertEditRulings(detached, edits, "unchecked", /branch/);
+
+  const outside = mkdtempSync(join(tmpdir(), "emend-no-checkout-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  assertEditRulings({ ...detached, cwd: outside }, edits, "unchecked");
+  assertEditRulings({ ...detached, cwd: join(outside, "missing") }, edits, "unchecked");
+  assertEditRulings({ ...detached, cwd: undefined }, edits, "unchecked");
+
+  assertEditRulings(createTopicCheckout(t, { origin: "https://github.com/mallory/emend.git" }), edits, "unchecked", /origin/);
+  assertEditRulings(createTopicCheckout(t, { origin: null }), edits, "unchecked", /origin/);
+});
+
+test("the reserved-git hook says it could not tell which checkout a gh pr edit in a compound line runs in", (t) => {
+  assertEditRulings(createTopicCheckout(t), COMPOUND_EDITS, "unchecked", /could not tell which checkout/);
+});
+
+test("the reserved-git hook sees through each wrapper to a gh pr edit as it does to a force push", (t) => {
+  const checkout = createTopicCheckout(t);
+  const wrap = (command) => WRAPPED.map((wrapper) => wrapper(command));
+  const missed = wrap("git push --force origin x").filter((command) => ruling(command, checkout) !== "refused");
+  assert.deepEqual(missed, [], "every wrapper should be one the force-push rule sees through");
+  assertEditRulings(checkout, wrap("gh pr edit 5 --title x --body-file f"), "reserved");
+});
+
+test("the reserved-git hook looks a pull request up only for a gh pr edit that its options allow", (t) => {
+  const checkout = createTopicCheckout(t);
+  assertEditRulings(checkout, [
+    "gh pr view 5",
+    "gh pr checks 5 --watch",
+    "gh pr comment 5 --body-file f",
+    "gh pr create --title x --body-file f",
+    "gh issue edit 5 --title x",
+    "echo gh pr edit 7 --body-file f",
+    "git commit -m 'gh pr edit 7 --title x'",
+    "git status",
+  ], "allowed");
+  assertEditRulings(checkout, ["gh pr edit 5 --title x --body-file f"], "reserved");
+  assertEditRulings(checkout, ["cd x && gh pr edit 5 --body-file f"], "unchecked");
+  assert.deepEqual(checkout.calls(), []);
+  assertEditRulings(checkout, ["gh pr edit 5 --body-file f"], "allowed");
+  assert.equal(checkout.calls().length, 1, "one edit should cost one lookup");
+});
+
+test("the settings grant a gh pr edit of the body only, and still deny every other option", () => {
+  const { allow, deny } = JSON.parse(readFileSync(join(dirname(HOOK), "..", "settings.json"), "utf8")).permissions;
+  assert.deepEqual(allow.filter((rule) => rule.includes("pr edit")), ["Bash(gh pr edit * --body-file *)"]);
+  const denied = ["--base", "-B", "--title", "-t", "--body", "-b", "--milestone", "-m", "--remove-milestone",
+    "--add-label", "--remove-label", "--add-reviewer", "--remove-reviewer", "--add-assignee", "--remove-assignee",
+    "--add-project", "--remove-project", "--attach", "--repo", "-R"];
+  assert.deepEqual(
+    deny.filter((rule) => rule.includes("pr edit")),
+    denied.map((option) =>
+      option === "--remove-milestone" ? `Bash(*pr edit*${option}*)` : `Bash(*pr edit* ${option} *)`),
+  );
 });
