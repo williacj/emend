@@ -4272,11 +4272,14 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
       "",
       "1999. year item",
       "",
+      "123456789. long item",
+      "",
       "```",
       "- fenced line",
       "```",
       "",
       "> 10. quoted number",
+      "> 987654321. quoted long",
       "",
       "{++lead",
       "",
@@ -4291,9 +4294,10 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     const editor = visibleEditor(page);
 
     // What is drawn for each marker, and whether the scroller would clip any of it.
+    // Found and measured in one call, so a redraw cannot detach a marker in between.
     const drawn = () =>
-      editor.locator(".cm-listMarker").evaluateAll((markers) =>
-        markers.map((marker) => {
+      editor.evaluate((content) =>
+        Array.from(content.querySelectorAll(".cm-listMarker"), (marker) => {
           const style = getComputedStyle(marker, "::before");
           const line = marker.closest(".cm-line");
           const clip = marker.closest(".cm-scroller").getBoundingClientRect().left;
@@ -4319,13 +4323,13 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     for (const width of [1400, 760]) {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(async () => (await drawn()).map((marker) => marker.shown)).toEqual(
-        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "10.", "•"],
+        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "123456789.", "10.", "987654321.", "•"],
       );
       const markers = await drawn();
       expect(markers.filter((marker) => !marker.unclipped || !marker.clearOfQuoteBar)).toEqual([]);
       const item = (text) => markers.find((marker) => marker.text.includes(text));
       // A marker takes no width, so an unindented item's text starts where plain text does.
-      for (const text of ["dash item", "seven item", "parent item", "year item"]) {
+      for (const text of ["dash item", "seven item", "parent item", "year item", "long item"]) {
         expect(Math.abs(item(text).textLeft - item(text).lineStart)).toBeLessThan(0.5);
       }
       expect(item("child item").textLeft).toBeGreaterThan(item("parent item").textLeft + 4);
@@ -4352,6 +4356,38 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
 
     await page.keyboard.press(`${mod}+s`);
     await expect.poll(() => project.readSaved()).toBe(raw);
+  });
+
+  test("an untitled buffer shows a nine-digit list number unclipped (#294)", async ({ page }) => {
+    project = createFixtureProject("# Former file\n");
+    const recoveryPath = "untitled:1:notes.md";
+    mkdirSync(join(project.root, ".emend"), { recursive: true });
+    writeFileSync(join(project.root, ".emend", "tab-session.json"), JSON.stringify({
+      schema_version: 1,
+      tabs: [{
+        path: recoveryPath,
+        unsaved_content: "123456789. long item\n",
+        recovered_from: project.path,
+      }],
+      active_path: recoveryPath,
+    }));
+    await page.goto("/");
+    await page.evaluate(({ root, path }) => window.__EMEND_E2E__?.openProject(root, path), {
+      root: project.root, path: recoveryPath,
+    });
+    const editor = page.getByRole("textbox", { name: "Untitled document text" });
+
+    for (const width of [1400, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => editor.evaluate((content) => {
+        const element = content.querySelector(".cm-listMarker");
+        if (!element) return false;
+        const style = getComputedStyle(element, "::before");
+        const reach = Number.parseFloat(style.width) + Number.parseFloat(style.marginRight);
+        const clip = element.closest(".cm-scroller").getBoundingClientRect().left;
+        return element.getBoundingClientRect().left - reach >= clip;
+      })).toBe(true);
+    }
   });
 
   test("keys pressed at a hidden list marker edit and move as they did before it was drawn (#294)", async ({
