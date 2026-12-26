@@ -813,6 +813,75 @@ Review found that a refused script grant correctly left the callback pending but
 
 - [2026-07-29] **A checked-in lint workflow is not a gate when that workflow is disabled, and an unpinned `stable` formatter makes restoring the gate a repo-wide surprise (#817).** The disabled hosted `ci.yml` still described rustfmt, clippy, and test-matrix enforcement, but the only live self-hosted workflow ran none of them; CLAUDE.md and `docs/test-matrix.md` therefore claimed automation that no PR exercised. Rust 1.97.0's rustfmt exposed drift across 28 Rust files, while clippy found three warnings under `--workspace --all-targets -- -D warnings`. The repair puts all three checks in the live Windows workflow, adds the traceability-owning docs to its path filter, and pins Rust 1.97.0 plus rustfmt/clippy in `rust-toolchain.toml`; the disabled workflow names the same version so re-enabling it cannot select a different formatter. General rule: audit enforcement at the active trigger-to-command edge, not by the presence of a workflow file, and make formatter upgrades explicit before treating format as a hard gate. Traces test-plan §4/§9; regression contract: `NI-live-quality-gates`.
 
+## 2026-12-25 — #227: the reveal test called `revealCommentThread` before the editor view existed
+
+**Mechanism.** `resolveAnchor` was not late. It was never going to be called. The test waited for the `a.md` tab and for `openDocument` to have been *called*, neither of which covers the editor view mounting. `EditorShell` mounts the view only after `openDocument` **and** `getSettings` both settle. This test mocks neither Tauri nor settings in a way that answers `getSettings`, so it goes over `fetch` to the absent test driver on `127.0.0.1:4711` and settles when the real socket refuses the connection. If the reveal runs first, `revealCommentThreadInEditor` gets a `null` view and returns `false` without calling `resolveAnchor`, so `finishResolve` stays `undefined` until `waitFor` gives up. A longer timeout would not help. That the macOS runner lost this race through a slow refusal or a slow mount is inferred: the failure was reproduced only with an injected delay, and nothing was timed on macOS.
+
+**Measured order** (temporary `console.log` probes, `performance.now()` in ms, base `4241349`, Linux):
+
+| Step | No delay | 500 ms delay on `fetch` |
+| --- | --- | --- |
+| load of `a.md` starts | 1321.5 | 3680.2 |
+| `openDocument` settles | 1327.4 | 3681.3 |
+| `getSettings` rejects (`ECONNREFUSED`) | 1331.7 | 4212.9 |
+| view mounts | 1331.9 | 4215.5 |
+| reveal runs | 1446.8, view mounted | 3686.7, view `null` |
+| `resolveAnchor` | called | never called |
+
+**Can it affect the app outside tests?** Yes. The comments column can list a thread before that document's view mounts, and `activateColumnThread` (`src/App.tsx`) reads the `false` as a lost passage. Measurement: a temporary `App` test held `openDocument` pending, opened the hidden threads and clicked "→ Go to passage". It printed `editor mounted: false`, `resolveAnchor calls: 0`, and `status: This comment's passage is no longer available in the document.Dismiss`. How wide that window is in the packaged app was not measured. This card changes no product code; the message is #255.
+
+**Fix.** The test now waits for the `a.md` editor to hold its content before revealing. No timeout changed.
+
+**Reproducing condition.** A 500 ms delay in front of the real `fetch`, added to the test only for these series and not committed:
+
+```ts
+const realFetch = globalThis.fetch;
+vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  return realFetch(...args);
+});
+```
+
+Each run was `npm test -- src/editor/TabbedEditor.test.tsx -t "does not complete a withdrawn passage reveal after switching A→B→A"`.
+
+**Base series, commit `42413498b1bee45d0cbd8b3db67777ac989ca4a1`: 10 of 10 failed.** Every run failed with `AssertionError: expected undefined to be type of 'function'` at `src/editor/TabbedEditor.test.tsx:1970:47`, which is line 1965 of the base shifted by the five injected lines: the `waitFor` after `revealCommentThread(withdrawn)`.
+
+| Run | Start | Result |
+| --- | --- | --- |
+| 1 | 18:36:38 | `Tests  1 failed \| 154 skipped (155)` |
+| 2 | 18:36:45 | `Tests  1 failed \| 154 skipped (155)` |
+| 3 | 18:36:51 | `Tests  1 failed \| 154 skipped (155)` |
+| 4 | 18:36:59 | `Tests  1 failed \| 154 skipped (155)` |
+| 5 | 18:37:05 | `Tests  1 failed \| 154 skipped (155)` |
+| 6 | 18:37:13 | `Tests  1 failed \| 154 skipped (155)` |
+| 7 | 18:37:24 | `Tests  1 failed \| 154 skipped (155)` |
+| 8 | 18:37:33 | `Tests  1 failed \| 154 skipped (155)` |
+| 9 | 18:37:41 | `Tests  1 failed \| 154 skipped (155)` |
+| 10 | 18:37:52 | `Tests  1 failed \| 154 skipped (155)` |
+
+**Head series, commit `9ab7fba29d3b218d7a2279283db230d51269274d`: 10 of 10 passed.** That commit holds all of this card's code; later commits on the branch change only this journal. With f = 1 the series needs at least 10 runs.
+
+| Run | Start | Result |
+| --- | --- | --- |
+| 1 | 18:41:46 | `Tests  1 passed \| 154 skipped (155)` |
+| 2 | 18:41:53 | `Tests  1 passed \| 154 skipped (155)` |
+| 3 | 18:41:59 | `Tests  1 passed \| 154 skipped (155)` |
+| 4 | 18:42:05 | `Tests  1 passed \| 154 skipped (155)` |
+| 5 | 18:42:12 | `Tests  1 passed \| 154 skipped (155)` |
+| 6 | 18:42:18 | `Tests  1 passed \| 154 skipped (155)` |
+| 7 | 18:42:32 | `Tests  1 passed \| 154 skipped (155)` |
+| 8 | 18:42:45 | `Tests  1 passed \| 154 skipped (155)` |
+| 9 | 18:42:51 | `Tests  1 passed \| 154 skipped (155)` |
+| 10 | 18:42:58 | `Tests  1 passed \| 154 skipped (155)` |
+
+**Other tests that wait on this mechanism** (a reveal dropped because the view is not mounted): one, `src/App.test.tsx` "does not report an unavailable passage from an A reveal after switching A→B→A". This PR fixes it the same way, and it passed once under the same 500 ms delay. The other two reveal tests in `src/` call it only after waiting for a gutter marker or highlight, which needs the view.
+
+**The wider pattern is #256.** With a 300 ms delay added to `EditorShell`'s load instead, the full suite at base had 48 failures of 2386: the two reveal tests above and the 46 below. These assume a mounted view through some other call or query. They were not each diagnosed.
+
+- `src/App.test.tsx` (38): "keeps the active owner's cards through a dirty tab update without rereading comments"; "keeps gutter selection and status when an older withdrawn lookup completes"; "focuses an accepted batch run when Timeline was already expanded"; "keeps the Address all filter and held opt-in through reopening and resets both after a tab switch"; "keeps the comments column and reports a refused batch without inventing a run"; "leaves the chooser invoker focused after a refused batch in expanded Timeline"; "preserves Chat when the accepted batch run already belongs to it"; "reveals the admitted run when Timeline collapses during batch admission"; "shows the by-name-only J13 line when a dirty buffer exceeds D31"; "starts Address all from the editor Context toolbar and focuses its accepted run"; "#2635 falls back to Settings after its mic tab becomes hidden"; "#2635 opens Voice Settings from the editor error mic and restores focus to it"; "4e cross-surface replaces a collapsed link after an accepted editor popover run"; "4e cross-surface replaces a collapsed link after an accepted expanded Timeline comment run"; "4e lifecycle isolates equal comment IDs by document and project owner"; "4e lifecycle keeps the latest run link through completion and tab return before replacement updates its target and cue"; "does not replay a handled keyboard return when the same project is reopened"; "keeps one mounted Timeline while the comments rail occupies its lane across tab switches"; "returns keyboard focus to the existing composer without moving an editor-focused pointer user"; "a comment created through the editor-anchored popover appears as a comment card in the timeline stream (#1120)"; "a comment created through the editor-anchored popover reaches the header's open-comment trigger"; "a queued single-thread Timeline Address gives its popover the same rung and a cancellable run card (#2258)"; "a rejected start_run from the editor-anchored popover raises the honest Failed run card in the timeline (#1777)"; "an editor-popover Address with queuedPosition=1 shows the honest rung on both surfaces (#2258)"; "an editor-popover Address with queuedPosition=null shows the honest rung on both surfaces (#2258)"; "closing the last tab clears the active document's comment threads"; "does not offer document A's still-open comment threads against document B's path while B's own load is pending"; "late Address admission from project A does not raise its failed run in project B (#2258)"; "late Address admission from project A does not raise its queued run in project B (#2258)"; "opens an inactive comment's document before focusing its linked change"; "projects the binding comment status sequence from the live Timeline facet without remounting the editor"; "resolving a thread from its mounted CommentCard updates the header's open-comment trigger in the same render"; "switching the active document shows its own comment threads — not the previous document's carried over"; "window.__EMEND_E2E__.setCommentNowMs pins the timestamp for the mounted editor's comment actions (D23)"; "redlines the open document and raises the change-set card from one delivery"; "#1444/#1446: keeps a restored backend-hidden tab present when the first generation wins"; "#1446: restores a Missing tab when the first project generation beats the outer session read"; "keeps a displaced document's unsaved work and marks no rail row for it".
+- `src/editor/EditorShell.test.tsx` (3): "leaves no part of one document's pause behind for the next document"; "ref.save() resolves false and reports onError when the write fails without silently succeeding"; "ref.save() saves the current doc content and reports onSaved".
+- `src/editor/TabbedEditor.test.tsx` (5): "retires a ghost before switching the active tab"; "applies each distinct delivery exactly once even across unrelated re-renders"; "delivers to a background tab without switching away from the active one"; "ignores a delivery for a document this project has no tab open on"; "lands the delivery in the tab naming the delivered document".
+
 ## Architectural Decisions
 
 - [2026-10-01] **UXR-Q16.4: a collapsed Timeline expands for runs started outside a persistent comment card (CJ-ratified).** `Address all…`, file-backed selection `Ask agent`, and the same class of run-start actions now reveal the new run and the applicable J13 sent-context line on its owning submitted-turn card at submission. A persistent comment card's `[Address with AI]` keeps its earlier exception: comments stay visible, the card links to the run, and `Unsaved text sent with this run` appears only when unsaved text actually rode the turn. The auto-expansion is caused by the author's action; an arriving J7 permission request and a tab switch do not acquire that behavior. **Scoped UXR-Q2 exception:** preserve a facet that already contains the new run; otherwise select `All` so the run and its applicable J13 disclosure are visible immediately. The ordinary expanded-rail submit still preserves its facet and uses `1 new in Chat →` for a filtered-out card. The comment-card path does not auto-expand or change facets. The visual handoff extends `docs/uxr-q13-visual-refresh-brief.md` for both platform mocks; generated `docs/design/` remains untouched.
