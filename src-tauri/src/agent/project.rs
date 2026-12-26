@@ -48,6 +48,7 @@ use super::delivery::{DeliveryObserver, DeliveryOutcomeObserver};
 use super::mcp::ProjectMcpServer;
 use super::run_queue::{RunObserver, RunRequest};
 use super::watchdog::{DocWatcher, SharedProtectedSet, Watchdog};
+use crate::gitops::main_checkout::MainCheckout;
 use crate::instances::activator::OwnerActivationService;
 use crate::project_files::{
     AutomaticRefresh, ProjectFiles, ProjectFilesObserver, ProjectPathRekeyer,
@@ -158,6 +159,9 @@ pub struct OpenProject {
     /// Machine-local D15-adjacent metadata backing `resume_session_id`. `None` is reserved for
     /// isolated tests that construct an aggregate without an app-local-data directory.
     provider_session_file: Option<PathBuf>,
+    /// The owner of this project's writes to its checkout's index and branch ref (tech-design
+    /// §3.2c).
+    main_checkout: MainCheckout,
     /// The TD-20(6) request watcher for a routed owner. It is declared immediately before the
     /// lock so its bounded worker join completes before this process releases ownership.
     _activation_service: Option<OwnerActivationService>,
@@ -266,7 +270,14 @@ impl OpenProject {
             Some(Arc::clone(&delivery_outcomes) as Arc<dyn DeliveryOutcomeObserver>),
         )?;
         server.permissions().set_observer(observers.permissions);
+        // An interrupted checkpoint leaves Git locks that the author's own tools would hit. A
+        // failure to clear them must not keep the project from opening.
+        let main_checkout = MainCheckout::new(&root);
+        if let Err(error) = main_checkout.recover() {
+            eprintln!("Emend could not recover an interrupted checkpoint: {error}");
+        }
         Ok(OpenProject {
+            main_checkout,
             root,
             _doc_watcher: doc_watcher,
             server,
@@ -356,6 +367,11 @@ impl OpenProject {
         }
         *resume_session_id_lock(&self.resume_session_id) = None;
         Ok(())
+    }
+
+    /// The service that checkpoints this project onto `main` (TD-8).
+    pub fn main_checkout(&self) -> &MainCheckout {
+        &self.main_checkout
     }
 
     /// TD-18's one project-files service for this open project's lifetime. The cloned handle lets
@@ -861,6 +877,7 @@ mod tests {
             delivery_outcomes,
             resume_session_id: Mutex::new(None),
             provider_session_file: None,
+            main_checkout: MainCheckout::new(Path::new("")),
             _activation_service: None,
             _ownership: None,
         }
