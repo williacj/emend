@@ -605,7 +605,8 @@ fn error_code(error: &ToolError) -> i32 {
         | ToolError::UnknownComment(_)
         | ToolError::WithdrawnComment(_)
         | ToolError::InvalidArguments(_)
-        | ToolError::Protected(_) => -32602,
+        | ToolError::Protected(_)
+        | ToolError::AlreadyExists(_) => -32602,
         ToolError::Unsupported(_) => -32601,
         ToolError::Io(_) => -32603,
     }

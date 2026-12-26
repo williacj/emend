@@ -9,7 +9,7 @@
 //!   protection}` for one doc (the agent's read path for a protected doc).
 //! - [`McpContext::list_documents`] — every known doc path + its protection state (D21 awareness).
 //! - [`McpContext::create_document`] — the agent's direct-write path for a brand-new file
-//!   (FR-CHAT-2, J2): refused if `path` already names a protected document (D21).
+//!   (FR-CHAT-2, J2): refused if `path` already names a protected document (D21) or a file.
 //! - [`McpContext::propose_changes`] — the tracked-change delivery path (P2a-13, TD-7/TD-11).
 //! - [`McpContext::add_comments`] / [`McpContext::reply_to_comment`] — the comment-side delivery
 //!   path (P2b-5a, FR-REVIEW-2/FR-CMT-4): review findings and ordinary comments land as new
@@ -68,6 +68,8 @@ pub enum ToolError {
     /// set (D21) — direct-write's "unopened" precondition no longer holds, so the write is
     /// refused rather than silently overwriting a protected document.
     Protected(String),
+    /// `create_document`'s `path` names a file that is already there; it creates, never replaces.
+    AlreadyExists(String),
     /// Reading the file or its sidecars failed.
     Io(String),
 }
@@ -85,6 +87,9 @@ impl std::fmt::Display for ToolError {
             ToolError::InvalidArguments(msg) => write!(f, "invalid arguments: {msg}"),
             ToolError::Protected(doc) => {
                 write!(f, "cannot create over a protected document: {doc}")
+            }
+            ToolError::AlreadyExists(path) => {
+                write!(f, "cannot create {path}: a file already exists there")
             }
             ToolError::Io(msg) => write!(f, "{msg}"),
         }
@@ -446,13 +451,9 @@ impl McpContext {
     }
 
     /// `create_document(path, content)` (TD-1 §3.2): the agent writes a draft file from the
-    /// conversation (FR-CHAT-2, J2). Direct write allowed — `path` names no *open* tab yet — but
-    /// still through this tool rather than a raw filesystem write, so the app can open/attach it
-    /// (the sibling card, out of this unit's scope: this tool returns the created path and its
-    /// identity only). Overwriting an existing but *unprotected* file is intended, not an
-    /// oversight: D14(1) and D21 both treat a closed file as direct-writable, and FR-AGENT-1
-    /// grants the agent autonomous repo writes — `create_document` doesn't first check the file
-    /// doesn't already exist.
+    /// conversation (FR-CHAT-2, J2). The write goes through this tool rather than a raw filesystem
+    /// write, so the app can open/attach it. It only creates: a `path` where a file already is gets
+    /// refused, protected or not, and that file is left as it was.
     ///
     /// 1. **Path confinement (§3.5).** `path` is canonicalized and confined to the project root
     ///    exactly as every other tool's path argument is — `..`, symlink-escape, absolute, and
@@ -466,21 +467,28 @@ impl McpContext {
     ///    and APFS are both case-insensitive, so a protected `open.md` must also refuse a
     ///    `create_document` call spelled `Open.md` (PR #502 review Critical) — those two spellings
     ///    are one file on both shipped targets.
-    /// 3. **Atomic write.** The content lands via `store::atomic::write` (write-to-temp +
-    ///    rename) — a crash mid-write never leaves a partial file on disk.
+    /// 3. **No replacement, atomic write.** An existing file is refused before anything is
+    ///    touched. The content then lands via `store::atomic::create_new`, which refuses the same
+    ///    way if a file appears in between, and never leaves a partial file on disk.
     /// 4. **Identity.** The doc's sidecar identity is minted through the existing `docs.json` path
     ///    (`SidecarStore::get_or_mint_for_path`, P2a-10) — the same mechanism every other
     ///    path-addressed tool uses, not a second one — keyed on the same normalized
     ///    [`relative_to_root`](Self::relative_to_root) form used for the protection check, so
     ///    `./drafts/a.md`, `drafts/a.md`, and (on a case-insensitive target) `Drafts/A.md` all
     ///    resolve to one doc id instead of up to three (PR #502 review Important finding). The
-    ///    normalized path is what's echoed back in the response, not the agent's raw spelling. The
-    ///    identity is resolved *before* the write and the write itself targets that resolved path
-    ///    (not the caller's literal spelling): on a case-insensitive filesystem, writing to the
-    ///    caller's spelling of an *existing* file would rename-through-write-temp-and-rename its
-    ///    on-disk directory entry to the caller's case, silently mutating a file's stored spelling
-    ///    as a side effect of resolving its identity after the fact.
+    ///    normalized path is what's echoed back in the response, not the agent's raw spelling. A
+    ///    refused call mints nothing.
     pub fn create_document(&self, args: &Value) -> Result<Value, ToolError> {
+        self.create_document_with_hook(args, || {})
+    }
+
+    /// [`create_document`](Self::create_document), with a test barrier between the
+    /// existing-file check and the write.
+    fn create_document_with_hook(
+        &self,
+        args: &Value,
+        before_write: impl FnOnce(),
+    ) -> Result<Value, ToolError> {
         let path = str_arg(args, "path")?;
         let content = str_arg(args, "content")?;
 
@@ -490,7 +498,19 @@ impl McpContext {
             return Err(ToolError::Protected(path.to_string()));
         }
 
-        atomic::write(&identity, content.as_bytes()).map_err(|e| ToolError::Io(e.to_string()))?;
+        // A directory is left to the write to report: it is not "a file already exists".
+        let file_is_there = || identity.symlink_metadata().is_ok_and(|m| !m.is_dir());
+        if file_is_there() {
+            return Err(ToolError::AlreadyExists(path.to_string()));
+        }
+        before_write();
+        atomic::create_new(&identity, content.as_bytes()).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists && file_is_there() {
+                ToolError::AlreadyExists(path.to_string())
+            } else {
+                ToolError::Io(e.to_string())
+            }
+        })?;
 
         let normalized = self.relative_to_root(&identity)?;
         let doc_id = self.store.get_or_mint_for_path(&normalized)?;
@@ -1896,12 +1916,13 @@ mod tests {
         let (_dir, root) = project("drafts/a.md", "first\n");
         let store = SidecarStore::new(&root);
         let existing_id = store.get_or_mint_for_path("drafts/a.md").unwrap();
+        fs::remove_file(root.join("drafts/a.md")).unwrap();
 
         let ctx = McpContext::new(root, vec![]);
         let out = ctx
             .create_document(&serde_json::json!({
                 "path": "./drafts/a.md",
-                "content": "overwrite via a dot-decorated spelling"
+                "content": "recreated via a dot-decorated spelling"
             }))
             .unwrap();
 
@@ -1911,23 +1932,50 @@ mod tests {
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
-    fn create_document_mints_the_same_identity_for_a_case_variant_spelling_of_an_existing_doc() {
-        // The case-insensitive-filesystem leg of the same Important finding — gated for the same
-        // reason as the protection-refusal case-variant test above.
+    fn create_document_refuses_a_case_variant_path_naming_an_existing_file() {
+        // NTFS and APFS ignore case, so `Drafts/A.md` is the file already at `drafts/a.md`.
         let (_dir, root) = project("drafts/a.md", "first\n");
-        let store = SidecarStore::new(&root);
-        let existing_id = store.get_or_mint_for_path("drafts/a.md").unwrap();
+        let ctx = McpContext::new(root.clone(), vec![]);
 
-        let ctx = McpContext::new(root, vec![]);
-        let out = ctx
-            .create_document(&serde_json::json!({
-                "path": "Drafts/A.md",
-                "content": "overwrite via a case-variant spelling"
-            }))
-            .unwrap();
+        let out = ctx.create_document(&serde_json::json!({
+            "path": "Drafts/A.md",
+            "content": "a replacement via a case-variant spelling"
+        }));
 
-        assert_eq!(out["path"], "drafts/a.md");
-        assert_eq!(out["doc_id"], existing_id.to_string());
+        assert!(matches!(out, Err(ToolError::AlreadyExists(_))));
+        assert_eq!(read(&root, "drafts/a.md"), "first\n");
+        assert_eq!(
+            SidecarStore::new(&root)
+                .doc_id_for_path("drafts/a.md")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn create_document_keeps_a_file_that_appears_between_its_check_and_its_write() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+        let observer = RecordingBirthObserver::new();
+        let ctx = McpContext::new(root.clone(), vec![])
+            .observing_births(Arc::clone(&observer) as Arc<dyn DocumentBirthObserver>);
+
+        let out = ctx.create_document_with_hook(
+            &serde_json::json!({ "path": "draft.md", "content": "the agent's draft\n" }),
+            || fs::write(root.join("draft.md"), "written meanwhile\n").unwrap(),
+        );
+
+        assert!(matches!(out, Err(ToolError::AlreadyExists(_))));
+        assert_eq!(read(&root, "draft.md"), "written meanwhile\n");
+        assert!(observer.seen().is_empty());
+        assert_eq!(
+            SidecarStore::new(&root)
+                .doc_id_for_path("draft.md")
+                .unwrap(),
+            None
+        );
+        // The staged copy is cleared away with the refusal.
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     }
 
     #[test]

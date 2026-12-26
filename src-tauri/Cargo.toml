@@ -61,6 +61,9 @@ notify = "8"
 # (flock/LockFileEx), no libc. The OS releases the lock the instant the owning process's file
 # handle closes (including on a crash), which is what makes a stale lock self-healing.
 fs4 = "1"
+# No-replace publication for a file that must not overwrite another (`store::atomic::create_new`):
+# one cross-platform atomic rename that fails when the destination name is taken.
+tempfile = "3"
 # Local transcript store project keying (P2a-17, D15) — same algorithm `textops::Revision`
 # already uses for content hashes; stable across machines/toolchains, unlike `std`'s
 # `DefaultHasher` (an unspecified, version-dependent algorithm).
@@ -111,7 +114,6 @@ libc = "0.2"
 [dev-dependencies]
 proptest = "1"
 jsonschema = { version = "0.26", default-features = false }
-tempfile = "3"
 # The spawnable stream-JSON stand-in CLI (test-plan §1) — session-manager integration tests (P2a-15)
 # spawn its compiled binary (`CARGO_BIN_EXE_fake-agent`) in place of the real `claude` binary.
 fake-agent = { path = "crates/fake-agent" }
