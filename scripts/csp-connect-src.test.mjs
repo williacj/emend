@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const TAURI_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-tauri');
-const NETWORK_ORIGIN = /^(?:https?|wss?):/i;
+// The only sources the policy may name: a quoted keyword, nonce or hash, or an inline `data:` URL. Anything else is, or
+// could be, a network origin, so a check for the network ones would miss a spelling.
+const LOCAL_SOURCE = /^(?:'[^']+'|data:)$/i;
 const PLATFORM_CONFIGS = ['tauri.windows.conf.json', 'tauri.macos.conf.json'];
 
 const readConfig = (name) => JSON.parse(readFileSync(join(TAURI_DIR, name), 'utf8'));
@@ -41,7 +43,7 @@ function networkOriginViolations(csp) {
   const found = [];
   for (const [name, sources] of parseCsp(csp)) {
     for (const source of sources) {
-      if (NETWORK_ORIGIN.test(source) || source.includes('*')) found.push(`${name} admits ${source}`);
+      if (!LOCAL_SOURCE.test(source)) found.push(`${name} admits ${source}`);
     }
   }
   return found;
@@ -64,9 +66,11 @@ test("production csp connect-src is exactly 'self' (TD-9)", () => {
 });
 
 test('production csp admits no network origin in any directive (TD-9)', () => {
-  const csp = productionCsp(readConfig('tauri.conf.json'));
-  assert.equal(typeof csp, 'string', 'tauri.conf.json must set app.security.csp');
-  assert.deepEqual(networkOriginViolations(csp), []);
+  assert.equal(typeof productionCsp(readConfig('tauri.conf.json')), 'string', 'tauri.conf.json must set app.security.csp');
+  // A platform config's policy replaces the base one in that platform's production build.
+  for (const name of ['tauri.conf.json', ...PLATFORM_CONFIGS]) {
+    assert.deepEqual(networkOriginViolations(productionCsp(readConfig(name)) ?? ''), [], name);
+  }
 });
 
 test("platform configs never admit an origin other than 'self' in connect-src (TD-9)", () => {
@@ -92,6 +96,13 @@ test('the csp checks reject an extra connect-src origin and a network origin in 
   assert.deepEqual(networkOriginViolations('img-src *'), ['img-src admits *']);
   assert.deepEqual(networkOriginViolations("img-src 'self' *.example.com"), ['img-src admits *.example.com']);
   assert.deepEqual(networkOriginViolations('default-src *'), ['default-src admits *']);
+  // CSP takes a missing scheme from the page, and Tauri serves the Windows app over http, so a bare host is an http origin.
+  for (const host of ['example.com', 'example.com:8080', 'localhost', '127.0.0.1:1420', 'example.com/pixel.png']) {
+    assert.deepEqual(networkOriginViolations(`img-src ${host} 'self' data:`), [`img-src admits ${host}`]);
+  }
+  for (const scheme of ['http:', 'https:', 'ws:', 'wss:']) {
+    assert.deepEqual(networkOriginViolations(`img-src 'self' ${scheme}`), [`img-src admits ${scheme}`]);
+  }
   assert.deepEqual(platformConnectSrcViolations("connect-src 'self' http://localhost:1420"), ['connect-src admits http://localhost:1420']);
   assert.deepEqual(platformConnectSrcViolations('default-src https://a.example'), ['connect-src admits https://a.example']);
 });
