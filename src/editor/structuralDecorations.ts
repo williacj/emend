@@ -52,6 +52,24 @@ const STRONG = Decoration.mark({ class: "cm-strong" });
 const listMarker = (text: string) =>
   Decoration.mark({ class: "cm-listMarker", attributes: { "data-marker": text } });
 
+/** A line's markers up to its last list number, past any indentation and quote marks. */
+const NUMBERED_LINE_START = /^[ \t>]*((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*\d{1,9}[.)])(?=\s|$)/gm;
+
+/** The longest stand-in, `1999.`, that the editor's own margins hold at every width. */
+const FITTING_STANDIN_CHARS = 5;
+
+/** Publishes the length of the document's longest numbered stand-in when the margins cannot hold it,
+ * so CSS can move the whole text column over. Every line moves alike, which keeps the positions
+ * vertical cursor motion reads; the whole document is read so scrolling moves nothing. A numbered
+ * line in frontmatter or a code block counts too, and only costs some room. */
+const listNumberRoom = EditorView.contentAttributes.compute(["doc"], (state): Record<string, string> => {
+  let chars = 0;
+  for (const match of state.doc.toString().matchAll(NUMBERED_LINE_START)) {
+    chars = Math.max(chars, match[1].length);
+  }
+  return chars > FITTING_STANDIN_CHARS ? { style: `--list-number-chars: ${chars}` } : {};
+});
+
 /**
  * TD-26's app-global reveal preference. Display mode is an independent projection input: this
  * field records only what the user chose, while `displayModeAllowsMarkupReveal` decides whether
@@ -701,7 +719,8 @@ const structuralTheme = EditorView.baseTheme({
     position: "absolute",
     top: "0",
     bottom: "0",
-    left: "-2em",
+    // Further left still for a long number: its reach, less the quote's padding, plus the bar.
+    left: "min(-2em, 0.6em - var(--list-marker-reach, 0px) - 3px)",
     borderLeft: "3px solid #a0a0a0",
   },
 });
@@ -742,6 +761,7 @@ export function structuralMarkdownExtensions(
     revealAtCursorEnabledField,
     ...frontmatterFoldExtensions(platform),
     structuralDecorationsPlugin,
+    listNumberRoom,
     EditorView.outerDecorations.of(
       (view) => view.plugin(structuralDecorationsPlugin)?.markers ?? Decoration.none,
     ),
