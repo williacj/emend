@@ -1040,6 +1040,8 @@ const EXPANDED_IN_QUOTES = /[\uFDDD-\uFDDF]/;
 const maySplit = (word) =>
   /[$`*?[{]/.test(word.replace(/\{[a-z]+\}/g, '').replace(/^([^[\]]*)\[\]([^[\]]*)$/, '$1$2'));
 const isExpanded = (word) => EXPANDED_IN_QUOTES.test(word) || maySplit(word);
+/** The same for this shell or an outer one, which leaves its `$` here as text, where gh has no use for one. */
+const isExpandedByAnyShell = (word) => isExpanded(word) || /[$`]/.test(asWritten(word));
 
 // The GraphQL mutations that change what `gh pr edit` can change, by what their input names.
 const MUTATIONS_OF_A_PULL_REQUEST = new Set([
@@ -1067,6 +1069,24 @@ const ISSUE_ID = /^(?:I_|MDU6SXNzdW)/;
 const QUERY_BEGINNINGS = new Set(['{', 'fragment', 'query', 'subscription']);
 const GRAPHQL_TOKEN = /"""(?:\\"""|[^])*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*|[A-Za-z_][A-Za-z0-9_]*|[^\s]/g;
 
+/**
+ * Whether the shell adds to this query outside all its braces, where another operation may stand. A
+ * `$` of GraphQL's own stands there only inside parentheses, so any other was an outer shell's.
+ */
+function expandsBetweenOperations(value) {
+  const marked = value.replace(/[$`]/g, QUOTED_VARIABLE).replace(/[\uFDD0-\uFDD7]/g, asWritten);
+  let braces = 0;
+  let parentheses = 0;
+  for (const token of marked.match(GRAPHQL_TOKEN) ?? []) {
+    if (token === '{') braces++;
+    else if (token === '}') braces--;
+    else if (token === '(') parentheses++;
+    else if (token === ')') parentheses--;
+    else if (braces <= 0 && (EXPANDED_IN_QUOTES.test(token) || (token === '$' && parentheses <= 0))) return true;
+  }
+  return false;
+}
+
 /** Rule on the GraphQL a request sends, given its fields. Only what is written on the line is known. */
 function graphqlObjection({ fields, input, unresolved }) {
   if (input) return couldNotCheckRequest('its GraphQL query is in a file or on standard input');
@@ -1090,7 +1110,8 @@ function graphqlObjection({ fields, input, unresolved }) {
   if (mayNameAPullRequest && ids.some((id) => PULL_REQUEST_ID.test(id))) return API_EDIT;
 
   const begins = tokens.find((token) => !token.startsWith('#'));
-  if (mutates ? queries.some(({ value }) => isExpanded(value)) : !QUERY_BEGINNINGS.has(begins)) {
+  const mayMutate = ({ value }) => (mutates ? isExpanded(value) : expandsBetweenOperations(value));
+  if (queries.some(mayMutate) || (!mutates && !QUERY_BEGINNINGS.has(begins))) {
     return couldNotCheckRequest('the shell works out some of its GraphQL query, so write the query out');
   }
   if (!mutates) return null;
@@ -1143,6 +1164,10 @@ function restWriteObjection(path, request, session) {
   if (request.unresolved) return couldNotCheckRequest(request.unresolved);
   if (!/^\d+$/.test(number)) return couldNotCheckRequest('it names an issue by something other than a number');
   if (session.unknown) return couldNotCheckRequest(session.unknown);
+  // A variable set for this command alone is `unknown` above. Another command may export one.
+  if (session.mentionsHost && !session.isOnlyCommand()) {
+    return couldNotCheckRequest('GH_HOST may send it to another host');
+  }
   const { hostname } = request;
   if (hostname && hostname !== 'github.com') return couldNotCheckRequest('it is not sent to github.com');
   const repository = segments.slice(0, repositoryEnds).join('/');
@@ -1209,14 +1234,15 @@ function apiObjection(given, session) {
           value: text,
           fromFile: text.startsWith('@') && (option === '-F' || option === '--field'),
         });
-      } else if (isExpanded(option)) optionsUnknown = true;
+      } else if (isExpandedByAnyShell(option)) optionsUnknown = true;
     },
     (operand) => operands.push(operand),
   );
   operands.splice(operands.indexOf('api'), 1);
 
-  // gh takes one endpoint, so an expansion beside it can only be options, and one in its place may be.
-  if (optionsUnknown || (operands.length > 1 && operands.some(maySplit)) || /^[$`]/.test(operands[0])) {
+  // gh takes one endpoint, so an expansion beside it can only be an option, quoted or not. An unquoted
+  // one in the endpoint's place may be several words, options among them.
+  if (optionsUnknown || (operands.length > 1 && operands.some(isExpandedByAnyShell)) || /^[$`]/.test(operands[0])) {
     return couldNotCheckRequest(WRITE_IT_OUT);
   }
   method = method === null ? (sendsFields || input ? 'POST' : 'GET') : method.toUpperCase();
@@ -1500,8 +1526,9 @@ function commandsCarriedInAWord(words, option) {
  *
  * `session` is what the text runs in, which a pull request edit is ruled on by: the session's
  * directory as `cwd`, `unknown` as the reason an edit here could not be checked, `repositorySelected` when
- * GH_REPO is set, `addsWords` as the reason a command here may be given words not written, and
- * `isOnlyCommand` for whether anything else runs beside it. `wholeExpansions` is the reading.
+ * GH_REPO is set, `mentionsHost` when GH_HOST is written anywhere in the command, `addsWords` as the
+ * reason a command here may be given words not written, and `isOnlyCommand` for whether anything else
+ * runs beside it. `wholeExpansions` is the reading.
  */
 function objectionToText(text, depth, cwd, outer) {
   const bashReading = text.replaceAll('&>', '>');
@@ -1702,13 +1729,9 @@ function main() {
   try {
     objection = objectionToText(command, 0, payload.cwd, {
       cwd: payload.cwd,
-      unknown:
-        typeof payload.cwd !== 'string'
-          ? 'the session gave no directory'
-          : /\bGH_HOST\b/.test(command)
-            ? 'GH_HOST may send it to another host'
-            : null,
+      unknown: typeof payload.cwd === 'string' ? null : 'the session gave no directory',
       repositorySelected: false,
+      mentionsHost: /\bGH_HOST\b/.test(command),
       addsWords: null,
       isOnlyCommand: () => true,
     });
