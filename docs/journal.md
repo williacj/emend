@@ -5,6 +5,12 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#280: the reserved-git hook refuses pull request edits made through gh api
+
+- **Technical Insights: a GitHub path or id does not always say it is a pull request.** GitHub serves a pull request under `issues/<number>` too, so the hook asks `gh api` for that issue and refuses one that has a `pull_request` member. GraphQL's labelable, assignable and project mutations take either kind, and there the node id's own prefix (`PR_` or `I_`) tells them apart.
+- **Technical Insights: an outer shell expands what the inner one quotes.** In `bash -c "gh api … '$X'"` the inner text reads as a literal `$X`, so a write there is refused as one the hook could not check.
+- **Deferred Fixes: routes to a pull request edit the hook still cannot see.** `gh project item-add`, another HTTP client such as `curl`, and the gaps #228 lists: a gh alias, a program named by a variable, and a request inside a subshell or substitution (#84). `AGENTS.md` still reserves them.
+
 # 2026-12-25 — williacj/emend#228: the reserved-git hook holds gh pr edit to the session's own body
 
 - **Technical Insights: gh alone decides what a pull request selector means** (read in gh 2.108's `finder.go`). A selector that is a number is a pull request's number even when a branch has that name, a URL overrides the checkout's repository, and a branch name also matches a fork's pull request. With no selector, the branch's git configuration can point at another pull request. `gh pr view` and `gh pr edit` share that code, so the hook asks `gh pr view` with the same selector and checks the base, head repository and head branch it returns.

@@ -560,6 +560,7 @@ const OWN = pull(5);
 const OTHER = pull(7, { headRefName: "elsewhere" });
 const FORK = pull(8, { headRepositoryOwner: { login: "mallory" } });
 const RENAMED_FORK = pull(9, { headRepository: { name: "emend-fork" } });
+const ISSUE = (number, repository = "repos/williacj/emend") => `api ${repository}/issues/${number}`;
 const PULLS = {
   "": OWN,
   5: OWN,
@@ -590,10 +591,18 @@ const PULLS = {
   23: { answer: "nothing" },
   // The words as written, so that only refusing to guess what the shell makes of them passes.
   "$PR": OWN,
+  // GitHub gives an issue that is a pull request a `pull_request` member.
+  [ISSUE(5)]: { number: 5, pull_request: { url: "x" } },
+  [ISSUE(5, "repos/{owner}/{repo}")]: { number: 5, pull_request: { url: "x" } },
+  [ISSUE(9)]: { number: 9 },
+  [ISSUE(9, "repos/{owner}/{repo}")]: { number: 9 },
+  [ISSUE(12)]: { number: 12 },
+  [ISSUE(22)]: "not JSON",
+  [ISSUE(23)]: { message: "nothing" },
 };
 
 const GH_STUB = `
-const { appendFileSync, readFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 const { basename, dirname, join } = require("node:path");
 const windows = process.platform === "win32";
 // On Windows this file is preloaded into every node, and only the one named gh.exe is the stand-in.
@@ -605,8 +614,11 @@ if (!windows || basename(process.execPath).toLowerCase() === "gh.exe") {
   if (json !== -1) options.splice(json, 2);
   if (options[0] === "--") options.shift();
   else if (options[0]?.startsWith("-")) options.push("not a selector");
-  const answer = JSON.parse(readFileSync(join(__dirname, "pulls.json"), "utf8"))[options[0] ?? ""];
-  if (args[0] !== "pr" || args[1] !== "view" || options.length > 1 || answer === undefined) {
+  const asked = args[0] === "api" ? args.join(" ") : options[0] ?? "";
+  const answer = JSON.parse(readFileSync(join(__dirname, "pulls.json"), "utf8"))[asked];
+  // gh fills a placeholder in from the checkout it runs in.
+  const known = (args[0] === "api" && (existsSync(".git") || !asked.includes("{"))) || (args[0] === "pr" && args[1] === "view" && options.length <= 1);
+  if (!known || answer === undefined) {
     process.stderr.write("no pull requests found\\n");
     process.exit(1);
   }
@@ -700,6 +712,16 @@ function assertEditRulings(checkout, commands, expected, reasonPattern = /(?:)/)
     .map((command) => ({ command, ...editRuling(command, checkout) }))
     .filter(({ ruling: got, reason }) => got !== expected || !reasonPattern.test(reason));
   assert.deepEqual(wrong, [], `every command should be ${expected}, with a reason matching ${reasonPattern}`);
+}
+
+/** Asserts the hook's answer where `gh` never gives one. */
+function assertAnswersInTime(checkout, commands) {
+  const started = process.hrtime.bigint();
+  assertEditRulings(checkout, commands, "unchecked", /in time/);
+  // Claude Code stops waiting for the hook at the timeout in .claude/settings.json, and lets the call go on.
+  const settings = JSON.parse(readFileSync(join(dirname(HOOK), "..", "settings.json"), "utf8"));
+  const allowance = settings.hooks.PreToolUse[0].hooks[0].timeout;
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e9 < allowance, "the hook must answer before its timeout");
 }
 
 const EDITS_WITH_ANOTHER_OPTION = [
@@ -985,13 +1007,7 @@ test("the reserved-git hook says it could not check a gh pr edit when gh is miss
   assertEditRulings(read, ["gh pr edit -F f 5&>log"], "unchecked", /more than one pull request/);
   assert.equal(read.calls().length, 1);
 
-  const hanging = createTopicCheckout(t, { pulls: { 5: "hang" } });
-  const started = process.hrtime.bigint();
-  assertEditRulings(hanging, edit, "unchecked", /in time/);
-  // Claude Code stops waiting for the hook at the timeout in .claude/settings.json, and lets the call go on.
-  const settings = JSON.parse(readFileSync(join(dirname(HOOK), "..", "settings.json"), "utf8"));
-  const allowance = settings.hooks.PreToolUse[0].hooks[0].timeout;
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e9 < allowance, "the hook must answer before its timeout");
+  assertAnswersInTime(createTopicCheckout(t, { pulls: { 5: "hang" } }), edit);
 });
 
 test("the reserved-git hook says it could not check a gh pr edit from no branch of williacj/emend", (t) => {
@@ -1040,6 +1056,235 @@ test("the reserved-git hook looks a pull request up only for a gh pr edit that i
   assert.deepEqual(checkout.calls(), []);
   assertEditRulings(checkout, ["gh pr edit 5 --body-file f"], "allowed");
   assert.equal(checkout.calls().length, 1, "one edit should cost one lookup");
+});
+
+// Below, `gh api` requests. A number under `issues` may be a pull request's, so the hook asks
+// `gh api` for the issue, and the stand-in answers from the ISSUE entries of PULLS.
+
+const API_EDITS = [
+  "gh api -X PATCH repos/williacj/emend/pulls/5 -f title=x",
+  "gh api repos/williacj/emend/pulls/5/requested_reviewers -f 'reviewers[]=x'",
+  "gh api -X DELETE repos/williacj/emend/pulls/5/requested_reviewers -f reviewers[]=x",
+  "gh api -X PATCH repos/williacj/emend/issues/5 -f title=x",
+  "gh api -X POST repos/williacj/emend/issues/5/labels -f 'labels[]=x'",
+  "gh api -X PUT repos/williacj/emend/issues/5/labels --input labels.json",
+  "gh api -X DELETE repos/williacj/emend/issues/5/labels/bug",
+  "gh api repos/williacj/emend/issues/5/assignees -f 'assignees[]=x'",
+  "cd x && gh api -X PATCH repos/williacj/emend/issues/5 -f title=x",
+  // The spellings of the method.
+  "gh api -XPATCH repos/williacj/emend/pulls/5 -f title=x",
+  "gh api -X=PATCH repos/williacj/emend/pulls/5 -f title=x",
+  "gh api -iXPATCH repos/williacj/emend/pulls/5 -f title=x",
+  "gh api -iX PATCH repos/williacj/emend/pulls/5 -f title=x",
+  "gh api --method PATCH repos/williacj/emend/pulls/5 -f title=x",
+  "gh api --method=PATCH repos/williacj/emend/pulls/5 -f title=x",
+  "gh api repos/williacj/emend/pulls/5 -f title=x -X patch",
+  "gh api -X GET repos/williacj/emend/pulls/5 -f title=x -X PATCH",
+  "gh -X PATCH api repos/williacj/emend/pulls/5 -f title=x",
+  "gh api -H 'X-HTTP-Method-Override: PATCH' repos/williacj/emend/pulls/5",
+  // With a field or an input file and no method, gh sends POST.
+  "gh api repos/williacj/emend/pulls/5 -f title=x",
+  "gh api repos/williacj/emend/pulls/5 -ftitle=x",
+  "gh api repos/williacj/emend/pulls/5 -F title=x",
+  "gh api repos/williacj/emend/pulls/5 --raw-field title=x",
+  "gh api repos/williacj/emend/pulls/5 --field=title=x",
+  "gh api repos/williacj/emend/pulls/5 --input body.json",
+  "gh api repos/williacj/emend/pulls/5 --input=- <<<'{\"title\":\"x\"}'",
+  // The spellings of the endpoint. The rule holds for every repository.
+  "gh api -X PATCH /repos/williacj/emend/pulls/5 -f title=x",
+  "gh api -X PATCH repos/williacj/emend/pulls/5/ -f title=x",
+  "gh api -X PATCH 'repos/williacj/emend/pulls/5?x=1' -f title=x",
+  "gh api -X PATCH https://api.github.com/repos/williacj/emend/pulls/5 -f title=x",
+  "gh api -X PATCH https://ghe.example.invalid/api/v3/repos/o/r/pulls/5 -f title=x",
+  "gh api -X PATCH repos/{owner}/{repo}/pulls/5 -f title=x",
+  "gh api -X PATCH 'repos/{owner}/{repo}/pulls/5' -f title=x",
+  "gh api -X PATCH repos/:owner/:repo/pulls/5 -f title=x",
+  "gh api -X PATCH repos/{owner}/{repo}/issues/5 -f title=x",
+  "gh api -X PATCH repos/o/r/pulls/7 -f title=x",
+  "gh api -X PATCH repositories/1/pulls/5 -f title=x",
+  "gh api -X PATCH repos/williacj/emend/p%75lls/5 -f title=x",
+  "gh api -X PATCH repos/williacj/emend/pulls%2F5 -f title=x",
+  "gh api -X PATCH repos/williacj/emend/issues/../pulls/5 -f title=x",
+  "gh api -X PATCH repos/williacj/emend//pulls/5 -f title=x",
+  "gh api -X PATCH -- repos/williacj/emend/pulls/5",
+  "gh api -X PATCH repos/williacj/emend/pulls/5 -f title=$T",
+  "gh api -X PATCH repos/williacj/emend/pulls/5 -f title=\"$(cat title)\"",
+  "gh api -X PATCH repos/williacj/emend/pulls/5 --jq '.title' >/dev/null",
+  "GH_REPO=o/r gh api -X PATCH repos/williacj/emend/pulls/5 -f title=x",
+  "echo $(true; gh api -X DELETE repos/williacj/emend/issues/5/labels)",
+  "gh api -X POST orgs/o/projectsV2/1/items -f type=PullRequest -F id=5",
+];
+
+const GRAPHQL_EDITS = [
+  "gh api graphql -f query='mutation { updatePullRequest(input: {pullRequestId: \"PR_x\", title: \"x\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation($id: ID!) { updatePullRequest(input: {pullRequestId: $id, title: \"x\"}) { clientMutationId } }' -f id=\"$ID\"",
+  "gh api graphql -F query='mutation{requestReviews(input:{pullRequestId:\"PR_x\"}){clientMutationId}}'",
+  "gh api graphql --raw-field query='mutation { requestReviewsByLogin(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query='query Q { viewer { login } } mutation M { a: updatePullRequest(input: {}) { clientMutationId } }' -f operationName=M",
+  "gh api /graphql -f query='mutation { updatePullRequest(input: {}) { clientMutationId } }'",
+  "gh api https://api.github.com/graphql -f query='mutation { updatePullRequest(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query=\"mutation { updatePullRequest(input: {pullRequestId: \\\"$ID\\\"}) { clientMutationId } }\"",
+  "gh api graphql -f query='mutation {\n  # a comment\n  addComment(input: {body: \"#\"}) { clientMutationId }\n  updatePullRequest(input: {}) { clientMutationId }\n}'",
+  // These take an issue's id or a pull request's.
+  "gh api graphql -f query='mutation { addLabelsToLabelable(input: {labelableId: \"PR_x\", labelIds: [\"LA_x\"]}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation($id: ID!) { addAssigneesToAssignable(input: {assignableId: $id, assigneeIds: []}) { clientMutationId } }' -f id=PR_x",
+  "gh api graphql -f query='mutation { addProjectV2ItemById(input: {projectId: \"PVT_x\", contentId: \"MDExOlB1bGxSZXF1ZXN0MQ==\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { clearLabelsFromLabelable(input: {labelableId: \"\"\" PR_x \"\"\"}) { clientMutationId } }'",
+];
+
+const API_READS = [
+  "gh api repos/williacj/emend/pulls/5",
+  "gh api /repos/williacj/emend/pulls/5",
+  "gh api https://api.github.com/repos/williacj/emend/pulls/5",
+  "gh api repos/{owner}/{repo}/pulls/5/files --paginate --jq '.[].filename'",
+  "gh api -H 'Accept: application/vnd.github.v3.diff' repos/williacj/emend/pulls/5",
+  "gh api repos/williacj/emend/issues/5/labels -q .[].name",
+  "gh api repos/williacj/emend/pulls/$PR",
+  "gh api \"repos/$REPO/pulls/$PR\" --jq .title",
+  "gh api \"$URL\"",
+  "gh api repos/$(git config --get x.y -f z)/pulls/5",
+  "gh api repos/williacj/emend/pulls?state=all",
+  "gh api -X GET repos/williacj/emend/pulls -f state=all -F per_page=100",
+  "gh api --method=get repos/williacj/emend/issues/5 -f x=1",
+  "gh api -X HEAD repos/williacj/emend/pulls/5",
+  "gh api -X PATCH -X GET repos/williacj/emend/pulls/5",
+  "gh api repos/williacj/emend/pulls/5 --input ''",
+  "gh api repos/williacj/emend/pulls/5 -t '-X PATCH'",
+  "gh api -p PATCH repos/williacj/emend/pulls/5 -q '-f title=x'",
+  "gh api graphql -f query='query { viewer { login } }'",
+  "gh api graphql -f query='{ updatePullRequest: viewer { login } }'",
+  "gh api graphql -F n=$PR -f owner=\"$OWNER\" -f query='query($n: Int!, $owner: String!) { repository(owner: $owner, name: \"emend\") { pullRequest(number: $n) { title } } }'",
+  "gh api graphql -f query=\"query { repository(owner: \\\"$OWNER\\\", name: \\\"emend\\\") { id } }\"",
+  "gh api graphql -f query='query { search(query: \"mutation updatePullRequest\", type: ISSUE, first: 1) { issueCount } }'",
+  "gh api graphql -f query='# mutation\nquery { viewer { login } }' --paginate",
+  "gh api graphql -f query='fragment F on User { login } query { viewer { ...F } }'",
+  "bash -c \"gh api 'repos/williacj/emend/pulls/$PR'\"",
+  "gh api rate_limit; gh api user",
+  "xargs -I{} gh api repos/williacj/emend/pulls/{}",
+];
+
+const OTHER_API_WRITES = [
+  "gh api repos/williacj/emend/issues/5/comments -f body=x",
+  "gh api -X POST repos/williacj/emend/issues/5/comments -f body='updatePullRequest, $5 and `code` <(x)'",
+  "gh api -X POST repos/{owner}/{repo}/issues/5/comments -f body=\"$BODY\"",
+  "gh api -X POST repos/williacj/emend/issues/5/comments -f body=\"$(cat \"$F\" *.md)\"",
+  "gh api -X POST repos/williacj/emend/issues/5/comments -f body=\"`cat f`: $1 costs $ 5\"",
+  "gh api -X POST repos/williacj/emend/issues/5/comments -f body=\"$((N + 1)) of $((M * 2))\"",
+  "gh api -X POST repos/williacj/emend/issues/5/comments -F body=@body.md",
+  "gh api repos/williacj/emend/issues/5/comments --input - <<'EOF'\n{\"body\": \"gh api -X PATCH $x\"}\nEOF",
+  "GH_TOKEN=x gh api repos/williacj/emend/issues/5/comments -f body=x",
+  "gh api -X PATCH repos/williacj/emend/issues/comments/5 -f body=x",
+  "gh api -X PATCH repos/williacj/emend/pulls/comments/5 -f body=x",
+  "gh api repos/williacj/emend/pulls/5/comments/6/replies -f body=x",
+  "gh api repos/williacj/emend/pulls/5/reviews -f event=COMMENT -f body=x",
+  "gh api -X PUT repos/williacj/emend/pulls/5/merge",
+  "gh api repos/williacj/emend/issues -f title=x -f 'labels[]=x'",
+  "gh api repos/williacj/emend/pulls -f title=x -f head=x -f base=main",
+  "gh api -X PATCH repos/williacj/pulls -f description=x",
+  "gh api -X POST repos/o/pulls/dispatches -f event_type=x",
+  "gh api -X POST orgs/o/projectsV2/1/items -f type=Issue -F id=5",
+  "gh api -X PATCH orgs/o/projectsV2/1/items/5 --input f",
+  "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"updatePullRequest\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"\"\"a \" updatePullRequest\"\"\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation($b: String!) { addComment(input: {subjectId: \"PR_x\", body: $b}) { clientMutationId } }' -f b=\"$(cat f)\"",
+  "gh api graphql -f query='mutation { updateProjectV2ItemFieldValue(input: {itemId: \"PVTI_x\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { addLabelsToLabelable(input: {labelableId: \"I_x\", labelIds: [\"LA_x\"]}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation($id: ID!) { addProjectV2ItemById(input: {projectId: \"PVT_x\", contentId: $id}) { clientMutationId } }' -f id=I_x",
+];
+
+// 9 is an issue in the stand-in's answers.
+const ISSUE_EDITS = [
+  "gh api -X PATCH repos/williacj/emend/issues/9 -f title=x",
+  "gh api -X POST repos/williacj/emend/issues/9/labels -f 'labels[]=x'",
+  "gh api -X POST repos/williacj/emend/issues/9/labels -f labels[]=x",
+  "gh api -X PATCH 'https://api.github.com/repos/williacj/emend/issues/9?x=1' -f title=\"$T\"",
+  "gh api -X PATCH repos/{owner}/{repo}/issues/9 -f title=x",
+  "cd x && gh api -X PATCH repos/williacj/emend/issues/9 -f title=x",
+];
+
+const UNRESOLVED_API_WRITES = [
+  // The lookup fails, or gives an answer that is no issue.
+  "gh api -X PATCH repos/williacj/emend/issues/404 -f title=x",
+  "gh api -X PATCH repos/williacj/emend/issues/22 -f title=x",
+  "gh api -X PATCH repos/williacj/emend/issues/23 -f title=x",
+  "gh api -X PATCH repos/williacj/emend/issues/x -f title=x",
+  // The lookup would not ask what the command asks.
+  "GH_HOST=example.invalid gh api -X PATCH repos/williacj/emend/issues/9 -f title=x",
+  "export GH_HOST=example.invalid; gh api -X PATCH repos/williacj/emend/issues/9 -f title=x",
+  "gh api --hostname example.invalid -X PATCH repos/williacj/emend/issues/9 -f title=x",
+  "gh api -X PATCH https://example.invalid/repos/williacj/emend/issues/9 -f title=x",
+  "cd x && gh api -X PATCH repos/{owner}/{repo}/issues/9 -f title=x",
+  "GH_REPO=o/r gh api -X PATCH repos/{owner}/{repo}/issues/9 -f title=x",
+  "gh api -X PATCH repos/williacj/emend/issues/9 -f title=x; gh api -X PATCH repos/williacj/emend/issues/12 -f title=x",
+  // The shell, xargs or gh decides the endpoint, the method or an option.
+  "gh api -X PATCH repos/williacj/emend/issues/$N -f title=x",
+  "gh api -X PATCH \"repos/williacj/emend/pulls/$N\" -f title=x",
+  "gh api -X POST \"$URL\" -f title=x",
+  "gh api -X PATCH repos/williacj/emend/{branch} -f title=x",
+  "gh api -X \"$METHOD\" repos/williacj/emend/pulls/5",
+  "gh api -X POST repos/williacj/emend/issues/5/comments -f body=$BODY",
+  "gh api -X POST repos/williacj/emend/issues/5/{comments,labels} -f body=x",
+  "xargs gh api -X POST repos/williacj/emend/issues/5/comments <args",
+  "gh api repos/williacj/emend/pulls/5 $OPTIONS",
+  "gh api repos/williacj/emend/pulls/5 \"$@\"",
+  "gh api repos/williacj/emend/pulls/5 \"--$OPTION\" PATCH",
+  // The outer shell expands these before the inner one reads its quotes.
+  "bash -c \"gh api -X PATCH 'repos/williacj/emend/$KIND/5' -f title=x\"",
+  "bash -c \"gh api graphql -f query='$QUERY'\"",
+  "gh api $ARGUMENTS",
+  "gh api \"${ARGUMENTS[@]}\"",
+  "gh api -X PATCH repos/williacj/emend/%zz/5 -f title=x",
+  // The query is not on the command line, or not all of it is.
+  "gh api graphql -F query=@mutation.graphql",
+  "gh api graphql --field=query=@- <query.graphql",
+  "gh api graphql --input query.json",
+  "gh api graphql -f query=\"$(cat query.graphql)\"",
+  "gh api graphql -f query=\"$QUERY\"",
+  "gh api graphql -f query=$QUERY",
+  "gh api graphql -f \"$FIELD\"",
+  "gh api -X POST graphql",
+  "gh api graphql -f query=\"mutation { $FIELDS }\"",
+  "gh api graphql -f query=\"mutation { a(b: \\\"$(cat \"f\")\\\") { c } }\"",
+  // Nothing shows whether these reach an issue or a pull request.
+  "gh api graphql -f query='mutation($id: ID!) { addLabelsToLabelable(input: {labelableId: $id, labelIds: []}) { clientMutationId } }' -f id=\"$ID\"",
+  "gh api graphql -f query='mutation($id: ID!) { a: addLabelsToLabelable(input: {labelableId: \"I_x\"}) { clientMutationId } b: clearLabelsFromLabelable(input: {labelableId: $id}) { clientMutationId } }' -F id=@f",
+  "gh api graphql -f query='mutation { addLabelsToLabelable(input: {labelableId: \"I_x\"}) { clientMutationId } clearLabelsFromLabelable(input: {labelableId: \"\\u0050R_x\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { deleteProjectV2Item(input: {projectId: \"PVT_x\", itemId: \"PVTI_x\"}) { clientMutationId } }'",
+  "gh api -X DELETE orgs/o/projectsV2/1/items/5",
+  "gh api -X POST orgs/o/projectsV2/1/items --input f",
+];
+
+test("the reserved-git hook refuses a gh api request that edits a pull request", (t) => {
+  assertEditRulings(createTopicCheckout(t), API_EDITS, "reserved", /gh api/);
+});
+
+test("the reserved-git hook refuses a gh api graphql mutation that edits a pull request", (t) => {
+  assertEditRulings(createTopicCheckout(t), GRAPHQL_EDITS, "reserved", /gh api/);
+});
+
+test("the reserved-git hook allows a gh api request that only reads, and looks nothing up for it", (t) => {
+  const checkout = createTopicCheckout(t);
+  assertEditRulings(checkout, API_READS, "allowed");
+  assert.deepEqual(checkout.calls(), []);
+});
+
+test("the reserved-git hook allows a gh api request that writes something other than a pull request edit", (t) => {
+  const checkout = createTopicCheckout(t);
+  assertEditRulings(checkout, OTHER_API_WRITES, "allowed");
+  assert.deepEqual(checkout.calls(), []);
+  assertEditRulings(checkout, ISSUE_EDITS, "allowed");
+  assert.equal(checkout.calls().length, ISSUE_EDITS.length, "each edit of an issue should cost one lookup");
+});
+
+test("the reserved-git hook says it could not check a gh api write that may edit a pull request", (t) => {
+  assertEditRulings(createTopicCheckout(t), UNRESOLVED_API_WRITES, "unchecked", /gh api/);
+  const hanging = createTopicCheckout(t, { pulls: { [ISSUE(9)]: "hang" } });
+  assertAnswersInTime(hanging, ["gh api -X PATCH repos/williacj/emend/issues/9 -f title=x"]);
+});
+
+test("the reserved-git hook sees through each wrapper to a gh api edit as it does to a force push", (t) => {
+  const edits = WRAPPED.map((wrapper) => wrapper("gh api -X PATCH repos/williacj/emend/pulls/5 -f title=x"));
+  assertEditRulings(createTopicCheckout(t), edits, "reserved");
 });
 
 test("the settings grant a gh pr edit of the body only, and still deny every other option", () => {
