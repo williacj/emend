@@ -381,6 +381,16 @@ const GH_BRANCH_DELETIONS = [
   "gh pr merge 5 &>/dev/null -d",
   "gh pr merge 5 \\\n  -d",
   "gh \\\n  pr merge 5 -d",
+  // An expansion is part of the word it stands in, and bash decodes `$'…'`.
+  "gh pr merge $(gh pr view --json number -q .number) -d",
+  "gh -R $(git config remote.origin.url) pr merge 5 -d",
+  "gh pr -R $(git config remote.origin.url) merge 5 -d",
+  "gh pr -b `echo a b` merge 5 -d",
+  "gh pr -b ${BODY:-a b} merge 5 -d",
+  "gh pr merge 5 -b $(echo a b) -d",
+  "gh pr merge 5 $'-d'",
+  "gh pr merge 5 $'\\x2d-delete-branch'",
+  "gh pr $'merge' 5 $\"--delete-branch\"",
 ];
 
 const GH_REBASE_UPDATES = [
@@ -396,6 +406,8 @@ const GH_REBASE_UPDATES = [
   "gh pr '' update-branch --rebase",
   "gh pr update-branch>/dev/null 5 --rebase",
   "gh pr update-branch 5 --rebase>/dev/null",
+  "gh pr -R $(git config remote.origin.url) update-branch 5 --rebase",
+  "gh pr update-branch 5 $'--rebase'",
 ];
 
 const ORDINARY_GH_COMMANDS = [
@@ -413,6 +425,10 @@ const ORDINARY_GH_COMMANDS = [
   "gh pr merge 5 --merge --body '> -d'",
   "gh pr merge 5 --merge -b'> -d'",
   "gh pr merge 5 --merge>/dev/null",
+  "gh pr merge $(gh pr view --json number -q .number) --merge",
+  "gh pr merge 5 --merge --body $'it\\'s merged\\n\\n--delete-branch'",
+  "gh pr merge 5 --merge --body \"$(echo '-d')\"",
+  "gh pr -R $(git config remote.origin.url) view 5",
   "gh pr merge 5 --merge &>merged-delete.txt",
   "gh pr update-branch 5>/dev/null",
   "gh pr merge 5 --merge -R williacj/emend",
