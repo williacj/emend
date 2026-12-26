@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use crate::store::atomic;
 use crate::store::changes::{self, ChangeRecord};
-use crate::store::comments::{self, CommentEvent};
+use crate::store::comments::{self, CommentEvent, EventKind, LinkedChangeDecision};
 use crate::store::docs_map;
 use crate::store::watch::SidecarWatcher;
 
@@ -642,6 +642,113 @@ impl SidecarStore {
     /// colliding or interrupted adoption cannot strand a still-present comment. A project-wide
     /// comment index is a future optimization if this ever proves hot; correctness first.
     pub fn find_doc_id_by_comment(&self, comment_id: &str) -> Result<Option<Uuid>, SidecarError> {
+        for id in self.comment_doc_ids()? {
+            let fold = self.fold_comments(id)?;
+            let found = fold
+                .threads
+                .values()
+                .any(|t| t.id == comment_id || t.replies.iter().any(|r| r.id == comment_id));
+            if found {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Links a run's delivered tracked changes to the comment that run was asked to address
+    /// (FR-CMT-2). A run that addressed no comment, or more than one, links nothing: which change
+    /// answers which comment would be a guess.
+    pub fn link_run_delivery(
+        &self,
+        run_id: &str,
+        change_ids: &[String],
+    ) -> Result<(), SidecarError> {
+        if change_ids.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.comment_transaction();
+        let mut targets = Vec::new();
+        for doc_id in self.comment_doc_ids()? {
+            for thread in transaction.fold_comments(doc_id)?.threads.into_values() {
+                for (event_id, run) in &thread.address_event_runs {
+                    if run == run_id {
+                        targets.push((doc_id, event_id.clone(), thread.last_activity_at));
+                    }
+                }
+            }
+        }
+        let [(doc_id, address_event_id, last_activity_at)] = targets.as_slice() else {
+            return Ok(());
+        };
+        transaction.append_comment_event(
+            *doc_id,
+            &CommentEvent {
+                schema_version: comments::SCHEMA_VERSION,
+                id: Uuid::new_v4().to_string(),
+                parent_id: Some(address_event_id.clone()),
+                author: changes::AGENT_AUTHOR.to_string(),
+                timestamp: changes::now_millis().max(last_activity_at + 1),
+                kind: EventKind::LinkChanges {
+                    change_ids: change_ids.to_vec(),
+                },
+            },
+        )
+    }
+
+    /// Records what the user did to tracked changes on every comment thread that links one of
+    /// them: `Some` for an accept or reject, `None` for an undone decision (FR-CMT-3/7). A change
+    /// no thread links, or one already in the asked state, appends nothing.
+    pub fn record_change_decisions(
+        &self,
+        change_ids: &[String],
+        decision: Option<LinkedChangeDecision>,
+        author: &str,
+        timestamp: i64,
+    ) -> Result<(), SidecarError> {
+        let transaction = self.comment_transaction();
+        for doc_id in self.comment_doc_ids()? {
+            for thread in transaction.fold_comments(doc_id)?.threads.into_values() {
+                // Each event sorts after everything this writer holds for the thread, so an undo
+                // made in the same millisecond as its decision still folds after it.
+                let mut next = timestamp.max(thread.last_activity_at + 1);
+                for linked in &thread.linked_changes {
+                    if !change_ids.contains(&linked.change_id) || linked.decision == decision {
+                        continue;
+                    }
+                    let change_id = linked.change_id.clone();
+                    let kind = match decision {
+                        Some(decision) => EventKind::DecideLinkedChange {
+                            change_id,
+                            decision,
+                        },
+                        None => EventKind::UndoLinkedChangeDecision { change_id },
+                    };
+                    transaction.append_comment_event(
+                        doc_id,
+                        &CommentEvent {
+                            schema_version: comments::SCHEMA_VERSION,
+                            id: Uuid::new_v4().to_string(),
+                            parent_id: Some(thread.id.clone()),
+                            author: author.to_string(),
+                            timestamp: next,
+                            kind,
+                        },
+                    )?;
+                    next += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every document `docs.json` maps, as its id and project-relative path.
+    pub fn documents(&self) -> Result<Vec<(Uuid, String)>, SidecarError> {
+        let map = docs_map::load(&self.docs_json_path())?;
+        Ok(map.documents.into_iter().collect())
+    }
+
+    /// Every document that may hold comments: each `docs.json` record and each comment directory.
+    fn comment_doc_ids(&self) -> Result<BTreeSet<Uuid>, SidecarError> {
         let map = docs_map::load(&self.docs_json_path())?;
         let mut ids: BTreeSet<Uuid> = map.documents.into_keys().collect();
         let comments_root = self.emend_dir().join("comments");
@@ -659,17 +766,7 @@ impl SidecarStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        for id in ids {
-            let fold = self.fold_comments(id)?;
-            let found = fold
-                .threads
-                .values()
-                .any(|t| t.id == comment_id || t.replies.iter().any(|r| r.id == comment_id));
-            if found {
-                return Ok(Some(id));
-            }
-        }
-        Ok(None)
+        Ok(ids)
     }
 
     /// Folds `id`'s current thread state from every author's on-disk event log (test-plan P5).

@@ -36,6 +36,7 @@ export {
 } from "./types";
 export {
   loadCommentThreads,
+  recordChangeDecisions,
   createComment,
   replyToComment,
   reviseComment,

@@ -47,7 +47,7 @@ use super::claude;
 use super::delivery::{DeliveryObserver, DeliveryOutcomeObserver};
 use super::mcp::ProjectMcpServer;
 use super::run_queue::{RunObserver, RunRequest};
-use super::watchdog::{DocWatcher, SharedProtectedSet, Watchdog};
+use super::watchdog::{DocWatcher, SharedProtectedSet, Watchdog, WriteOutcome};
 use crate::gitops::main_checkout::MainCheckout;
 use crate::instances::activator::OwnerActivationService;
 use crate::project_files::{
@@ -493,10 +493,20 @@ impl RunObserver for OpenProjectRunObserver {
                     // The child has exited by this edge. One final inspection handles a native
                     // notification still queued behind EOF before unmatched announcements are
                     // discarded.
+                    let mut converted = Vec::new();
                     for doc in watchdog.watched_paths() {
-                        if let Err(error) = watchdog.on_write(&doc) {
-                            eprintln!("Emend document watchdog could not inspect {doc}: {error}");
+                        match watchdog.on_write(&doc) {
+                            Ok(WriteOutcome::Converted { change_ids, .. }) => {
+                                converted.extend(change_ids)
+                            }
+                            Ok(_) => {}
+                            Err(error) => eprintln!(
+                                "Emend document watchdog could not inspect {doc}: {error}"
+                            ),
                         }
+                    }
+                    if let Err(error) = watchdog.link_run_delivery(run_id, &converted) {
+                        eprintln!("Emend could not link a delivery to its comment: {error}");
                     }
                     watchdog.end_run(run_id);
                 }
@@ -979,6 +989,66 @@ mod tests {
                     | crate::store::changes::ChangeType::Substitution
             )
         }));
+    }
+
+    #[test]
+    fn a_converted_raw_write_links_to_the_comment_the_run_was_addressing() {
+        let root = tempfile::TempDir::new().unwrap();
+        let project_root = root.path().to_str().unwrap().to_string();
+        let doc = root.path().join(DRAFT);
+        std::fs::write(&doc, "The original notes.\n").unwrap();
+        crate::commands::comments::create_comment(
+            project_root.clone(),
+            DRAFT.into(),
+            "cj".into(),
+            "Reword this.".into(),
+            None,
+            1,
+        )
+        .unwrap();
+        let store = crate::store::service::SidecarStore::new(root.path());
+        let doc_id = store.doc_id_for_path(DRAFT).unwrap().unwrap();
+        let thread_id = store
+            .fold_comments(doc_id)
+            .unwrap()
+            .threads
+            .into_keys()
+            .next()
+            .unwrap();
+        crate::commands::comments::address_with_ai(
+            project_root,
+            DRAFT.into(),
+            thread_id.clone(),
+            "cj".into(),
+            2,
+            "run-raw".into(),
+            None,
+        )
+        .unwrap();
+        let mut project = project_without_a_native_watch_on_root(root.path());
+        project.watchdog_mut().open_tab(DRAFT);
+        let session = Arc::new(Mutex::new(Some(project)));
+        let observer = OpenProjectRunObserver::new(Arc::clone(&session));
+
+        observer.begin_run("run-raw", &request(root.path()));
+        observer.observe("run-raw", &write_event(DRAFT));
+        std::fs::write(&doc, "Rewritten notes.\n").unwrap();
+        observer.end_run("run-raw");
+
+        let converted: std::collections::BTreeSet<String> = store
+            .fold_changes(doc_id)
+            .unwrap()
+            .changes
+            .into_keys()
+            .collect();
+        let linked: std::collections::BTreeSet<String> =
+            store.fold_comments(doc_id).unwrap().threads[&thread_id]
+                .linked_changes
+                .iter()
+                .map(|change| change.change_id.clone())
+                .collect();
+        assert!(!converted.is_empty());
+        assert_eq!(linked, converted);
     }
 
     fn request(root: &Path) -> RunRequest {

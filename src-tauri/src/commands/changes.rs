@@ -21,7 +21,7 @@
 //! converted to UTF-16 units before it crosses the boundary. This command also joins
 //! the parse to the document's attribution records; it never serializes text.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::Path;
 
@@ -141,6 +141,43 @@ pub fn parse_changes_by_id(
         .map(|fold| fold.changes.into_values().collect::<Vec<_>>())
         .unwrap_or_default();
     Ok(parse_changes_with_records(&content, &doc_id, &records))
+}
+
+/// The project-relative document whose saved text still carries each of `change_ids` as a pending
+/// change. An id no document carries is left out: it has nothing left to accept or reject.
+#[tauri::command]
+pub fn standing_changes(
+    root: String,
+    change_ids: Vec<String>,
+) -> Result<BTreeMap<String, String>, CommandError> {
+    let store = SidecarStore::new(&root);
+    let mut standing = BTreeMap::new();
+    let documents = store
+        .documents()
+        .map_err(|error| CommandError::Io(error.to_string()))?;
+    for (id, path) in documents {
+        let records: Vec<ChangeRecord> = store
+            .fold_changes(id)
+            .map_err(|error| CommandError::Io(error.to_string()))?
+            .changes
+            .into_values()
+            .collect();
+        if !records.iter().any(|record| change_ids.contains(&record.id)) {
+            continue;
+        }
+        let confined = confine(Path::new(&root), &path)?;
+        let content = match std::fs::read_to_string(confined) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(CommandError::Io(error.to_string())),
+        };
+        for change in parse_changes_with_records(&content, &path, &records) {
+            if change_ids.contains(&change.id) {
+                standing.insert(change.id, path.clone());
+            }
+        }
+    }
+    Ok(standing)
 }
 
 fn parse_changes_with_records(
@@ -567,6 +604,27 @@ mod join_tests {
         assert_eq!(c[0].id, snapshot_id(reopened, DOC, 0));
         assert!(!c[0].recorded);
         assert!(c[0].group.is_none());
+    }
+
+    #[test]
+    fn standing_changes_names_the_document_still_carrying_each_change_and_omits_the_rest() {
+        let content = "Hi {++there++}!";
+        let (_dir, doc) = project(content);
+        store(
+            &doc,
+            &[
+                record_for("chg-pending", content, "{++there++}"),
+                record_for("chg-decided", "{++gone++}", "{++gone++}"),
+            ],
+        );
+        let ids = ["chg-pending", "chg-decided", "chg-unknown"].map(String::from);
+
+        let standing = standing_changes(doc.root.clone(), ids.to_vec()).unwrap();
+
+        assert_eq!(
+            standing,
+            BTreeMap::from([("chg-pending".to_string(), doc.path.clone())])
+        );
     }
 
     #[test]

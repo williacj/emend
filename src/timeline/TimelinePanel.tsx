@@ -565,6 +565,8 @@ export interface TimelinePanelProps {
   onFocusCommentChange?: (root: string, path: string, changeId: string) => boolean;
   /** Focuses a linked change in the currently active UUID-owned untitled tab. */
   onFocusPathlessCommentChange?: (root: string, docId: string, changeId: string) => boolean;
+  /** Enacts a comment card's accept or reject in its document's text. */
+  onDecideInDocument?: import("../editor/CommentPopover").CommentPopoverProps["onDecideInDocument"];
   /**
    * Cards the owner wants appended to the stream — how an agent-originated card (the change-set
    * card a `propose_changes` delivery raises, #346, or the document-birth card a `create_document`
@@ -701,6 +703,7 @@ interface RenderCardOptions {
   onFocusPathlessCommentAnchor: ((root: string, docId: string, anchor: Anchor) => void) | undefined;
   onFocusCommentChange: ((root: string, path: string, changeId: string) => boolean) | undefined;
   onFocusPathlessCommentChange: ((root: string, docId: string, changeId: string) => boolean) | undefined;
+  onDecideInDocument: TimelinePanelProps["onDecideInDocument"];
 }
 
 function renderCard(card: TimelineCard, options: RenderCardOptions) {
@@ -728,6 +731,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
     onFocusPathlessCommentAnchor,
     onFocusCommentChange,
     onFocusPathlessCommentChange,
+    onDecideInDocument,
     queuedRunIds,
     liveRunIds,
     terminalRunIds,
@@ -777,6 +781,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
             : (onFocusCommentChange
               ? (changeId) => onFocusCommentChange(card.root, card.path, changeId)
               : undefined)}
+          onDecideInDocument={onDecideInDocument}
           onFocusAnchor={card.docId
             ? (onFocusPathlessCommentAnchor
               ? (anchor) => onFocusPathlessCommentAnchor(card.root, card.docId!, anchor)
@@ -934,6 +939,7 @@ export function TimelinePanel({
   onFocusPathlessCommentAnchor,
   onFocusCommentChange,
   onFocusPathlessCommentChange,
+  onDecideInDocument,
   incomingCards,
   persistedIncomingCards,
   runRevealRequest,
@@ -1857,6 +1863,7 @@ export function TimelinePanel({
         onFocusPathlessCommentAnchor,
         onFocusCommentChange,
         onFocusPathlessCommentChange,
+        onDecideInDocument,
         queuedRunIds,
         liveRunIds,
         terminalRunIds,
@@ -1896,6 +1903,7 @@ export function TimelinePanel({
       onFocusPathlessCommentAnchor,
       onFocusCommentChange,
       onFocusPathlessCommentChange,
+      onDecideInDocument,
       queuedRunIds,
       liveRunIds,
       terminalRunIds,
@@ -2038,8 +2046,8 @@ export function TimelinePanel({
    * A clean or partial run also raises J4 Batch's one grouped-by-comment change-set card
    * (ux-design.md §2/§3, `batchChangeSetCard.ts`, #537) alongside the header accounting — the
    * `BatchAddressStatus` sibling names *which* threads the run touched, this card is the reviewable
-   * artifact those threads produced. Its groups carry no changes yet: no MCP tool ties a delivered
-   * `propose_changes` back to a comment id yet (the P2a-15 gap #1721 does not close), so this is
+   * artifact those threads produced. Its groups carry no changes: nothing says which change of a
+   * multi-comment run answers which comment (the P2a-15 gap #1721 does not close), so this is
    * the honest, forward-compatible shape today (`batchChangeSetCardFor`'s own docs) — a run that
    * addressed nothing raises no card at all.
    */

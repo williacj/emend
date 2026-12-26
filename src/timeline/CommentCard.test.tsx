@@ -245,6 +245,18 @@ describe("timeline/CommentCard", () => {
     expect(await screen.findByText("Resolved")).toBeTruthy();
   });
 
+  it("hands a decision to the document when an editor can enact it, and records nothing itself", () => {
+    const withLinks = { ...THREAD, linked_changes: [linkedChange("chg-1"), linkedChange("chg-2")] };
+    const card = createCommentCard("/project", "doc.md", withLinks, { id: "card-1" });
+    const onDecideInDocument = vi.fn();
+
+    render(<CommentCard card={card} author="alice" onDecideInDocument={onDecideInDocument} />);
+    fireEvent.click(screen.getByRole("button", { name: "Accept both" }));
+
+    expect(onDecideInDocument).toHaveBeenCalledWith("/project", "doc.md", ["chg-1", "chg-2"], "accept");
+    expect(decideLinkedChangesMock).not.toHaveBeenCalled();
+  });
+
   // #411: given the owner's shared array (+ a way to write back), this card must never keep its
   // own copy — that is exactly the `useState(card.thread)`-seeds-once trap the issue names.
   describe("single-owner mode (#411 — threads + onThreadsChange supplied together)", () => {

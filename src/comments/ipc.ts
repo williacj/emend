@@ -266,6 +266,18 @@ export async function linkChanges(
   });
 }
 
+/** Records what the user did to tracked changes in a document's text on whichever comment threads
+ * link them (FR-CMT-3/7); `null` is an undone decision. Changes no thread links record nothing. */
+export async function recordChangeDecisions(
+  root: string,
+  changeIds: string[],
+  decision: LinkedChangeDecision | null,
+  author: string,
+  timestamp: number,
+): Promise<void> {
+  await callBackend<null>("record_change_decisions", { root, changeIds, decision, author, timestamp });
+}
+
 /** Records `decision` for every id in `changeIds`, linked to `threadId` (FR-CMT-7) — covers both
  * [Accept both]/bulk-reject and a future 1-by-1 caller passing a single id. */
 export async function decideLinkedChanges(

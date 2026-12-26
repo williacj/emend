@@ -175,6 +175,11 @@ export interface TabbedEditorProps {
   onChangesDecided?: (ids: string[], source: DecisionSource) => void;
   /** Undo-side counterpart to `onChangesDecided`, scoped to the active tab identically. */
   onChangesReversed?: (ids: string[]) => void;
+  /** See `DocumentSurface`'s own option. Reported by every tab: a comment's state follows its
+   * changes wherever they are decided. */
+  onChangeOutcomes?: (ids: string[], decision: Decision | null) => void;
+  /** See `CommentPopover`'s own prop. */
+  onDecideInDocument?: import("./CommentPopover").CommentPopoverProps["onDecideInDocument"];
   /**
    * Called when the *active* tab's user takes the quote affordance on a non-empty selection
    * (FR-CHAT-3, P2b-7). This layer resolves that tab's D33 identity — its project-relative path,
@@ -330,7 +335,7 @@ export interface TabbedEditorHandle {
    * is no active tab/editor handle, and an explicit empty array when the live field resolves none
    * of the ids.
    */
-  decideChanges(ids: string[], decision: Decision): string[] | null;
+  decideChanges(ids: string[], decision: Decision, source?: "card" | "editor"): string[] | null;
   /** The active tab's live tracked-change parse generation (UXR-Q4), or `null` when no tab is active
    * or its field is unseeded — the token `App.handleChangeSetDecide` re-checks against the deciding
    * card's own generation before routing, so a decision can never land on a stale/other parse even
@@ -489,6 +494,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     onTabsReady,
     onChangesDecided,
     onChangesReversed,
+    onChangeOutcomes,
+    onDecideInDocument,
     onQuoteSelection,
     onTriageTargetChange,
     delivery,
@@ -847,11 +854,11 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       setAutosaveSettings: (settings) => {
         for (const editor of editorHandles.current.values()) editor.setAutosaveSettings(settings);
       },
-      decideChanges: (ids, decision) => {
+      decideChanges: (ids, decision, source) => {
         if (sessionFinalizingRef.current) return null;
         const activePath = tabsRef.current.activePath;
         if (activePath === null) return null;
-        return editorHandles.current.get(activePath)?.decideChanges(ids, decision) ?? null;
+        return editorHandles.current.get(activePath)?.decideChanges(ids, decision, source) ?? null;
       },
       changeGeneration: () => {
         const activePath = tabsRef.current.activePath;
@@ -2244,6 +2251,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 onError={onError}
                 onChangesDecided={tab.path === tabs.activePath ? onChangesDecided : undefined}
                 onChangesReversed={tab.path === tabs.activePath ? onChangesReversed : undefined}
+                onChangeOutcomes={onChangeOutcomes}
+                onDecideInDocument={tab.path === tabs.activePath ? onDecideInDocument : undefined}
                 onQuoteSelection={
                   tab.path === tabs.activePath && onQuoteSelection
                     ? (quote) => onQuoteSelection(quotedExcerptFor(tab, quote, tabs.tabs))

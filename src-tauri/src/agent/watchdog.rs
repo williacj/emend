@@ -624,6 +624,14 @@ impl Watchdog {
         }
     }
 
+    /// Links converted writes to the comment `run` was asked to address (FR-CMT-2) — the same rule
+    /// a `propose_changes` delivery follows.
+    pub fn link_run_delivery(&self, run: &str, change_ids: &[String]) -> Result<(), WatchdogError> {
+        self.store
+            .link_run_delivery(run, change_ids)
+            .map_err(WatchdogError::from)
+    }
+
     /// Whether `run` successfully began against this watchdog's open project. The production
     /// observer checks this before its terminal reconciliation scan, so an unrelated run cannot
     /// cause side effects in the current project's watchdog merely by ending.

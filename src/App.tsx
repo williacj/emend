@@ -19,8 +19,8 @@ import {
 import { ProjectOpenStatusRegion } from "./ProjectOpenStatusRegion";
 import { WindowChrome } from "./WindowChrome";
 import { errorDetail, formatActionFailure, formatDocumentActionFailure, UnsupportedRestoreRefusalError } from "./backend";
-import { BatchAddressTrigger, NO_BATCH_FILTER, canBatchAddress, commentCounts, loadCommentThreads, type Anchor, type BatchAddressFilter, type CommentDocumentOwner, type CommentThread } from "./comments";
-import { type CommentRunLink } from "./comments/types";
+import { BatchAddressTrigger, NO_BATCH_FILTER, canBatchAddress, commentCounts, loadCommentThreads, recordChangeDecisions, type Anchor, type BatchAddressFilter, type CommentDocumentOwner, type CommentThread } from "./comments";
+import { type CommentRunLink, type LinkedChangeDecision } from "./comments/types";
 import {
   TabbedEditor,
   type RunActiveCloseRefusal,
@@ -29,7 +29,7 @@ import {
 import type { DeliveryTarget } from "./editor/TabbedEditor";
 import { DocumentSaveStatus, type DocumentSaveState } from "./editor/DocumentSaveStatus";
 import type { DocumentStatusBarPlatform } from "./editor/DocumentStatusBar";
-import { parseChanges } from "./editor/ipc";
+import { parseChanges, standingChanges } from "./editor/ipc";
 import type { DecisionSource } from "./editor/trackedChanges";
 import { isMac } from "./editor/keymap";
 import { CommentCard } from "./timeline/CommentCard";
@@ -294,6 +294,9 @@ function AuthorWorkspace({
   const [triageTarget, setTriageTarget] = useState<ChangeSetTriageTarget | null>(null);
   const [pendingLinkedChangeFocus, setPendingLinkedChangeFocus] = useState<{
     root: string; path: string; changeId: string;
+  } | null>(null);
+  const [pendingLinkedDecision, setPendingLinkedDecision] = useState<{
+    root: string; path: string; changeIds: string[]; decision: LinkedChangeDecision;
   } | null>(null);
   const [pendingCommentAnchorFocus, setPendingCommentAnchorFocus] = useState<{
     root: string; path: string; anchor: Anchor;
@@ -647,6 +650,8 @@ function AuthorWorkspace({
    * a revision with no changes on it would be a lie (UX Principle 7 — degrade honestly).
    */
   function handleDelivery(notice: DeliveryNotice, isCancelled: () => boolean = () => false) {
+    // The backend has already linked an address run's changes to its comment (FR-CMT-2).
+    refreshCommentThreadsRef.current();
     // Joined against the delivered document's own TD-4 records (TD-16 ruling 3), so this parse
     // reports the delivery's markers under the very `chg-` ids the notice carries — which is what
     // `changeSetCardFor` selects this delivery's subset by, and what the editor's field is seeded
@@ -1010,6 +1015,101 @@ function AuthorWorkspace({
     // path/UUID key. A same-owner render must not restart a read or erase fresher card state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, activeCommentKey]);
+
+  // Re-reads the active document's threads after the backend changed them on its own. Unlike the
+  // load above it never clears first, so the cards on screen stay put until the new set arrives.
+  const refreshCommentThreadsRef = useRef<() => void>(() => {});
+  refreshCommentThreadsRef.current = () => {
+    if (!project || activeCommentOwner?.kind !== "path") return;
+    const key = activeCommentKey;
+    void loadCommentThreads(project, activeCommentOwner.path).then((threads) => {
+      setCommentLoad((current) => current && current.key === key
+        ? { key: current.key, phase: "loaded", threads }
+        : current);
+    }).catch(() => {});
+  };
+
+  // A run that wrote a protected document directly has its writes converted and linked as it
+  // ends, with no delivery notice.
+  useEffect(() => {
+    if (terminalRunIds.length > 0) refreshCommentThreadsRef.current();
+  }, [terminalRunIds]);
+
+  // Decisions are recorded in the order the document took them: an undo must land after what it
+  // undoes.
+  const decisionRecords = useRef<Promise<void>>(Promise.resolve());
+
+  /** Every accept, reject and undo made in a document's text, from any control (FR-CMT-3/7). */
+  function handleChangeOutcomes(changeIds: string[], decision: LinkedChangeDecision | null) {
+    if (!project) return;
+    const root = project;
+    const timestamp = commentNow?.() ?? Date.now();
+    decisionRecords.current = decisionRecords.current
+      .then(() => recordChangeDecisions(root, changeIds, decision, "you", timestamp))
+      .then(() => refreshCommentThreadsRef.current())
+      .catch((error) => setUserAppStatus(errorDetail(error, "Could not update the linked comment.")));
+  }
+
+  /** A comment card's accept or reject, enacted in the text of the document that is now active. */
+  async function decideInActiveDocument(
+    root: string,
+    path: string,
+    changeIds: string[],
+    decision: LinkedChangeDecision,
+  ) {
+    const decided = tabbedEditorRef.current?.decideChanges(changeIds, decision, "editor") ?? [];
+    const missing = changeIds.filter((id) => !decided.includes(id));
+    if (missing.length === 0) return;
+    try {
+      const standing = await standingChanges(root, missing);
+      // A change no document carries has nothing left to show, and recording the decision is
+      // what frees its thread.
+      const gone = missing.filter((id) => !(id in standing));
+      if (gone.length > 0) handleChangeOutcomes(gone, decision);
+      // One delivered into another document is decided there, where the user can see it.
+      const other = missing.map((id) => standing[id]).find((at) => at !== undefined && at !== path);
+      if (other !== undefined) {
+        setPendingLinkedDecision({
+          root, path: other, changeIds: missing.filter((id) => standing[id] === other), decision,
+        });
+        enqueueOpenRequest(root, other);
+      }
+      // One still in this file but not in its buffer stays undecided.
+      if (missing.some((id) => standing[id] === path)) {
+        setUserAppStatus("This linked change is no longer available in the document.");
+      }
+    } catch (error) {
+      setUserAppStatus(errorDetail(error, "Could not decide the linked change."));
+    }
+  }
+
+  function handleDecideInDocument(
+    root: string,
+    path: string,
+    changeIds: string[],
+    decision: LinkedChangeDecision,
+  ) {
+    if (project !== root) return;
+    if (activeDocumentPath === path && confirmedActiveDocumentPath === path && triageTarget?.doc === path && triageTarget.generation !== null) {
+      void decideInActiveDocument(root, path, changeIds, decision);
+      return;
+    }
+    setPendingLinkedDecision({ root, path, changeIds, decision });
+    if (activeDocumentPath !== path) enqueueOpenRequest(root, path);
+  }
+
+  useEffect(() => {
+    const pending = pendingLinkedDecision;
+    if (!pending) return;
+    if (project !== pending.root) {
+      setPendingLinkedDecision(null);
+      return;
+    }
+    if (confirmedActiveDocumentPath !== pending.path || triageTarget?.doc !== pending.path || triageTarget.generation === null) return;
+    setPendingLinkedDecision(null);
+    void decideInActiveDocument(pending.root, pending.path, pending.changeIds, pending.decision);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingLinkedDecision, project, confirmedActiveDocumentPath, triageTarget]);
 
   /**
    * The write half of the single-owner pair (#411): `TimelinePanel`'s own `onCommentThreadsChange`
@@ -1444,6 +1544,8 @@ function AuthorWorkspace({
               onTabsReady={handleTabsReady}
               onChangesDecided={handleChangesDecided}
               onChangesReversed={handleChangesReversed}
+              onChangeOutcomes={handleChangeOutcomes}
+              onDecideInDocument={handleDecideInDocument}
               onQuoteSelection={setPendingQuote}
               onTriageTargetChange={setTriageTarget}
               delivery={delivery ?? undefined}
@@ -1534,6 +1636,7 @@ function AuthorWorkspace({
           openDocuments={readOpenDocuments}
           onCommentRunLink={recordCommentRunLink}
           onChangeSetDecide={handleChangeSetDecide}
+          onDecideInDocument={handleDecideInDocument}
           decidedChangeIds={lastDecidedChanges.ids}
           decidedChangeSource={lastDecidedChanges.source}
           reversedChangeIds={lastReversedChangeIds}
@@ -1648,6 +1751,7 @@ function AuthorWorkspace({
                     onActivate={() => activateColumnThread(thread)}
                     activationLabel={`Select comment thread ${index + 1} of ${visibleCommentThreads.length}`}
                     selected={selectedCommentId === thread.id}
+                    onDecideInDocument={handleDecideInDocument}
                     onFocusAnchor={() => activateColumnThread(thread)}
                   />
                 ))}

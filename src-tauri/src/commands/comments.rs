@@ -1663,6 +1663,22 @@ pub fn decide_linked_changes(
     resolved_threads(&store, id, &doc)
 }
 
+/// Records what the user did to tracked changes in a document's text on whichever comment threads
+/// link them (FR-CMT-3/7): `decision` is `None` when they undid one. The caller names only change
+/// ids, since the change-set card and the document's own controls do not know about comments.
+#[tauri::command]
+pub fn record_change_decisions(
+    root: String,
+    change_ids: Vec<String>,
+    decision: Option<LinkedChangeDecision>,
+    author: String,
+    timestamp: i64,
+) -> Result<(), CommandError> {
+    SidecarStore::new(&root)
+        .record_change_decisions(&change_ids, decision, &author, timestamp)
+        .map_err(Into::into)
+}
+
 /// Manually resolves `thread_id` (the "resolve" action on an open thread; auto-resolve from
 /// linked-change acceptance is P2a-19's job — this command is the manual half FR-CMT-1 asks for).
 #[tauri::command]
@@ -4703,6 +4719,58 @@ mod tests {
             .linked_changes
             .iter()
             .all(|c| c.decision.is_none()));
+    }
+
+    #[test]
+    fn an_undone_decision_returns_the_thread_to_undecided_and_open() {
+        let (_dir, root) = project("Hello world");
+        let created = create_comment(
+            root.clone(),
+            "doc.md".into(),
+            "alice".into(),
+            "x".into(),
+            None,
+            0,
+        )
+        .unwrap();
+        let thread_id = thread_id_for(&created);
+        link_changes(
+            root.clone(),
+            "doc.md".into(),
+            thread_id,
+            "agent".into(),
+            2,
+            vec!["chg-1".into()],
+        )
+        .unwrap();
+        // Every record shares one clock reading, as a decision and its immediate undo can.
+        let record = |decision| {
+            record_change_decisions(
+                root.clone(),
+                vec!["chg-1".into(), "chg-unlinked".into()],
+                decision,
+                "you".into(),
+                3,
+            )
+            .unwrap();
+            let (store, id, doc) = open_doc(&root, "doc.md").unwrap();
+            resolved_threads(&store, id, &doc).unwrap().remove(0)
+        };
+
+        let accepted = record(Some(LinkedChangeDecision::Accept));
+        assert!(accepted.resolved);
+
+        let undone = record(None);
+        assert!(!undone.resolved);
+        assert!(!undone.reopened);
+        assert_eq!(undone.linked_changes[0].decision, None);
+
+        let rejected = record(Some(LinkedChangeDecision::Reject));
+        assert!(rejected.reopened);
+        assert_eq!(
+            rejected.linked_changes[0].decision,
+            Some(LinkedChangeDecision::Reject)
+        );
     }
 
     #[test]

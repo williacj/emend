@@ -515,6 +515,10 @@ pub enum EventKind {
         change_id: String,
         decision: LinkedChangeDecision,
     },
+    /// Returns a linked change to undecided, because the user undid its decision in the document.
+    /// The thread is open again until every linked change is decided (FR-CMT-7). A change this
+    /// thread never linked is a quiet no-op.
+    UndoLinkedChangeDecision { change_id: String },
     #[serde(other)]
     Unknown,
 }
@@ -1173,6 +1177,20 @@ fn apply_event(
                     .any(|c| c.decision == Some(LinkedChangeDecision::Accept));
                 if all_decided && any_accepted {
                     thread.resolved = true;
+                }
+            }
+        }
+        EventKind::UndoLinkedChangeDecision { change_id } => {
+            if let Some(thread) = threads.get_mut(thread_id) {
+                if let Some(linked) = thread
+                    .linked_changes
+                    .iter_mut()
+                    .find(|c| &c.change_id == change_id && c.decision.is_some())
+                {
+                    activity = true;
+                    linked.decision = None;
+                    thread.resolved = false;
+                    thread.concluded_run = None;
                 }
             }
         }
