@@ -69,8 +69,8 @@ const DESCRIPTOR = /^(\d{0,9}|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
 // lexer honours and bash ignores skips commands bash goes on to run — which is why the notion of
 // where one can open must not exceed bash's. Bash reads no command word inside a quoted string,
 // a comment, an arithmetic expression, a parameter expansion or a backtick substitution. The
-// first, second, third and fifth the lexer takes whole. The fourth, and `$[ ]` with it, are not
-// modelled: instead this gate honours a `<<` only where the word being read is empty or is the
+// first, second, third and fifth the lexer takes whole. The fourth is taken whole in only one of the
+// two readings `commandsIn` makes, and `$[ ]` in neither: instead this gate honours a `<<` only where the word being read is empty or is the
 // file descriptor it redirects, which places a `<<` inside any word-internal construct out of
 // reach without modelling any of them. That list was taken from bash by running it, and `[[ ]]`
 // and a `case` pattern are absent from it because bash rejects a `<<` in either.
@@ -89,7 +89,8 @@ const DESCRIPTOR = /^(\d{0,9}|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
 //     `let x=1<<EOF`, and directly after a redirection, as in `cat >out<<EOF` and `cat <<A<<B`.
 //     Bash makes every one of those a here-document. The gate cannot tell them apart from a `<<`
 //     inside a construct of that word, so all of them are unreadable here.
-//   - `$( (subshell) )`, whose first `)` this lexer pairs with the `$(`. Nothing is skipped.
+//   - `$( (subshell) )`, whose first `)` the reading that divides expansions pairs with the `$(`.
+//     Nothing is skipped.
 //
 // And one disagreement it does not settle by refusing, because it never did: the gate reads
 // inside no command substitution and no subshell as commands, so `$(git push --force)`, its
@@ -192,14 +193,70 @@ function arithmeticEnd(text, firstParen) {
   throw new Unreadable('the command has an unclosed arithmetic expression');
 }
 
+const ANSI_C_LETTERS = {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+  '\\': '\\', "'": "'", '"': '"', '?': '?',
+};
+const ANSI_C_CODE =
+  /\\(?:x\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/y;
+
 /**
- * Split a command line into the separate commands it runs, each as a token list, honouring quotes
- * and backslash escapes. An unbalanced quote is unreadable rather than a guess.
+ * Decode a `$'…'` string, from the first character inside it. Returns its text and the index of the
+ * quote that closes it. Bash ends the text, though not the string, at a null character.
  */
-function commandsIn(text) {
+function ansiQuotedAt(text, start) {
+  let decoded = '';
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === "'") return { decoded: decoded.split('\0')[0], end: i };
+    if (text[i] !== '\\') {
+      decoded += text[i];
+      continue;
+    }
+    ANSI_C_CODE.lastIndex = i;
+    const code = ANSI_C_CODE.exec(text);
+    if (code) {
+      const [written, braced, byte, short, long, octal] = code;
+      const point = octal ? parseInt(octal, 8) & 0xff : parseInt(braced ?? byte ?? short ?? long, 16);
+      if (point > 0x10ffff) throw new Unreadable('an escape names no character');
+      decoded += String.fromCodePoint(point);
+      i += written.length - 1;
+      continue;
+    }
+    i++;
+    if (text[i] === 'c' && i + 1 < text.length) {
+      decoded += String.fromCharCode(text.charCodeAt(++i) & 0x1f);
+    } else decoded += ANSI_C_LETTERS[text[i]] ?? `\\${text[i] ?? ''}`;
+  }
+  throw new Unreadable('the command has an unbalanced quote');
+}
+
+/** The index of the backtick that closes a substitution, or -1. One behind a backslash is inside it. */
+function closingBacktick(text, start) {
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '`') return i;
+  }
+  return -1;
+}
+
+/** Refuse text that holds a character the lexer gives a meaning of its own. */
+function requireUnreserved(text) {
   if (text.includes(LITERAL_LESS) || text.includes(LITERAL_GREATER)) {
     throw new Unreadable('the command holds a character reserved from text');
   }
+}
+
+/**
+ * Split a command line into the separate commands it runs, each as a token list, honouring quotes
+ * and backslash escapes. An unbalanced quote is unreadable rather than a guess.
+ *
+ * `wholeExpansions` says how an unquoted expansion is read. When true, `$( )`, `${ }`, backticks and
+ * `<( )` are part of the word they stand in, blanks and operators included, which is how bash finds
+ * the words around one. When false, the blanks and operators inside an unquoted one divide words and
+ * commands, which reaches a command inside a substitution once an operator has come before it.
+ */
+function commandsIn(text, wholeExpansions) {
+  requireUnreserved(text);
   const commands = [];
   let tokens = [];
   let token = '';
@@ -207,8 +264,10 @@ function commandsIn(text) {
   let quote = null;
   let word = ''; // the word being read, which is what says whether a redirection may begin here
   const pending = []; // the here-documents opened on the line being read, in the order bash feeds them
-  const suspended = []; // the quote each open `$(` interrupted, restored when it closes
+  // Each open expansion: the character that closes it, and the quote it interrupted, restored then.
+  const suspended = [];
   let quotedSubst = 0; // how many of those quotes were real, so the text is inside one after all
+  const insideAWord = () => (wholeExpansions ? suspended.length > 0 : quotedSubst > 0);
 
   // A token is what the rules are read against; a word is bash's grammar. They differ, because
   // quoting leaves the token and never the word: `""` lexes to an empty token and a real word.
@@ -231,6 +290,18 @@ function commandsIn(text) {
     tokens.push(token);
     token = '';
   };
+  const openExpansion = (opening, close) => {
+    suspended.push({ quote, close });
+    if (quote !== null) quotedSubst++;
+    quote = null;
+    add(opening);
+  };
+  const closeExpansion = () => {
+    const { quote: interrupted, close } = suspended.pop();
+    quote = interrupted;
+    if (quote !== null) quotedSubst--;
+    add(close);
+  };
   const endCommand = () => {
     endToken();
     if (tokens.length) commands.push(tokens);
@@ -239,6 +310,8 @@ function commandsIn(text) {
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
+    // Inside `${ }` bash reads quoting and expansions, and no comment, operator or redirection.
+    const inParameter = quote === null && suspended.at(-1)?.close === '}';
 
     // Arithmetic, in the `$(( ))` expansion form and in the `((  ))` command form. Read before the
     // quote state, because an expansion is inside double quotes as often as outside them, and is
@@ -249,7 +322,7 @@ function commandsIn(text) {
       i = end;
       continue;
     }
-    if (quote === null && word === '' && text.startsWith('((', i)) {
+    if (quote === null && !inParameter && word === '' && text.startsWith('((', i)) {
       const end = arithmeticEnd(text, i);
       add(asText(text.slice(i, end + 1)));
       i = end;
@@ -258,15 +331,16 @@ function commandsIn(text) {
     // A comment runs to the end of the line and bash reads no word in any of it. The line feed is
     // left to the loop, because a here-document opened earlier on this line takes its body after
     // it — `cat <<EOF # a note` is one here-document and one comment.
-    if (quote === null && word === '' && ch === '#') {
+    if (quote === null && !inParameter && word === '' && ch === '#') {
       const breakAt = text.indexOf('\n', i);
       i = (breakAt === -1 ? text.length : breakAt) - 1;
       continue;
     }
     // A backtick substitution looks for its own here-document bodies inside itself, so a `<<` in
     // one takes nothing from the lines after it. Taken whole, as `$( )`'s contents already are.
-    if (quote === null && ch === '`') {
-      const close = text.indexOf('`', i + 1);
+    if (ch === '`' && (quote === null || (wholeExpansions && quote === '"'))) {
+      // The other reading ends at any backtick, so the text after a nested one is still ruled on.
+      const close = wholeExpansions ? closingBacktick(text, i + 1) : text.indexOf('`', i + 1);
       if (close === -1) throw new Unreadable('the command has an unclosed backtick substitution');
       add(asText(text.slice(i, close + 1)));
       i = close;
@@ -277,13 +351,25 @@ function commandsIn(text) {
     // opens a real here-document. Its text is still collected into the word being built, because
     // the words around a substitution belong to the command that wrote it.
     if ((quote === null || quote === '"') && ch === '$' && text[i + 1] === '(') {
-      suspended.push(quote);
-      if (quote !== null) quotedSubst++;
-      quote = null;
-      add('$(');
+      openExpansion('$(', ')');
       i++;
       continue;
     }
+    if (wholeExpansions && (quote === null || quote === '"') && ch === '$' && text[i + 1] === '{') {
+      openExpansion('${', '}');
+      i++;
+      continue;
+    }
+    if (quote === null && ch === '$' && text[i + 1] === "'") {
+      const { decoded, end } = ansiQuotedAt(text, i + 2);
+      requireUnreserved(decoded);
+      word += "'";
+      add(asText(decoded));
+      i = end;
+      continue;
+    }
+    // `$"…"` is a double-quoted string that bash may translate, so only the `$` is dropped.
+    if (quote === null && ch === '$' && text[i + 1] === '"') continue;
 
     // Bash removes a backslash and the line feed after it, except inside single quotes.
     if (ch === '\\' && text[i + 1] === '\n' && quote !== "'") {
@@ -299,10 +385,8 @@ function commandsIn(text) {
       continue;
     }
 
-    if (ch === ')' && suspended.length) {
-      quote = suspended.pop();
-      if (quote !== null) quotedSubst--;
-      add(')');
+    if (suspended.length && ch === suspended.at(-1).close) {
+      closeExpansion();
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -318,8 +402,22 @@ function commandsIn(text) {
       add(asText(text[++i]));
       continue;
     }
+    if (inParameter) {
+      add(asText(ch));
+      continue;
+    }
+    // A parenthesis inside a substitution closes before the substitution does.
+    if (wholeExpansions && ch === '(' && suspended.length) {
+      openExpansion('(', ')');
+      continue;
+    }
     // A process substitution, `<(…)` or `>(…)`, stands for a file's name and is part of a word.
     if ((ch === '<' || ch === '>') && text[i + 1] === '(') {
+      if (wholeExpansions) {
+        openExpansion(`${asText(ch)}(`, ')');
+        i++;
+        continue;
+      }
       add(asText(ch));
       continue;
     }
@@ -370,14 +468,14 @@ function commandsIn(text) {
       i = skipBodies(text, i + 1, pending) - 1;
       pending.length = 0;
       word = '';
-      if (!quotedSubst) endCommand();
+      if (!insideAWord()) endCommand();
       continue;
     }
-    if (quotedSubst) {
+    if (insideAWord()) {
       token += ch;
       open = true;
-      // A substitution inside double quotes stands where one word does, so its blanks and its
-      // operators divide no commands. They still divide its words, which is what places a `<<`.
+      // A substitution that stands inside a word is part of it, so its blanks and its operators
+      // divide no commands. They still divide its words, which is what places a `<<`.
       if (ch === ' ' || ch === '\t' || ch === '\n' || OPERATORS.includes(ch)) word = '';
       else word += ch;
       continue;
@@ -401,7 +499,7 @@ function commandsIn(text) {
   }
 
   if (quote) throw new Unreadable('the command has an unbalanced quote');
-  if (suspended.length) throw new Unreadable('the command has an unclosed command substitution');
+  if (suspended.length) throw new Unreadable('the command has an unclosed expansion');
   if (pending.length) throw new Unreadable('a here-document has no closing delimiter');
   endCommand();
   return commands;
@@ -942,6 +1040,26 @@ function commandsCarriedInAWord(words, option) {
   return texts;
 }
 
+/**
+ * Inspect shell text under every reading of it, and return the first reason to refuse, or null. No
+ * one reading reaches every command, and a reading can only add a refusal.
+ *
+ * Bash and zsh read `&>` as one redirection, and dash reads it as `&` and then `>`. The lexer reads
+ * it as dash does, so the text is also read with each one written as a plain `>`.
+ */
+function objectionToText(text, depth, cwd) {
+  for (const wholeExpansions of [true, false]) {
+    for (const reading of new Set([text, text.replaceAll('&>', '>')])) {
+      const commands = commandsIn(reading, wholeExpansions);
+      for (const words of commands) {
+        const objection = objectionTo(words, depth, commands.length === 1 ? cwd : null);
+        if (objection) return objection;
+      }
+    }
+  }
+  return null;
+}
+
 /** Inspect one command. Returns the reason to refuse, or null. */
 function objectionTo(given, depth, cwd) {
   // A command may carry environment assignments and shell keywords before the program it runs:
@@ -951,8 +1069,8 @@ function objectionTo(given, depth, cwd) {
   if (!words.length) return null;
 
   // Read the words the program receives as well as the words as written. The first reading reaches
-  // an option or a subcommand behind a redirection. The second is kept because this lexer models no
-  // `${x:-a > b}`, where the `>` is text and the word after it is no redirection's target.
+  // an option or a subcommand behind a redirection. The second is kept because the reading that
+  // divides expansions takes the `>` in `${x:-a > b}` for a redirection, where it is text.
   const received = withoutRedirections(words);
   if (received.length < words.length) {
     const objection = objectionTo(received, depth, cwd);
@@ -966,10 +1084,7 @@ function objectionTo(given, depth, cwd) {
     const flag = words.findIndex((word) => word === '-c' || (isCluster(word) && word.includes('c')));
     const script = flag === -1 ? undefined : words[flag + 1];
     if (script !== undefined) {
-      for (const inner of commandsIn(asWritten(script))) {
-        const objection = objectionTo(inner, depth + 1);
-        if (objection) return objection;
-      }
+      return objectionToText(asWritten(script), depth + 1);
     }
     return null;
   }
@@ -977,11 +1092,7 @@ function objectionTo(given, depth, cwd) {
   // `eval` joins its arguments with a blank and runs the result as shell text, so no one word is
   // the command it runs and the text is re-read the way a shell's `-c` argument is.
   if (program === 'eval' && depth < 2) {
-    for (const inner of commandsIn(asWritten(words.slice(1).join(' ')))) {
-      const objection = objectionTo(inner, depth + 1);
-      if (objection) return objection;
-    }
-    return null;
+    return objectionToText(asWritten(words.slice(1).join(' ')), depth + 1);
   }
 
   // `env -S`, `flock -c` and `sudo -s` / `-i` carry the whole command inside one word, so the scan
@@ -992,10 +1103,8 @@ function objectionTo(given, depth, cwd) {
   // also ordinary prefixes and `env -u FOO git push --force` is reached by the scan.
   for (const option of COMMANDS_CARRIED_IN_A_WORD.get(program) ?? []) {
     for (const text of commandsCarriedInAWord(words, option)) {
-      for (const inner of commandsIn(asWritten(text))) {
-        const objection = objectionTo(inner, depth);
-        if (objection) return objection;
-      }
+      const objection = objectionToText(asWritten(text), depth);
+      if (objection) return objection;
     }
   }
 
@@ -1103,24 +1212,17 @@ function main() {
     refuse('This hook could not find the command to rule on, so it refused.');
   }
 
-  // Bash and zsh read `&>` as one redirection, and dash reads it as `&` and then `>`. The lexer reads
-  // it as dash does, so the command is ruled on again with each one written as a plain `>`.
-  for (const reading of new Set([command, command.replaceAll('&>', '>')])) {
-    let commands;
-    try {
-      commands = commandsIn(reading);
-    } catch (error) {
-      refuse(`This hook could not read the command (${error.message}), so it refused.`);
-    }
-
-    for (const words of commands) {
-      const objection = objectionTo(words, 0, commands.length === 1 ? payload.cwd : null);
-      if (objection) {
-        refuse(
-          `AGENTS.md reserves this to the owner: ${objection}. Ask, rather than working around it.`,
-        );
-      }
-    }
+  let objection;
+  try {
+    objection = objectionToText(command, 0, payload.cwd);
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error;
+    refuse(`This hook could not read the command (${error.message}), so it refused.`);
+  }
+  if (objection) {
+    refuse(
+      `AGENTS.md reserves this to the owner: ${objection}. Ask, rather than working around it.`,
+    );
   }
 
   stepAside();
