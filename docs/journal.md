@@ -5,6 +5,12 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-25 — williacj/emend#228: the reserved-git hook holds gh pr edit to the session's own body
+
+- **Technical Insights: gh alone decides what a pull request selector means** (read in gh 2.108's `finder.go`). A selector that is a number is a pull request's number even when a branch has that name, a URL overrides the checkout's repository, and a branch name also matches a fork's pull request. With no selector, the branch's git configuration can point at another pull request. `gh pr view` and `gh pr edit` share that code, so the hook asks `gh pr view` with the same selector and checks the base, head repository and head branch it returns.
+- **Technical Insights: two lookups can outlast the hook.** Claude Code gives the hook 10 seconds. bash and dash read `gh pr edit -F f 5&>log` as naming different pull requests, so the hook makes one lookup and refuses a command that would need a second.
+- **Deferred Fixes: pull request edits the hook still cannot see.** `gh api`, a gh alias, a program named by a variable, and an edit inside a subshell or substitution (#84). `AGENTS.md` still reserves them.
+
 # 2026-12-25 — williacj/emend#124: the reserved-git hook covers gh pr merge, close and update-branch
 
 - **Technical Insights: gh does not parse options as git does** (probed with `--help` on gh 2.108). It rejects an abbreviated long option. It accepts a command's options ahead of the command, so `gh --delete-branch=true pr merge 5` parses as a merge. An option ahead of the command takes the next word unless it holds an `=` or is a cluster, so `gh pr -b view merge 5` is a merge. It skips an empty word when it looks for the command, so `gh pr '' merge` is a merge too. `gh pr close` has the same `--delete-branch` as `gh pr merge`, so the hook refuses it there too.
