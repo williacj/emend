@@ -8,10 +8,11 @@
 // `post()`/`fetch` seam and assert every stall fails inside its own budget carrying the step name.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { pbkdf2 } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
-import test, { after } from "node:test";
+import test, { after, mock } from "node:test";
 
 /**
  * A real loopback TCP server standing in for the D23 driver's HTTP surface. `answers` decides
@@ -57,6 +58,20 @@ const { createFixtureProject } = await import(
 );
 
 after(() => driver.close());
+
+// A stalled removal can finish, and report it, after the cell that stalled it has ended. Those
+// lines are held back from the run's output and handed to whichever cell asked for that root.
+const completionWaiters = new Map();
+const warn = console.warn.bind(console);
+mock.method(console, "warn", (line) => {
+  if (!line.includes("directory removal completed")) return warn(line);
+  for (const [root, resolve] of completionWaiters) if (line.includes(root)) resolve(line);
+});
+
+/** The completion line the fixture prints for `root`; ask before the removal starts. */
+function completionReport(root) {
+  return new Promise((resolve) => completionWaiters.set(root, resolve));
+}
 
 /** Playwright's `Page` surface the fixture uses — the two methods its own JSDoc type names. */
 function fakePage({ close = async () => {} } = {}) {
@@ -230,6 +245,57 @@ test("a removal error that is not the retried race surfaces instead of consuming
     assert.ok(Date.now() - startedAt < 5_000, "expected the error to surface without retrying");
   } finally {
     chmodSync(locked, 0o700);
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Fills libuv's threadpool with real key derivations, so a removal started next cannot make its
+ * first filesystem call until one of them finishes: far past the budget these cells give it.
+ */
+function occupyThreadpool() {
+  for (let index = 0; index < Number(process.env.UV_THREADPOOL_SIZE ?? 4); index += 1) {
+    pbkdf2("password", "salt", 1_000_000, 64, "sha512", () => {});
+  }
+}
+
+test("a stalled removal names a surviving nested file by its path under the root", async () => {
+  const project = createFixtureProject("# fixture\n");
+  project.removeFile();
+  const nested = path.join(".emend", "review", "pending.json");
+  mkdirSync(path.join(project.root, path.dirname(nested)), { recursive: true });
+  writeFileSync(path.join(project.root, nested), "{}");
+  try {
+    const error = await cleanupFailure(project, fakePage({ close: occupyThreadpool }), {
+      budgets: { removeDirectory: 25 },
+    });
+
+    assert.ok(error, "expected the delayed removal to exceed its budget");
+    assert.ok(
+      error.message.endsWith(`remaining entries: ${nested}`),
+      `expected the nested file to be named, got: ${error.message}`,
+    );
+  } finally {
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("a removal that completes after its budget reports the root and how long it took", { timeout: 60_000 }, async () => {
+  const project = createFixtureProject("# fixture\n");
+  const lateReport = completionReport(project.root);
+  try {
+    const error = await cleanupFailure(project, fakePage({ close: occupyThreadpool }), {
+      budgets: { removeDirectory: 25 },
+    });
+    assert.ok(error, "expected the delayed removal to exceed its budget");
+
+    const line = await lateReport;
+    const took = /directory removal completed after (\d+)ms/.exec(line);
+    assert.ok(took, `expected a completion report, got: ${line}`);
+    assert.ok(Number(took[1]) >= 25, `expected at least the budget, got: ${line}`);
+    assert.ok(line.includes(`[root ${project.root}]`), `expected the root, got: ${line}`);
+    assert.equal(existsSync(project.root), false);
+  } finally {
     rmSync(project.root, { recursive: true, force: true });
   }
 });
