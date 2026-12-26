@@ -18,6 +18,8 @@ import {
   commentAnchors,
   commentHighlightExtensions,
   commentHighlightsPlugin,
+  commentThreadSeedFromDisk,
+  placeCommentAnchor,
   setCommentThreads,
   setDocumentRevision,
   setSelectedCommentThread,
@@ -137,6 +139,30 @@ describe("editor/commentHighlights — anchors → live ranges (FR-CMT-1/FR-CMT-
       "reopened",
       "resolved",
     ]);
+  });
+
+  it("draws a seeded anchor from its UTF-16 range, not the persisted byte offsets (#295)", () => {
+    const doc = "“Curly” then target.";
+    const state = EditorState.create({ doc, extensions: commentHighlightExtensions() });
+    const byteOffsets: Anchor = { ...anchorOn(doc, "target"), offset: 17 };
+    const seed = commentThreadSeedFromDisk(state, doc, [
+      thread("t1", byteOffsets, { anchor_range: { from: 13, to: 19 } }),
+    ], REVISION)!;
+
+    const seeded = state.update({ effects: seedEffects([...seed.threads]) }).state;
+
+    expect(commentAnchors(seeded)).toEqual([{ threadId: "t1", state: "open", from: 13, to: 19 }]);
+  });
+
+  it("places a chosen range on a buffer with no backend revision (#295)", () => {
+    const typed = stateWith(DOC, [thread("other", anchorOn(DOC, "lazy dog"))])
+      .update({ changes: { from: DOC.length, insert: " More." } }).state;
+
+    const placed = typed.update({
+      effects: placeCommentAnchor.of({ threadId: "t1", state: "open", from: 4, to: 9 }),
+    }).state;
+
+    expect(commentAnchors(placed).map((a) => [a.threadId, a.from])).toEqual([["t1", 4], ["other", 35]]);
   });
 
   it("keeps anchors in document order regardless of the order threads arrive in", () => {

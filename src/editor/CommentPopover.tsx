@@ -11,7 +11,6 @@ import {
   createComment,
   decideLinkedChanges,
   loadCommentThreads,
-  reAnchorComment,
   replyToComment,
   reopenComment,
   resolveComment,
@@ -52,7 +51,7 @@ export interface CommentPopoverProps {
   path?: string;
   /** Current CM6 text, required for an ID owner so anchor resolution never reads disk. */
   readContent?: () => string;
-  /** The acting local identity for create/reply/resolve/reopen/re-anchor/address (TD-4). Mirrors
+  /** The acting local identity for create/reply/resolve/reopen/address (TD-4). Mirrors
    * `timeline/CommentCard`'s identical default. */
   author?: string;
   /** Injectable clock (CLAUDE.md: no reliance on real time in tests), mirrors `timeline/CommentCard`. */
@@ -62,7 +61,7 @@ export interface CommentPopoverProps {
    * before the view has laid out — mirrors `RedlinePopover`/`QuoteAffordance`. */
   style?: CSSProperties;
   /** Fired with the document's full updated thread list after ANY successful mutation (create,
-   * reply, resolve, reopen, re-anchor, address-with-AI, re-delegate, decide-linked-changes) — the
+   * reply, resolve, reopen, address-with-AI, re-delegate, decide-linked-changes) — the
    * seam the caller (`EditorShell`) re-seeds `commentHighlights.ts`'s live anchor field through.
    * Only takes effect while the shell's tracked document revision still matches the live text: on
    * an unsaved edited buffer `EditorShell` drops the re-seed rather than claim a stale offset
@@ -98,7 +97,8 @@ export interface CommentPopoverProps {
 
 /**
  * Renders `CommentComposer` (create) or `CommentThreadCard` (view) inside a floating dialog shell,
- * wiring every `CommentThreadCard` action to `comments/ipc.ts` exactly as `timeline/CommentCard`
+ * wiring `CommentThreadCard`'s actions (all but [Re-anchor], which the popover has no selection to
+ * complete) to `comments/ipc.ts` exactly as `timeline/CommentCard`
  * does for the timeline surface — the two call sites intentionally read alike (Rule of Three: this
  * is the second, not yet the third that would earn an extraction) rather than reimplementing the
  * wiring for the editor.
@@ -306,17 +306,6 @@ export function CommentPopover({
             const updated = owner.kind === "id"
               ? reopenComment(root, owner, thread.id, author, timestamp(), liveContent())
               : reopenComment(root, owner.path, thread.id, author, timestamp());
-            void updated.then(applyUpdated);
-          }}
-          onReAnchor={(content, offset, length) => {
-            const anchor = {
-              content,
-              utf16Offset: offset,
-              utf16Length: length,
-            };
-            const updated = owner.kind === "id"
-              ? reAnchorComment(root, owner, thread.id, author, timestamp(), anchor, liveContent())
-              : reAnchorComment(root, owner.path, thread.id, author, timestamp(), anchor);
             void updated.then(applyUpdated);
           }}
           onAddressWithAI={owner.kind === "path" ? () => {

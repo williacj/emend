@@ -102,6 +102,11 @@ export interface CommentThread {
   /** Most recent accepted TD-4 event in this thread, for the collapsed column's Recency order. */
   last_activity_at: number;
   anchor: Anchor | null;
+  /** `anchor`'s span in UTF-16 code units of the text the backend resolved it against (`anchor`
+   * itself is byte-indexed). `null` for a document-level or orphaned thread. */
+  anchor_range?: { from: number; to: number } | null;
+  /** The quote the thread was first anchored to, once re-anchored (D17); `null` before that. */
+  original_quote?: string | null;
   body: string;
   /** D24/J10: latest superseding-body and terminal-withdrawal times. */
   edited_at: number | null;

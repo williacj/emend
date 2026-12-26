@@ -72,7 +72,10 @@ export function commentThreadSeedFromDisk(
       projected.push(thread);
       continue;
     }
-    const range = projectRange(thread.anchor.offset, thread.anchor.length);
+    const utf16 = thread.anchor_range;
+    const range = utf16
+      ? projectRange(utf16.from, utf16.to - utf16.from)
+      : projectRange(thread.anchor.offset, thread.anchor.length);
     if (!range) return null;
     projected.push({ ...thread, anchor: { ...thread.anchor, ...range } });
   }
@@ -94,6 +97,13 @@ export function commentThreadSeedFromDisk(
  * doc for the coordinate-space contract this effect's payload must satisfy before it is dispatched.
  */
 export const setCommentThreads = StateEffect.define<CommentThreadSeed>();
+
+/**
+ * Draws one thread at a range the user just chose in this buffer (J4's [Re-anchor]), in CM6
+ * positions. Unlike `setCommentThreads` it needs no backend revision, so it holds on a buffer with
+ * unsaved typing; the dispatcher must have checked that the range still describes the text.
+ */
+export const placeCommentAnchor = StateEffect.define<CommentAnchor>();
 
 /**
  * Selects one thread's anchor, or clears the selection with `null`. This is deliberately an
@@ -215,6 +225,11 @@ export const commentAnchorsField = StateField.define<CommentAnchor[]>({
   create: () => [],
   update(value, tr) {
     for (const effect of tr.effects) {
+      if (effect.is(placeCommentAnchor)) {
+        const placed = effect.value;
+        return [...value.filter((anchor) => anchor.threadId !== placed.threadId), placed]
+          .sort((a, b) => a.from - b.from || a.to - b.to);
+      }
       if (!effect.is(setCommentThreads)) continue;
       // A seed is authoritative *only* for the revision it was read against. When that is the
       // revision `tr` leaves the buffer at, its offsets describe `tr.newDoc` exactly — PROVIDED the
@@ -341,7 +356,8 @@ function buildHighlights(state: EditorState, ranges: readonly { from: number; to
 function highlightInputsChanged(update: ViewUpdate): boolean {
   if (update.docChanged || update.viewportChanged) return true;
   return update.transactions.some((tr) =>
-    tr.effects.some((effect) => effect.is(setCommentThreads) || effect.is(setSelectedCommentThread)),
+    tr.effects.some((effect) => effect.is(setCommentThreads) || effect.is(placeCommentAnchor)
+      || effect.is(setSelectedCommentThread)),
   );
 }
 

@@ -9,14 +9,14 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use textops::{Anchor, Document, ReAnchor};
+use textops::{Anchor, Document, ReAnchor, Utf16Offsets};
 
 use crate::agent::run_queue::{new_run_id, RunQueue, RunRequest, StartRunResult};
 use crate::store::comments::{self, CommentEvent, EventKind, LinkedChangeDecision};
 use crate::store::project_identity;
 use crate::store::service::{SidecarError, SidecarStore};
 
-use super::document::byte_range_from_utf16;
+use super::document::{byte_range_from_utf16, AnchorPosition};
 use super::path_confine::{confine, identity_relative, ConfineError};
 use tauri::State;
 
@@ -221,6 +221,12 @@ pub struct ThreadWire {
     pub published: bool,
     pub visible_when_withdrawn: bool,
     pub anchor: Option<Anchor>,
+    /// `anchor`'s span in UTF-16 code units of the text the thread was resolved against — what the
+    /// editor draws from, `anchor` itself being byte-indexed (TD-6). `None` when there is no
+    /// position to draw: a document-level or orphaned thread.
+    pub anchor_range: Option<AnchorPosition>,
+    /// See `store::comments::Thread::original_quote`.
+    pub original_quote: Option<String>,
     pub body: String,
     pub edited_at: Option<i64>,
     pub withdrawn_at: Option<i64>,
@@ -283,6 +289,17 @@ fn open_doc_by_id(
     Ok((SidecarStore::new(canonical), id, Document::new(content)))
 }
 
+/// The span of `anchor` in `text`, converted to UTF-16 code units (TD-6's `textops` conversion).
+fn utf16_range(text: &str, anchor: &Anchor) -> Option<AnchorPosition> {
+    let end = anchor.offset.checked_add(anchor.length)?;
+    text.get(anchor.offset..end)?;
+    let offsets = Utf16Offsets::new(text, vec![anchor.offset, end]);
+    Some(AnchorPosition {
+        from: offsets.at(anchor.offset),
+        to: offsets.at(end),
+    })
+}
+
 /// Re-checks one folded thread's anchor against `doc`'s current text and shapes it for the wire.
 /// See [`ThreadWire::orphaned`] for the exact rule.
 fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
@@ -303,7 +320,13 @@ fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
             .linked_changes
             .iter()
             .any(|c| c.decision == Some(comments::LinkedChangeDecision::Reject));
+    let anchor_range = anchor
+        .as_ref()
+        .filter(|_| !orphaned)
+        .and_then(|placed| utf16_range(doc.text(), placed));
     ThreadWire {
+        anchor_range,
+        original_quote: thread.original_quote,
         id: thread.id,
         author: thread.author,
         last_activity_at: thread.last_activity_at,
@@ -1702,9 +1725,12 @@ pub fn reopen_comment(
 /// CodeMirror UTF-16 range within it — and captures the anchor from that via the same
 /// `anchor_from_range` conversion, rather than reading `path`'s on-disk text and indexing it with
 /// raw (UTF-16) offsets as though they were bytes. Both halves of that were the exact defect
-/// PR #495 fixed in `create_comment` (issue #517: this command still had it, latent — unreachable
-/// today because no production caller yet wires a real `pendingSelection`, but the fix belongs
-/// here regardless of reachability so the hazard can't surface the moment one does).
+/// PR #495 fixed in `create_comment` (issue #517).
+///
+/// The returned threads are resolved against the text the editor is showing: the file while the
+/// buffer matches it (the editor projects offsets from the disk bytes, so a CRLF file stays in its
+/// own coordinates), and `content` once the buffer has unsaved typing, where resolving against the
+/// file could orphan the thread or move it to another passage.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn re_anchor_comment(
@@ -1715,11 +1741,25 @@ pub fn re_anchor_comment(
     timestamp: i64,
     anchor: AnchorRange,
 ) -> Result<Vec<ThreadWire>, CommandError> {
-    append_and_resolve(&root, &path, Some(thread_id), author, timestamp, |_doc| {
-        EventKind::ReAnchor {
+    let (store, id, disk) = open_doc(&root, &path)?;
+    let saved = disk.text().replace("\r\n", "\n").replace('\r', "\n") == anchor.content;
+    let shown = if saved {
+        disk
+    } else {
+        Document::new(anchor.content.clone())
+    };
+    let event = CommentEvent {
+        schema_version: comments::SCHEMA_VERSION,
+        id: mint_id(),
+        parent_id: Some(thread_id),
+        author,
+        timestamp,
+        kind: EventKind::ReAnchor {
             anchor: anchor_from_range(anchor),
-        }
-    })
+        },
+    };
+    store.append_comment_event(id, &event)?;
+    resolved_threads(&store, id, &shown)
 }
 
 /// Pathless counterparts to the locally valid comment actions. They resolve anchors against the
@@ -4512,6 +4552,120 @@ mod tests {
 
         assert!(!after[0].orphaned);
         assert_eq!(after[0].anchor.as_ref().unwrap().text_snapshot, "totally");
+    }
+
+    /// Orphans one comment (anchored on "Hello") by rewriting the file, and returns its id.
+    fn orphaned_comment(dir: &tempfile::TempDir, root: &str, rewritten: &str) -> String {
+        let original = "Hello world, this stays put as anchor context padding";
+        let created = create_comment(
+            root.to_string(),
+            "doc.md".into(),
+            "alice".into(),
+            "x".into(),
+            Some(AnchorRange {
+                content: original.into(),
+                utf16_offset: 0,
+                utf16_length: 5,
+            }),
+            0,
+        )
+        .unwrap();
+        fs::write(dir.path().join("doc.md"), rewritten).unwrap();
+        created[0].id.clone()
+    }
+
+    #[test]
+    fn re_anchor_comment_over_unsaved_typing_resolves_to_the_selected_passage() {
+        let (dir, root) = project("Hello world, this stays put as anchor context padding");
+        let thread_id = orphaned_comment(&dir, &root, "An unrelated saved paragraph.\n");
+        let live = "An unrelated saved paragraph.\nA freshly typed home.\n";
+
+        let after = re_anchor_comment(
+            root.clone(),
+            "doc.md".into(),
+            thread_id,
+            "alice".into(),
+            5,
+            AnchorRange {
+                content: live.into(),
+                utf16_offset: live.find("freshly").unwrap(),
+                utf16_length: 7,
+            },
+        )
+        .unwrap();
+
+        assert!(!after[0].orphaned);
+        assert_eq!(after[0].original_quote.as_deref(), Some("Hello"));
+        let anchor = after[0].anchor.as_ref().unwrap();
+        assert_eq!(anchor.text_snapshot, "freshly");
+        assert_eq!(anchor.offset, live.find("freshly").unwrap());
+
+        // Once the typing is saved and the document reopened, the anchor is still there.
+        fs::write(dir.path().join("doc.md"), live).unwrap();
+        let reopened = load_comment_threads_on(
+            &root,
+            "doc.md",
+            &HashSet::new(),
+            &ReconciledDocs::default(),
+            || 0,
+        )
+        .unwrap();
+        assert!(!reopened[0].orphaned);
+        assert_eq!(
+            reopened[0].anchor.as_ref().unwrap().offset,
+            live.find("freshly").unwrap()
+        );
+    }
+
+    #[test]
+    fn re_anchor_comment_on_a_saved_crlf_file_resolves_against_the_disk_bytes() {
+        let (dir, root) = project("Hello world, this stays put as anchor context padding");
+        let disk = "first line\r\nsecond home\r\n";
+        let thread_id = orphaned_comment(&dir, &root, disk);
+        let live = "first line\nsecond home\n";
+
+        let after = re_anchor_comment(
+            root,
+            "doc.md".into(),
+            thread_id,
+            "alice".into(),
+            5,
+            AnchorRange {
+                content: live.into(),
+                utf16_offset: live.find("home").unwrap(),
+                utf16_length: 4,
+            },
+        )
+        .unwrap();
+
+        // The editor projects a saved file's offsets from its disk bytes, so these must stay so.
+        assert!(!after[0].orphaned);
+        assert_eq!(
+            after[0].anchor.as_ref().unwrap().offset,
+            disk.find("home").unwrap()
+        );
+    }
+
+    #[test]
+    fn thread_wire_carries_the_anchor_range_in_utf16_units() {
+        let content = "h\u{e9}llo \u{2014} world";
+        let (_dir, root) = project(content);
+        let created = create_comment(
+            root,
+            "doc.md".into(),
+            "alice".into(),
+            "x".into(),
+            Some(AnchorRange {
+                content: content.into(),
+                utf16_offset: 8,
+                utf16_length: 5,
+            }),
+            0,
+        )
+        .unwrap();
+
+        let range = created[0].anchor_range.unwrap();
+        assert_eq!((range.from, range.to), (8, 13));
     }
 
     // Pins issue #517: `re_anchor_comment` had `create_comment`'s exact pre-#495 defect, latent —

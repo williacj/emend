@@ -81,6 +81,7 @@ import { DocumentSurface, type DocumentSurfaceHandle } from "./DocumentSurface";
 import { errorDetail } from "../backend";
 import { DEFAULT_SETTINGS, getSettings, type AutosaveSettings } from "../settings";
 import { loadCommentThreads } from "../comments/ipc";
+import type { PendingReAnchorSelection } from "../comments/CommentThreadCard";
 import { commentCounts, type Anchor, type CommentThread } from "../comments/types";
 import type { OpenDocumentsSnapshot } from "../timeline/referenceData";
 import type { ProviderStatuses } from "../onboarding/types";
@@ -224,6 +225,8 @@ export interface EditorShellProps {
    * mounted — #409).
    */
   onQuoteSelection?: (quote: { text: string; anchor: Anchor }) => void;
+  /** See `DocumentSurface`'s own prop — threaded straight through. */
+  onReAnchorSelectionChange?: (selection: PendingReAnchorSelection | null) => void;
   /**
    * The open document's comment threads (#259, P2b-4a) — owner-supplied, exactly like
    * `TimelinePanel`'s identical `commentThreads` prop: the mounted app's single owner for this
@@ -436,6 +439,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     onChangesReversed,
     onChangeGenerationChange,
     onQuoteSelection,
+    onReAnchorSelectionChange,
     commentThreads,
     onColumnThreadSelected,
     liveRunIds,
@@ -1762,6 +1766,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           viewRef.current = view;
         }}
         onQuoteSelection={onQuoteSelection}
+        onReAnchorSelectionChange={onReAnchorSelectionChange}
         onQuoteError={(error) => onErrorRef.current?.(error)}
         onCommentSelection={(selected) =>
           setCommentPopover({ kind: "create", selection: selected })

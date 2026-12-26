@@ -805,6 +805,40 @@ describe("comments/CommentThreadCard — orphan → [Re-anchor] flow (J4)", () =
     render(<CommentThreadCard thread={thread()} {...noop} onReAnchor={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "Re-anchor" })).toBeNull();
   });
+
+  it("a surface that cannot complete a re-anchor offers no [Re-anchor]", () => {
+    render(<CommentThreadCard thread={orphan} {...noop} />);
+    expect(screen.getByText("Hello", { selector: "q" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Re-anchor" })).toBeNull();
+  });
+
+  it("a re-anchored thread still shows its original quote", () => {
+    render(<CommentThreadCard thread={thread({ original_quote: "the first words" })} {...noop} />);
+    expect(screen.getByText("the first words", { selector: "q" })).toBeTruthy();
+  });
+
+  it("a thread orphaned again after a re-anchor still quotes its first text", () => {
+    render(<CommentThreadCard thread={{ ...orphan, original_quote: "the first words" }} {...noop} />);
+    expect(screen.getByText("the first words", { selector: "q" })).toBeTruthy();
+    expect(screen.queryByText("Hello", { selector: "q" })).toBeNull();
+  });
+
+  it("a refused re-anchor is reported and leaves the confirm step open", async () => {
+    render(
+      <CommentThreadCard
+        thread={orphan}
+        {...noop}
+        onReAnchor={() => Promise.reject(new Error("disk is gone"))}
+        pendingSelection={{ content: "new home", offset: 0, length: 3, preview: "new" }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Re-anchor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("disk is gone");
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+  });
 });
 
 describe("comments/CommentThreadCard — [Address with AI] (FR-CMT-2, J4)", () => {

@@ -34,6 +34,7 @@ import { ChangeSetCard } from "./ChangeSetCard";
 import { ChatMessageCard } from "./ChatMessageCard";
 import { isAgentWorkingCollapsedByDefault, itemHeightFor } from "./collapse";
 import { CommentCard } from "./CommentCard";
+import type { PendingReAnchorSelection } from "../comments/CommentThreadCard";
 import { DocumentBirthCard } from "./DocumentBirthCard";
 import { UntitledAdoptionCard } from "./UntitledAdoptionCard";
 import { mergeDecidedIds, removeDecidedIds } from "./decidedIds";
@@ -508,6 +509,9 @@ export interface TimelinePanelProps {
    * `store::comments::CommentEvent.timestamp`. Distinct from `now`, which stamps chat cards with an
    * ISO string. */
   commentNow?: () => number;
+  /** The live selection in the active comment document, for [Re-anchor] on its comment cards (J4).
+   * Cards of any other document offer no [Re-anchor]. */
+  reAnchorSelection?: PendingReAnchorSelection | null;
   /**
    * Supplied as every mounted `ChangeSetCard`'s `onDecide` (#410) — the app shell's seam into the
    * live editor's `decisionsTransaction` (`editor/trackedChanges.ts`), reached through ids alone so
@@ -665,6 +669,8 @@ interface RenderCardOptions {
    * rather than the active document's shared set.
    */
   activeCommentDocument: { root: string; owner: CommentDocumentOwner } | undefined;
+  /** See `TimelinePanelProps.reAnchorSelection`. */
+  reAnchorSelection: PendingReAnchorSelection | null;
   /**
    * Where a comment card for a *non*-active document reports its own mutation (round-3 review
    * finding, PR #1329). Such a card must not reach `onCommentThreadsChange` (see above), but it
@@ -718,6 +724,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
     commentThreads,
     onCommentThreadsChange,
     activeCommentDocument,
+    reAnchorSelection,
     onInactiveCommentThreadsChange,
     onAddressRunFailed,
     onAddressRunStarted,
@@ -757,6 +764,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
           // is no longer active) by this panel's own `cards` entry, which is all such a card needs
           // to know about and the only copy of its state that survives virtualized unmounting.
           threads={isActiveDocument ? commentThreads : [card.thread]}
+          pendingSelection={isActiveDocument ? reAnchorSelection : undefined}
           onThreadsChange={
             isActiveDocument
               ? onCommentThreadsChange
@@ -923,6 +931,7 @@ export function TimelinePanel({
   onCommentThreadsChange,
   author = "you",
   commentNow,
+  reAnchorSelection = null,
   onChangeSetDecide,
   decidedChangeIds,
   decidedChangeSource,
@@ -1847,6 +1856,7 @@ export function TimelinePanel({
         activeCommentDocument: root && (commentOwner || commentPath)
           ? { root, owner: commentOwner ?? { kind: "path", path: commentPath! } }
           : undefined,
+        reAnchorSelection,
         onInactiveCommentThreadsChange: handleInactiveThreadsChange,
         onAddressRunFailed: handleAddressRunFailed,
         onAddressRunStarted: handleAddressRunStarted,
@@ -1891,6 +1901,7 @@ export function TimelinePanel({
       root,
       commentPath,
       commentOwner,
+      reAnchorSelection,
       onFocusQuote,
       onFocusCommentAnchor,
       onFocusPathlessCommentAnchor,

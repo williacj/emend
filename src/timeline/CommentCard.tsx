@@ -72,7 +72,9 @@ export interface CommentCardProps {
   /** Injectable clock (CLAUDE.md: no reliance on real time in tests) — milliseconds since epoch,
    * matching `store::comments::CommentEvent.timestamp`. */
   now?: () => number;
-  /** See `CommentThreadCard`'s own prop — threaded straight through. */
+  /** See `CommentThreadCard`'s own prop. `null` means a selection can be made but none is;
+   * omitted means this card's document has no live editor to select in, so it offers no
+   * [Re-anchor]. */
   pendingSelection?: PendingReAnchorSelection | null;
   /** See `CommentThreadCard`'s own prop — threaded straight through; omitted in a caller with no
    * live editor yet (mirrors `ChangeSetCard`'s identical `onFocusChange`). */
@@ -246,16 +248,19 @@ export function CommentCard({
           : reopenComment(card.root, owner.path, thread.id, author, timestamp());
         void updated.then(applyUpdated);
       }}
-      onReAnchor={(content, offset, length) => {
+      onReAnchor={pendingSelection === undefined ? undefined : async (content, offset, length) => {
         const anchor = {
           content,
           utf16Offset: offset,
           utf16Length: length,
         };
-        const updated = owner.kind === "id"
+        const onAnchored = pendingSelection?.onAnchored;
+        const updated = await (owner.kind === "id"
           ? reAnchorComment(card.root, owner, thread.id, author, timestamp(), anchor, liveContent())
-          : reAnchorComment(card.root, owner.path, thread.id, author, timestamp(), anchor);
-        void updated.then(applyUpdated);
+          : reAnchorComment(card.root, owner.path, thread.id, author, timestamp(), anchor));
+        applyUpdated(updated);
+        const anchored = findSelf(updated, thread.id);
+        if (anchored) onAnchored?.(anchored);
       }}
       onAddressWithAI={owner.kind === "path" ? () => {
         void dispatchAddress(null);
