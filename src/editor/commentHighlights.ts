@@ -49,6 +49,12 @@ export interface CommentThreadSeed {
   revision: string;
 }
 
+/** The revision a loaded list's anchors were resolved at, or `""` when it places none. An orphan
+ * keeps the revision it was last placed at, so it says nothing about the list. */
+export function threadListRevision(threads: readonly CommentThread[]): string {
+  return threads.find((thread) => thread.anchor && !thread.orphaned)?.anchor?.base_revision ?? "";
+}
+
 /** Maps each UTF-8 byte offset of `text` to its UTF-16 index, omitting any that lies past the end
  * or inside a character. One pass, however many threads ask (FR-X-4). */
 function utf16Indices(text: string, byteOffsets: number[]): Map<number, number> {
@@ -74,8 +80,8 @@ function utf16Indices(text: string, byteOffsets: number[]): Map<number, number> 
  * Prepares backend-resolved comment threads for `setCommentThreads`: their persisted anchors count
  * UTF-8 bytes of the raw document text the backend read, while the effect consumes CM6 positions.
  * Returns `null` when `diskText` is neither the current buffer's CM6-position text nor its exact
- * serialization, when a live anchor's range in it does not hold the anchor's quote (the threads
- * were read against other text), or when a boundary cannot be represented honestly; callers then
+ * serialization, when a live anchor was resolved at a revision other than `revision` or its range
+ * does not hold the anchor's quote (the threads were read against other text), or when a boundary cannot be represented honestly; callers then
  * keep the existing mapped highlights rather than seed a confidently wrong position (D17/P2).
  * Document-level and orphaned threads need no projected range but remain in the seed so the
  * parallel severity lookup retains the complete thread set.
@@ -97,6 +103,8 @@ export function commentThreadSeedFromDisk(
       projected.push(thread);
       continue;
     }
+    // A repeated passage can hold the quote at an offset meant for other text.
+    if (thread.anchor.base_revision !== revision) return null;
     const from = indices.get(thread.anchor.offset);
     const to = indices.get(thread.anchor.offset + thread.anchor.length);
     if (from === undefined || to === undefined) return null;

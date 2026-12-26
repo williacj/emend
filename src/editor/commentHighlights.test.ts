@@ -23,6 +23,7 @@ import {
   setDocumentRevision,
   setSelectedCommentThread,
   severityOf,
+  threadListRevision,
 } from "./commentHighlights";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -394,6 +395,14 @@ describe("editor/commentHighlights — a disk seed reads byte anchors and proves
     for (const offset of [bytes("🎉 é — "), 1, bytes(doc)]) {
       expect(commentThreadSeedFromDisk(state, doc, [thread("t", byteAnchor(offset))], REVISION)).toBeNull();
     }
+  });
+
+  it("takes a list's revision from a placed anchor because an orphan keeps an older one", () => {
+    const orphan = thread("lost", { ...anchorOn(doc, "fox"), base_revision: "older" }, { orphaned: true });
+    const placed = thread("t", { ...anchorOn(doc, "fox"), base_revision: REVISION });
+
+    expect(threadListRevision([thread("whole", null), orphan, placed])).toBe(REVISION);
+    expect(threadListRevision([orphan])).toBe("");
   });
 });
 

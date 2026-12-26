@@ -10,6 +10,7 @@ import { EditorView } from "@codemirror/view";
 import type { SelectionSnapshot } from "./editor/selectionWatcher";
 import { rangeOf } from "./editor/testRanges";
 import { waitForActiveEditorView } from "./editor/waitForActiveEditorView";
+import { commentAnchorsField } from "./editor/commentHighlights";
 import { sizeContainer } from "./timeline/virtualListTestUtils";
 
 const openDocumentMock = vi.fn();
@@ -5094,7 +5095,10 @@ describe("App — agent comments appear as they arrive (#292, FR-REVIEW-2/FR-AGE
     commentOnDeliveredText("after"));
 
   async function commentOnDeliveredText(order: "before" | "after") {
-      const delivered = "Café — hello {++brave ++}world\n";
+      // The delivery shifts the text by as far as the two "world"s are apart, so the new anchor's
+      // offset holds the second one in the older buffer.
+      const delivered = "Café — {++x++}world  world\n";
+      openDocumentMock.mockResolvedValue({ content: "Café — world  world\n", revision: "r1" });
       let deliver!: (notice: ReturnType<typeof deliveryNotice>) => void;
       listenForDeliveriesMock.mockImplementation((handler: typeof deliver) => {
         deliver = handler;
@@ -5122,6 +5126,9 @@ describe("App — agent comments appear as they arrive (#292, FR-REVIEW-2/FR-AGE
       }
 
       await waitFor(() => expect(highlighted()).toEqual(["world"]));
+      const view = EditorView.findFromDOM(document.querySelector(".editor-shell .cm-editor") as HTMLElement)!;
+      expect(view.state.field(commentAnchorsField).map((anchor) => anchor.from))
+        .toEqual([delivered.indexOf("world")]);
   }
 
   it("never shows one document's arrival on another and shows it on switching to its tab", async () => {

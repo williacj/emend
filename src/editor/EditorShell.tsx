@@ -1288,6 +1288,12 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // captured C remains the choice until a genuinely different external D arrives.
             const isOwnPublication = disk.content === ownPublication?.content;
             if (isOwnPublication) diskContentRef.current = disk.content;
+            // A write can land without reporting its revision (Recreate), and the comment
+            // highlights are only seeded at a known one.
+            if (disk.content === diskContentRef.current && documentRevisionRef.current !== disk.revision) {
+              documentRevisionRef.current = disk.revision;
+              seedCommentHighlights();
+            }
             // "Keep mine" against exactly these bytes is a decision already taken: not a divergence
             // to raise again, and not a reason to hold a write back either — the same
             // `dismissedDiskContentRef` mechanism, and `handleReload` now sets it identically

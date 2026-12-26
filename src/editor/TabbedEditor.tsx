@@ -20,6 +20,7 @@ import type { DocumentSaveState } from "./DocumentSaveStatus";
 import type { DocumentStatusBarPlatform } from "./DocumentStatusBar";
 import { UntitledDocument } from "./UntitledDocument";
 import { normalizeContentLineEndings } from "./document";
+import { threadListRevision } from "./commentHighlights";
 import { TabBar } from "./TabBar";
 import { DirtyCloseGuard } from "./DirtyCloseGuard";
 import { SessionWriteFailureDialog } from "./SessionWriteFailureDialog";
@@ -2136,7 +2137,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 platform={platform}
                 providerStatuses={providerStatuses}
                 commentProjection={{
-                  revision: commentThreads?.find((thread) => thread.anchor)?.anchor?.base_revision ?? "",
+                  revision: threadListRevision(commentThreads ?? []),
                   threads: tab.path === tabs.activePath ? (commentThreads ?? []) : [],
                 }}
                 commentMode={tab.path === tabs.activePath && commentMode}
