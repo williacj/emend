@@ -383,6 +383,31 @@ jobs:
           test -x "$bundle_exe"
           file "$bundle_exe" | grep -q 'Mach-O'
 
+      # What passed inspection is kept as a test build, not a release (#284). `github.sha` is the
+      # commit checked out above: on a pull request, the merge of its head into main.
+      - name: Upload unsigned Windows installer
+        if: matrix.os == 'windows-latest' && needs.select.outputs.build != 'false'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: emend-unsigned-windows-${{ github.sha }}
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      # Artifact upload drops POSIX permissions, so the app goes up inside a tarball.
+      - name: Pack unsigned macOS app
+        if: matrix.os == 'macos-latest' && needs.select.outputs.build != 'false'
+        run: tar -czf "$RUNNER_TEMP/Emend.app.tar.gz" -C src-tauri/target/release/bundle/macos Emend.app
+
+      - name: Upload unsigned macOS app
+        if: matrix.os == 'macos-latest' && needs.select.outputs.build != 'false'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: emend-unsigned-macos-${{ github.sha }}
+          path: ${{ runner.temp }}/Emend.app.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
   # FR-traceability gate (test-plan §9): every FR/property has a matrix row and
   # every row that names a test names one that exists and would run. Runs on one
   # runner (platform-independent like rustfmt/typecheck). scripts/pretest-typecheck.test.mjs
