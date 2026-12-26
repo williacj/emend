@@ -30,7 +30,7 @@ use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
 use emend_lib::commands::diagnostics::{report_render_failure_on, RenderFailureDiagnosticInput};
 use emend_lib::commands::document::{
     capture_anchor, open_document, recreate_missing_document_capability_on,
-    recreate_missing_document_on, resolve_anchor, save_document_as_on, save_document_on,
+    recreate_missing_document_on, resolve_anchor, save_document_as_on, save_document_over_on,
     AnchorPosition, CommandError,
 };
 use emend_lib::commands::project::{
@@ -80,6 +80,7 @@ struct SaveArgs {
     // omitted by a caller means the editor default, normalization on (FR-ED-2).
     #[serde(default = "normalize_on_by_default")]
     normalize_line_endings: bool,
+    base_revision: Option<String>,
 }
 
 fn normalize_on_by_default() -> bool {
@@ -2086,7 +2087,14 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
             Ok::<Option<AnchorPosition>, CommandError>(resolve_anchor(a.content, a.anchor))
         }),
         "/save_document" => run(body, |a: SaveArgs| {
-            save_document_on(session, a.root, a.path, a.content, a.normalize_line_endings)
+            save_document_over_on(
+                session,
+                a.root,
+                a.path,
+                a.content,
+                a.normalize_line_endings,
+                a.base_revision,
+            )
         }),
         "/save_document_as" => run(body, |a: SaveAsArgs| {
             save_document_as_on(

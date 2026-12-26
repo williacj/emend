@@ -11,6 +11,20 @@
  */
 export const DEFAULT_AUTOSAVE_INTERVAL_MS = 1000;
 
+/**
+ * Whether a rejected save was refused because the file holds an agent's revision the save was not
+ * based on (`commands::document::CommandError::RevisionConflict`). Nothing was written, and the answer is
+ * FR-ED-7's changed-on-disk choice rather than a save error.
+ */
+export function isRevisionConflict(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "kind" in error &&
+    error.kind === "RevisionConflict"
+  );
+}
+
 /** Arms/flushes/cancels a single pending debounced save. One per open document. */
 export interface AutosaveScheduler {
   /** Called on each edit: (re)arm the timer so the save fires `intervalMs` after edits settle. */

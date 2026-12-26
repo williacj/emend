@@ -158,6 +158,10 @@ pub struct McpContext {
     /// leaves `create_document` behaving exactly as it did before this seam existed.
     birth_observer: Option<Arc<dyn DocumentBirthObserver>>,
     permissions: Option<Arc<super::permission::PermissionBroker>>,
+    /// Runs inside `propose_changes`, after its read of the document and before its write, so a
+    /// test can order a save against that interval.
+    #[cfg(test)]
+    between_read_and_write: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl McpContext {
@@ -233,6 +237,8 @@ impl McpContext {
             outcome_observer: None,
             birth_observer: None,
             permissions: None,
+            #[cfg(test)]
+            between_read_and_write: None,
         }
     }
 
@@ -545,8 +551,15 @@ impl McpContext {
                 "tracked changes require a supported Markdown or plain-text document: {doc}"
             )));
         }
+        // TD-7's write-hold: no editor save may land between this read and the write below, or the
+        // write would replace text the rebase never saw.
+        let mut hold = atomic::hold_document_writes();
         let live = self.read_confined(&confined, doc)?;
         let live_rev = Revision::of(&live).as_str().to_string();
+        #[cfg(test)]
+        if let Some(between) = &self.between_read_and_write {
+            between();
+        }
 
         // A fresh id names this delivery attempt (returned even when nothing lands, so
         // the response shape is stable — the agent always learns the outcome).
@@ -684,6 +697,10 @@ impl McpContext {
             .get_or_mint_for_path(&self.relative_to_root(&identity)?)?;
         self.store.append_change_records(doc_id, &records)?;
         atomic::write(&identity, new_text.as_bytes()).map_err(|e| ToolError::Io(e.to_string()))?;
+        // From here a save based on older bytes is refused rather than replacing this revision.
+        hold.insert(new_rev.clone());
+        // Released before the observers run: an announcement must not make a save wait.
+        drop(hold);
         // A follow-up delivery may anchor against what we just produced.
         self.remember_snapshot(&new_rev, &new_text);
 
@@ -2231,6 +2248,51 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(read(&root, "unprotected.html"), "direct write");
+    }
+
+    #[test]
+    fn a_save_issued_while_a_delivery_is_applying_waits_and_leaves_the_revision_on_disk() {
+        use crate::commands::document::{save_document_over_on, CommandError};
+
+        let content = "hello world\n";
+        let (_dir, root) = project("draft.md", content);
+        let save = Arc::new(Mutex::new(None));
+        let mut ctx = McpContext::new(root.clone(), vec!["draft.md".to_string()]);
+        ctx.between_read_and_write = Some(Box::new({
+            let save = Arc::clone(&save);
+            let root = root.to_string_lossy().into_owned();
+            move || {
+                // The hold is what orders the save after the write below, however the threads run.
+                assert!(atomic::document_writes_are_held());
+                let root = root.clone();
+                *save.lock().unwrap() = Some(std::thread::spawn(move || {
+                    save_document_over_on(
+                        &crate::commands::project::new_session(),
+                        root,
+                        "draft.md".into(),
+                        "hello typed world\n".into(),
+                        true,
+                        Some(rev_of("hello world\n")),
+                    )
+                }));
+            }
+        }));
+
+        propose(
+            &ctx,
+            "draft.md",
+            &rev_of(content),
+            serde_json::json!([{ "range": { "offset": 6, "length": 0 }, "replacement": "brave " }]),
+            None,
+        );
+        let saved = save.lock().unwrap().take().unwrap().join().unwrap();
+
+        // Refused rather than applied to either side: the editor still holds the typed text.
+        assert!(
+            matches!(saved, Err(CommandError::RevisionConflict(_))),
+            "{saved:?}"
+        );
+        assert_eq!(read(&root, "draft.md"), "hello {++brave ++}world\n");
     }
 
     #[test]

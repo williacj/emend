@@ -1,6 +1,7 @@
 // ABOUTME: Document load/save/Recreate IPC — thin commands over textops and project-files authority.
 // ABOUTME: Preserves source-as-model text and acquires TD-18 confinement before Recreate buffer access.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -110,10 +111,50 @@ pub fn open_document(root: String, path: String) -> Result<DocumentPayload, Comm
     })
 }
 
+/// Refuses a save that would replace an agent's revision its caller has not seen: the file holds
+/// bytes a delivery wrote, and they are neither the `base_revision` the save builds on nor the bytes
+/// it would write. Other writers' changes are left to FR-ED-7's detection, which v1 does not back
+/// with a compare-and-replace.
+fn require_no_unseen_delivery(
+    confined: &Path,
+    base_revision: &str,
+    to_write: &str,
+    delivered: &BTreeSet<String>,
+) -> Result<(), CommandError> {
+    let on_disk = match fs::read_to_string(confined) {
+        Ok(on_disk) => on_disk,
+        // No file, or not text: no delivery's bytes are there to lose.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Ok(())
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let revision = Revision::of(&on_disk);
+    if on_disk != to_write
+        && revision.as_str() != base_revision
+        && delivered.contains(revision.as_str())
+    {
+        return Err(CommandError::RevisionConflict(format!(
+            "{} holds an agent's revision this save has not seen",
+            confined.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Takes the set TD-7's write-hold guards, so the caller necessarily holds it and no delivery can
+/// land between the check and the rename.
 fn write_document_to(
     confined: &Path,
     content: String,
     normalize_line_endings: bool,
+    base_revision: Option<&str>,
+    delivered: &BTreeSet<String>,
 ) -> Result<String, CommandError> {
     let doc = Document::new(content);
     let to_write = if normalize_line_endings {
@@ -121,6 +162,9 @@ fn write_document_to(
     } else {
         doc.text().to_string()
     };
+    if let Some(base_revision) = base_revision {
+        require_no_unseen_delivery(confined, base_revision, &to_write, delivered)?;
+    }
     atomic::write(confined, to_write.as_bytes())?;
     Ok(to_write)
 }
@@ -158,20 +202,47 @@ pub fn save_document_on(
     content: String,
     normalize_line_endings: bool,
 ) -> Result<String, CommandError> {
+    save_document_over_on(session, root, path, content, normalize_line_endings, None)
+}
+
+/// [`save_document_on`] for a caller that knows which bytes it means to replace: with a
+/// `base_revision`, a delivery written since is left alone and the save is rejected with
+/// [`CommandError::RevisionConflict`]. Both wait out a delivery's TD-7 write-hold.
+pub fn save_document_over_on(
+    session: &SharedOpenProject,
+    root: String,
+    path: String,
+    content: String,
+    normalize_line_endings: bool,
+    base_revision: Option<String>,
+) -> Result<String, CommandError> {
     let confined = confine(Path::new(&root), &path)?;
     require_supported_document(&confined)?;
+    let delivered = atomic::hold_document_writes();
     let mut session = super::project::lock(session);
     if let Some(project) = session.as_mut().filter(|project| project.is_root(&root)) {
         let identity = identity_relative(Path::new(&root), &confined)?;
         let mut watchdog = project.watchdog_mut();
-        let written = write_document_to(&confined, content, normalize_line_endings)?;
+        let written = write_document_to(
+            &confined,
+            content,
+            normalize_line_endings,
+            base_revision.as_deref(),
+            &delivered,
+        )?;
         let revision = Revision::of(&written).as_str().to_string();
         watchdog.refresh_baseline_to(&identity, written);
         return Ok(revision);
     }
 
     drop(session);
-    let written = write_document_to(&confined, content, normalize_line_endings)?;
+    let written = write_document_to(
+        &confined,
+        content,
+        normalize_line_endings,
+        base_revision.as_deref(),
+        &delivered,
+    )?;
     Ok(Revision::of(&written).as_str().to_string())
 }
 
@@ -182,8 +253,16 @@ pub fn save_document(
     path: String,
     content: String,
     normalize_line_endings: bool,
+    base_revision: Option<String>,
 ) -> Result<String, CommandError> {
-    save_document_on(&session, root, path, content, normalize_line_endings)
+    save_document_over_on(
+        &session,
+        root,
+        path,
+        content,
+        normalize_line_endings,
+        base_revision,
+    )
 }
 
 /// Extractor-free Save As used by both Tauri IPC and the D23 driver: writes the live buffer to the
@@ -503,6 +582,114 @@ mod tests {
         let err = open_document(root_of(&dir), "bad.md".into());
 
         assert!(matches!(err, Err(CommandError::Io(_))));
+    }
+
+    fn save_over(root: &str, content: &str, base: &str) -> Result<String, CommandError> {
+        save_document_over_on(
+            &closed_session(),
+            root.to_string(),
+            "a.md".into(),
+            content.into(),
+            true,
+            Some(Revision::of(base).as_str().to_string()),
+        )
+    }
+
+    /// Lands a real `propose_changes` delivery appending `addition` to `a.md`, and returns the
+    /// bytes it left there.
+    fn deliver(dir: &TempDir, content: &str, addition: &str) -> String {
+        fs::write(dir.path().join("a.md"), content).unwrap();
+        crate::agent::state::McpContext::new(dir.path(), vec![])
+            .propose_changes(&serde_json::json!({
+                "doc": "a.md",
+                "revision": Revision::of(content).as_str(),
+                "edits": [{
+                    "range": { "offset": content.len(), "length": 0 },
+                    "replacement": addition,
+                }],
+                "summary": "s",
+            }))
+            .unwrap();
+        fs::read_to_string(dir.path().join("a.md")).unwrap()
+    }
+
+    #[test]
+    fn a_save_based_on_bytes_an_agent_has_since_revised_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let revision = deliver(&dir, "draft\n", "by the agent\n");
+
+        let err = save_over(&root_of(&dir), "draft typed\n", "draft\n");
+
+        assert!(
+            matches!(err, Err(CommandError::RevisionConflict(_))),
+            "{err:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            revision
+        );
+    }
+
+    #[test]
+    fn a_save_that_names_the_delivered_revision_as_its_base_replaces_it() {
+        // `Keep mine`: the user was shown the revision and chose their own text.
+        let dir = TempDir::new().unwrap();
+        let revision = deliver(&dir, "kept\n", "by the agent\n");
+
+        save_over(&root_of(&dir), "kept typed\n", &revision).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            "kept typed\n"
+        );
+    }
+
+    #[test]
+    fn a_based_save_still_replaces_bytes_no_delivery_wrote() {
+        // Another program's write is FR-ED-7 detection's to catch, as before (#288).
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("a.md"), "from another editor\n").unwrap();
+
+        save_over(&root_of(&dir), "draft typed\n", "draft\n").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            "draft typed\n"
+        );
+    }
+
+    #[test]
+    fn a_save_based_on_the_bytes_still_on_disk_is_written() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("a.md"), "draft\r\n").unwrap();
+
+        save_over(&root_of(&dir), "draft typed\r\n", "draft\r\n").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            "draft typed\n"
+        );
+    }
+
+    #[test]
+    fn a_based_save_is_not_refused_when_there_is_nothing_of_anothers_to_overwrite() {
+        // The file already holds exactly the bytes being saved.
+        let dir = TempDir::new().unwrap();
+        let revision = deliver(&dir, "same\n", "by the agent\n");
+        save_over(&root_of(&dir), &revision, "stale\n").unwrap();
+
+        // No file at the path.
+        let empty = TempDir::new().unwrap();
+        save_over(&root_of(&empty), "first\n", "gone\n").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            revision
+        );
+        assert_eq!(
+            fs::read_to_string(empty.path().join("a.md")).unwrap(),
+            "first\n"
+        );
     }
 
     #[test]

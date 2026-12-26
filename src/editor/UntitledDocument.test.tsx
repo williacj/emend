@@ -5,7 +5,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
 import { act, createRef } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UntitledDocument } from "./UntitledDocument";
 import type { EditorShellHandle } from "./EditorShell";
 import type { CommentThread } from "../comments/types";
@@ -845,5 +845,61 @@ describe("editor/UntitledDocument", () => {
     );
     expect(notice.querySelector(".untitled-document__loss-separator")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Hide message" })).toBeInTheDocument();
+  });
+
+  // #288: an adopted document is file-backed, so an agent's revision of it can land on disk.
+  describe("an autosave never overwrites an agent's revision (#288)", () => {
+    const REVISION = "draft{++ by the agent++}";
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** An adopted surface holding one unsaved edit, its autosave armed on a fake clock. */
+    async function adoptedDirty() {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "draft", revision: "r1" });
+      const onSaveAdopted = vi.fn(async (
+        _content: string, _normalize: boolean, _base: string | null,
+      ): Promise<string | boolean> => "r3");
+      const ref = createRef<EditorShellHandle>();
+      const rendered = render(
+        <UntitledDocument ref={ref} displacedPath="draft.md" content="draft" root="/project"
+          adoptedPath="notes/draft.md" adoptedBaseline={{ content: "draft", revision: "r1" }}
+          onSaveAdopted={onSaveAdopted} autosaveIntervalMs={1000}
+          onChange={() => {}} onSaveAs={() => {}} />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const view = EditorView.findFromDOM(rendered.container.querySelector<HTMLElement>(".cm-editor")!)!;
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " typed" } }));
+      return { ref, onSaveAdopted };
+    }
+
+    it("keeps the typed text, raises the banner and issues no due autosave", async () => {
+      const { ref, onSaveAdopted } = await adoptedDirty();
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2"));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(onSaveAdopted).not.toHaveBeenCalled();
+      expect(ref.current!.getContent()).toBe("draft typed");
+      expect(screen.getByText("This file changed outside the editor")).toBeInTheDocument();
+    });
+
+    it("turns a save the backend refuses into the banner and saves over it only on Keep mine", async () => {
+      const { onSaveAdopted } = await adoptedDirty();
+      openDocumentMock.mockResolvedValue({ content: REVISION, revision: "r2" });
+      onSaveAdopted.mockRejectedValueOnce({ kind: "RevisionConflict", message: "moved on" });
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r1");
+      expect(screen.getByText("This file changed outside the editor")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r2");
+    });
   });
 });

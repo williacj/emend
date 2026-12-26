@@ -26,6 +26,7 @@ import {
   createAutosaveScheduler,
   createSaveRunner,
   type AutosaveScheduler,
+  isRevisionConflict,
   type SaveRunner,
 } from "./autosave";
 import { dirtyTrackingExtension, recheckDirty } from "./dirtyTracking";
@@ -472,6 +473,10 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   // out-of-band change against the file's own save (review finding, P2a-21).
   // @anchor:editor-shell-disk-content-ref
   const diskContentRef = useRef<string>("");
+  // The revision of the bytes this shell last saw at the path, by any route: a load, a read, a
+  // landed write, or a delivery. Every save is based on it, so the backend refuses one that would
+  // replace an agent's revision the editor has not seen. `null` when unknown.
+  const diskRevisionRef = useRef<string | null>(null);
   // The CRLF banner's state: `null` when hidden, or the `dontConvert` closure the mount effect
   // captured (flips the per-document `normalizeLineEndings` flag off) once the user opts out.
   const [crlfBanner, setCrlfBanner] = useState<{ dontConvert: () => void } | null>(null);
@@ -531,6 +536,30 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   const setRecoveryPhase = (next: RecoveryPhase | null) => {
     recoveryPhaseRef.current = next;
     setRecoveryPhaseState(next);
+  };
+  /**
+   * Raises FR-ED-7's choice for a disk side that differs from what this buffer is based on, and
+   * stops every ordinary write until the user answers it. Repeating the captured side is a no-op.
+   */
+  const captureDivergence = (diskContent: string, diskRevision: string) => {
+    const captured = externalChangeRef.current;
+    // A later genuine disk revision becomes the side Reload/Compare/Keep mine resolve.
+    if (captured?.diskContent !== diskContent || captured.diskRevision !== diskRevision) {
+      saveAuthorizationEpochRef.current += 1;
+      schedulerRef.current?.cancel();
+      runSaveRef.current?.cancelTrailing();
+      updateExternalChange({ diskContent, diskRevision });
+      // A genuinely new external write supersedes any Reload recovery attempt already in
+      // progress (#2074) — `attemptRecoveryWrite`'s own `issuedEpoch` check (bumped just
+      // above) is what stops that stale attempt from later overwriting this with a phase
+      // that no longer applies. The fresh `externalChange` this just set drives the
+      // ordinary observed banner (`bannerState` below) the instant this commits.
+      setRecoveryPhase(null);
+    }
+    // Mirrored into a ref because a save waiting out the pause resumes in this same
+    // continuation, before React has re-rendered — the state above is not readable there,
+    // and that save is exactly who needs to know (`saveNow`).
+    divergenceUndecidedRef.current = true;
   };
   // The raw error the atomic save runner's write callback last caught, so a recovery write's
   // failure banner can carry the *real* normalized reason (#2074 AC6) — the runner's own public
@@ -751,17 +780,38 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
       },
       changeGeneration: () => (viewRef.current ? changeGeneration(viewRef.current.state) : null),
       applyDelivery: (content: string, changes: ParsedChange[], generation: string) => {
-        if (!viewRef.current) return;
+        // A missing document has no disk side to compare (J2); bytes the user has already answered
+        // the banner for are not a new revision.
+        if (!viewRef.current || missingRef.current || content === dismissedDiskContentRef.current) return;
         // UXR-Q3 (ux-design §5 + J1 Phase B edge state — "suppress + banner"): a delivery may only
         // land in the buffer when the tab is *clean*. On a dirty tab the buffer holds unsaved user
         // edits; replacing it (and moving the baselines) would silently destroy that work and mark
         // the tab clean — the very loss this branch exists to make impossible, not merely
-        // recoverable. So on a dirty tab: apply nothing, move NEITHER baseline, do not reseed. The
-        // delivered set is already on disk/sidecar (and its change-set card still reaches the
-        // timeline); the FR-ED-7 poller then sees disk ≠ the unmoved `diskContentRef` and raises the
-        // external-change banner (Keep mine the highlighted default) for the user to resolve.
+        // recoverable. So on a dirty tab: apply nothing, move NEITHER baseline, do not reseed, and
+        // raise the external-change banner now (Keep mine the highlighted default). The revision is
+        // already on disk, so an autosave left armed until the next poll would write over it. A tab
+        // whose banner holds some other disk side takes the same path.
         const dirty = serializeDocumentState(viewRef.current.state) !== savedContentRef.current;
-        if (dirty) return;
+        const captured = externalChangeRef.current;
+        if (
+          dirty ||
+          recoveryPhaseRef.current !== null ||
+          (captured !== null && captured.diskContent !== content)
+        ) {
+          // Unless the buffer was opened from these very bytes, which leaves nothing to choose.
+          if (content !== diskContentRef.current) {
+            diskRevisionRef.current = generation;
+            captureDivergence(content, generation);
+          }
+          return;
+        }
+        // A poll that read this revision before its notice arrived has nothing left to ask.
+        if (captured !== null) {
+          divergenceUndecidedRef.current = false;
+          updateExternalChange(null);
+          setComparing(false);
+        }
+        diskRevisionRef.current = generation;
         // Clean tab (finding M11): an agent-attributed write is a tracked change, never an outside
         // edit. Both baselines move *before* the dispatch, exactly as `handleReload` does — the
         // delivered text is already on disk, so the tab stays clean and the FR-ED-7 poller has
@@ -896,6 +946,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     setLastSavedAt(null);
     setCommentPopover(null);
     documentRevisionRef.current = null;
+    diskRevisionRef.current = null;
     dismissedDiskContentRef.current = null;
     // The write pause and everything it accumulated belong to the document that raised them. Left
     // behind, they silently kill the next document's autosave — and a deferred bit left set makes
@@ -982,7 +1033,13 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
       const publication = { content: written };
       ownPublication = publication;
       try {
-        const revision = await saveDocument(root, path, content, normalizeLineEndingsRef.current);
+        const revision = await saveDocument(
+          root,
+          path,
+          content,
+          normalizeLineEndingsRef.current,
+          diskRevisionRef.current,
+        );
         // Whatever else changed while this write was in flight, its atomic completion is the newest
         // disk state Emend itself has observed. Keep this disk-only baseline current so a poll
         // between an explicit Keep mine and its queued write does not misclassify this known
@@ -993,6 +1050,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         if (ownPublication === publication) ownPublication = null;
         if (cancelled || missingRef.current) return false;
         diskContentRef.current = written;
+        diskRevisionRef.current = revision;
         // CJ-ratified detection-bound v1 (#1599): an atomic save issued before detection may finish,
         // but its completion handling cannot replace the capture or declare the buffer clean.
         if (
@@ -1016,6 +1074,12 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         return true;
       } catch (error: unknown) {
         if (ownPublication === publication) ownPublication = null;
+        // Refused over an agent's revision: read it now, so the banner is up before this save's
+        // waiters learn it failed.
+        if (isRevisionConflict(error)) {
+          await pollNowRef.current?.();
+          return false;
+        }
         // The one seam that can see the underlying error: `runSave`'s own public interface only
         // ever resolves a boolean (`createSaveRunner`'s docs). A Reload recovery write's failure
         // banner reads this to carry the real normalized reason (#2074 AC6) rather than a generic
@@ -1175,6 +1239,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         }
         savedContentRef.current = content;
         diskContentRef.current = content;
+        diskRevisionRef.current = revision;
         const displayContent =
           initialContent !== undefined && initialContent !== content ? initialContent : content;
         const surface = surfaceRef.current;
@@ -1271,6 +1336,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // reporting them would raise FR-ED-7 for content that is not there, and settling the
             // Missing episode with them would resume writes over bytes never read.
             if (cancelled || generation !== diskReadGenerationRef.current) return;
+            diskRevisionRef.current = disk.revision;
             // A read can beat the completion continuation of the save whose atomic publication it is
             // observing. Recognize that issued payload specifically, and move only the disk baseline:
             // captured C remains the choice until a genuinely different external D arrives.
@@ -1288,30 +1354,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
               !isOwnPublication &&
               isExternallyChanged(disk.content, diskContentRef.current) &&
               disk.content !== dismissedDiskContentRef.current;
-            if (diverged) {
-              const captured = externalChangeRef.current;
-              const isCurrentCapture =
-                captured?.diskContent === disk.content && captured.diskRevision === disk.revision;
-              // A later genuine disk revision becomes the side Reload/Compare/Keep mine resolve.
-              // Repeated polls of that same revision are no-ops, while Emend's own A was excluded
-              // above even if its read landed before A's completion continuation.
-              if (!isCurrentCapture) {
-                saveAuthorizationEpochRef.current += 1;
-                scheduler?.cancel();
-                runSave.cancelTrailing();
-                updateExternalChange({ diskContent: disk.content, diskRevision: disk.revision });
-                // A genuinely new external write supersedes any Reload recovery attempt already in
-                // progress (#2074) — `attemptRecoveryWrite`'s own `issuedEpoch` check (bumped just
-                // above) is what stops that stale attempt from later overwriting this with a phase
-                // that no longer applies. The fresh `externalChange` this just set drives the
-                // ordinary observed banner (`bannerState` below) the instant this commits.
-                setRecoveryPhase(null);
-              }
-              // Mirrored into a ref because a save waiting out the pause resumes in this same
-              // continuation, before React has re-rendered — the state above is not readable there,
-              // and that save is exactly who needs to know (`saveNow`).
-              divergenceUndecidedRef.current = true;
-            }
+            // Emend's own A was excluded above even if its read landed before A's completion
+            // continuation.
+            if (diverged) captureDivergence(disk.content, disk.revision);
             // This completed read is what re-establishes the disk side after a Missing episode — but
             // only once the tab layer has actually ended that state, since writes must not resume
             // while the document is still missing (#1595).
@@ -1477,6 +1522,8 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           case "created": {
             savedContentRef.current = content;
             diskContentRef.current = normalize ? normalizeContentLineEndings(content) : content;
+            // Recreate reports no revision; the next read supplies one.
+            diskRevisionRef.current = null;
             // This publication *is* what is at the path — written under transaction-long confinement
             // with replacement disabled — so the Missing episode's write pause ends here, with no
             // read needed to establish it (ux-design: Recreate "clears the missing state, and
