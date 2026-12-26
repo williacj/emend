@@ -23,15 +23,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .menu(menu::build)
-        // Routes each native File action through its pure, unit-tested id predicate. Dialogs stay
-        // on the frontend (`stores/menu.ts`), so this handler only announces which action fired.
-        .on_menu_event(|app, event| {
-            if menu::is_open_document_event(&event) {
-                menu::notify_open_document_requested(app);
-            } else if menu::is_save_document_as_event(&event) {
-                menu::notify_save_document_as_requested(app);
-            }
-        })
+        .on_menu_event(|app, event| menu::handle_event(app, &event))
         // Built in `.setup()`, not `.manage()` directly: the FR-X-3 live push
         // (`commands::agent::TauriActivityEmitter`) needs a real `AppHandle` to emit through, and
         // that only exists once the app is this far along (P2a integration #345 — this app's
