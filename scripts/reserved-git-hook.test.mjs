@@ -1,5 +1,5 @@
 // ABOUTME: Drives the real .claude/hooks/refuse-reserved-git-commands.mjs with PreToolUse payloads on stdin.
-// ABOUTME: Proves it refuses the git spellings AGENTS.md reserves to the owner and lets ordinary ones through.
+// ABOUTME: Proves it refuses the git and gh spellings AGENTS.md reserves to the owner and lets ordinary ones through.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -325,6 +325,129 @@ const OTHER_RESERVED_RESPELLINGS = [
   "git commit -nm'two words'",
 ];
 
+const GH_BRANCH_DELETIONS = [
+  "gh pr merge 5 --delete-branch",
+  "gh pr merge 5 -d",
+  "gh pr merge --delete-branch 5",
+  "gh pr merge -d 5 --merge",
+  "gh pr merge --merge --delete-branch",
+  "gh pr merge 5 --delete-branch=true",
+  "gh pr merge 5 -d=true",
+  "gh pr merge 5 -md",
+  "gh pr merge 5 -dm",
+  // `--auto` begins the name of `--author-email`, which takes a value, and takes none itself.
+  "gh pr merge 5 --auto -d",
+  // The `t` is the value of `-m`, not the `-t` that takes the next word.
+  "gh pr merge 5 -m=t -d",
+  "gh pr merge 5 --body '> a quote' -d",
+  "gh pr merge 5 -R williacj/emend -d",
+  "gh pr merge 5 --repo=williacj/emend -d",
+  // gh accepts a command's options ahead of the command itself.
+  "gh pr -R williacj/emend merge 5 -d",
+  "gh -R williacj/emend pr merge 5 -d",
+  "gh pr --repo williacj/emend merge 5 --delete-branch",
+  "gh pr --delete-branch=true merge 5",
+  "gh pr -b view merge 5 -d",
+  "gh pr merge 5 2>/dev/null -d",
+  "gh 2>/dev/null pr merge 5 -d",
+  "gh pr merge 5 --delete-branch>/dev/null",
+  "gh pr close 5 --delete-branch",
+  "gh pr close 5 -c 'a comment' -d",
+  "gh.exe pr merge 5 -d",
+  "/opt/homebrew/bin/gh pr merge 5 -d",
+  "'/c/Program Files/GitHub CLI/gh.exe' pr merge 5 -d",
+  "GH_REPO=williacj/emend gh pr merge 5 -d",
+  "cd ../elsewhere && gh pr merge 5 -d",
+  "bash -c 'gh pr merge 5 -d'",
+  "env -u FOO gh pr merge 5 -d",
+  "eval gh pr merge 5 -d",
+  "{ gh pr merge 5 -d; }",
+  // gh skips an empty word when it looks for the command.
+  "gh '' pr merge -d",
+  'gh pr "" merge -d',
+  "gh pr -b '' merge 5 -d",
+  "gh pr merge 5 -b '' -d",
+  "gh pr merge 5 --body '' --delete-branch",
+  // A quoted `<` or `>` is text, so each of these is the value of the option before it.
+  "gh pr -b '>x' merge 5 -d",
+  "gh pr -b '>' merge 5 -d",
+  "gh pr -b \\<x merge 5 -d",
+  "gh pr merge 5 -b '>' -d",
+  "gh pr merge 5 -b'>x' -d",
+  "bash -c \"gh pr -b '>x' merge 5 -d\"",
+  "gh pr merge>/dev/null 5 -d",
+  "gh pr>/dev/null merge 5 -d",
+  "gh pr merge 5 -d>/dev/null",
+  "gh pr merge 5 &>/dev/null -d",
+  "gh pr merge 5 \\\n  -d",
+  "gh \\\n  pr merge 5 -d",
+  // An expansion is part of the word it stands in, and bash decodes `$'…'`.
+  "gh pr merge $(gh pr view --json number -q .number) -d",
+  "gh -R $(git config remote.origin.url) pr merge 5 -d",
+  "gh pr -R $(git config remote.origin.url) merge 5 -d",
+  "gh pr -b `echo a b` merge 5 -d",
+  "gh pr -b ${BODY:-a b} merge 5 -d",
+  "gh pr merge 5 -b $(echo a b) -d",
+  "gh pr merge 5 $'-d'",
+  "gh pr merge 5 $'\\x2d-delete-branch'",
+  "gh pr $'merge' 5 $\"--delete-branch\"",
+];
+
+const GH_REBASE_UPDATES = [
+  "gh pr update-branch --rebase",
+  "gh pr update-branch 5 --rebase",
+  "gh pr update-branch --rebase 5",
+  "gh pr update-branch 5 --rebase=true",
+  "gh pr update-branch 5 -R williacj/emend --rebase",
+  "gh pr -R williacj/emend update-branch 5 --rebase",
+  "gh pr --rebase=true update-branch 5",
+  "/opt/homebrew/bin/gh pr update-branch 5 --rebase",
+  "bash -c 'gh pr update-branch 5 --rebase'",
+  "gh pr '' update-branch --rebase",
+  "gh pr update-branch>/dev/null 5 --rebase",
+  "gh pr update-branch 5 --rebase>/dev/null",
+  "gh pr -R $(git config remote.origin.url) update-branch 5 --rebase",
+  "gh pr update-branch 5 $'--rebase'",
+];
+
+const ORDINARY_GH_COMMANDS = [
+  "gh pr merge 5 --merge",
+  "gh pr merge 5 -m",
+  "gh pr merge 5 --merge --auto",
+  "gh pr merge 5 --rebase",
+  "gh pr merge 5 --merge --match-head-commit abcdef",
+  "gh pr merge 5 --merge --body '--delete-branch'",
+  "gh pr merge 5 --merge --body 'do not pass --delete-branch or -d'",
+  "gh pr merge 5 --merge --body=--delete-branch",
+  "gh pr merge 5 --merge -b -d",
+  "gh pr merge 5 --merge -bdelete",
+  "gh pr merge 5 --merge -t -d",
+  "gh pr merge 5 --merge --body '> -d'",
+  "gh pr merge 5 --merge -b'> -d'",
+  "gh pr merge 5 --merge>/dev/null",
+  "gh pr merge $(gh pr view --json number -q .number) --merge",
+  "gh pr merge 5 --merge --body $'it\\'s merged\\n\\n--delete-branch'",
+  "gh pr merge 5 --merge --body \"$(echo '-d')\"",
+  "gh pr -R $(git config remote.origin.url) view 5",
+  "gh pr merge 5 --merge &>merged-delete.txt",
+  "gh pr update-branch 5>/dev/null",
+  "gh pr merge 5 --merge -R williacj/emend",
+  "gh pr update-branch",
+  "gh pr update-branch 5",
+  "gh pr update-branch 5 --repo williacj/emend",
+  "gh pr checks 5 --watch",
+  "gh pr view 5",
+  "gh pr view 5 --json state -q .state",
+  "gh pr diff 5",
+  "gh pr close 5",
+  "gh pr close 5 --comment '--delete-branch'",
+  "gh pr create -d --title x --body-file f",
+  "gh pr comment 5 --body 'gh pr merge 5 --delete-branch'",
+  "gh issue view 124",
+  "gh run list -R williacj/emend --workflow rigger-gate.yml",
+  "echo gh pr merge 5 --delete-branch",
+];
+
 /** A repository whose `origin` names `main` as its default branch, which the push rule reads. */
 function createRepository(t) {
   const cwd = mkdtempSync(join(tmpdir(), "emend-reserved-git-"));
@@ -403,4 +526,16 @@ test("the reserved-git hook refuses force pushes, branch deletions, default-bran
 
 test("the reserved-git hook refuses abbreviated and clustered spellings of the other reserved options", (t) => {
   assertRulings(t, OTHER_RESERVED_RESPELLINGS, "refused");
+});
+
+test("the reserved-git hook refuses a gh pull request command that deletes the branch", (t) => {
+  assertRulings(t, GH_BRANCH_DELETIONS, "refused");
+});
+
+test("the reserved-git hook refuses gh pr update-branch --rebase", (t) => {
+  assertRulings(t, GH_REBASE_UPDATES, "refused");
+});
+
+test("the reserved-git hook allows ordinary gh commands", (t) => {
+  assertRulings(t, ORDINARY_GH_COMMANDS, "allowed");
 });

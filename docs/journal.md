@@ -5,6 +5,10 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-25 — williacj/emend#124: the reserved-git hook covers gh pr merge, close and update-branch
+
+- **Technical Insights: gh does not parse options as git does** (probed with `--help` on gh 2.108). It rejects an abbreviated long option. It accepts a command's options ahead of the command, so `gh --delete-branch=true pr merge 5` parses as a merge. An option ahead of the command takes the next word unless it holds an `=` or is a cluster, so `gh pr -b view merge 5` is a merge. It skips an empty word when it looks for the command, so `gh pr '' merge` is a merge too. `gh pr close` has the same `--delete-branch` as `gh pr merge`, so the hook refuses it there too.
+
 # 2026-12-25 — williacj/emend#123: the reserved-git hook covers mirror, prune, update-ref and git config
 
 - **Technical Insights: git reaches these operations by spellings its usage text does not suggest** (measured on git 2.55). `git update-ref <ref> <forty zeros>` deletes the ref with no `-d`, while a null *old* value only asserts that the ref does not exist. The option form of `git config` stops reading options at the key, so `git config core.hooksPath --get` sets the value `--get`. Git also accepts any unambiguous prefix of a long option, so `git push --mir` is a mirror push.
