@@ -613,7 +613,7 @@ fn sanitize_restored_session(root: &str, session: Session) -> Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::spawn_ignored_test;
+    use crate::test_support::{retain_lease_descriptor, spawn_ignored_test};
     use std::io::{Read, Write};
     use tempfile::TempDir;
 
@@ -625,10 +625,6 @@ mod tests {
 
     fn coordinator() -> TabSessionCoordinator {
         TabSessionCoordinator::new(std::env::temp_dir().join("emend-tab-session-tests"))
-    }
-
-    fn retain_lease_descriptor(lease: &std::fs::File) -> std::fs::File {
-        lease.try_clone().unwrap()
     }
 
     fn save_tab_session(root: String, session: SessionPayload) -> Result<(), CommandError> {

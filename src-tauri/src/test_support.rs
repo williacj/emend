@@ -15,6 +15,13 @@ use std::sync::mpsc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+/// A second descriptor on a held lock file's open-file description, which is what a child being
+/// spawned holds until `exec`, without depending on spawn timing. Files only: the workspace's
+/// socket-handle guard exempts exactly this function.
+pub fn retain_lease_descriptor(lease: &std::fs::File) -> std::fs::File {
+    lease.try_clone().unwrap()
+}
+
 /// Every path under `dir`, relative to it, `/`-separated and sorted — the shape an **allowlist**
 /// assertion needs, so a test can state what a directory *may* contain rather than enumerating what
 /// it must not. A directory that does not exist is an empty tree, not an error.
