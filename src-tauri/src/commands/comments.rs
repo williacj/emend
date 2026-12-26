@@ -307,7 +307,11 @@ fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
     let (anchor, orphaned) = match thread.anchor {
         None => (None, false),
         Some(anchor) if anchor.base_revision == doc.revision() => (Some(anchor), false),
-        Some(anchor) => match anchor.fuzzy_reanchor(doc.text(), doc.revision()) {
+        Some(anchor) => match anchor
+            .map_line_endings(doc)
+            .map(ReAnchor::Anchored)
+            .unwrap_or_else(|| anchor.fuzzy_reanchor(doc.text(), doc.revision()))
+        {
             ReAnchor::Anchored(placed) => (Some(placed), false),
             // Orphan: keep the *original* anchor (old quote/context) — never the orphan's bare
             // snapshot-only shape — so a later successful re-anchor still has real context to
@@ -4617,33 +4621,83 @@ mod tests {
         );
     }
 
-    #[test]
-    fn re_anchor_comment_on_a_saved_crlf_file_resolves_against_the_disk_bytes() {
+    /// Orphans a comment over the CRLF file `disk`, re-anchors it on `length` units at `at` of
+    /// the editor's `live` text, and returns the thread as confirmed and as reopened over `saved`.
+    fn re_anchor_over_crlf(
+        disk: &str,
+        live: &str,
+        at: usize,
+        length: usize,
+        saved: &str,
+    ) -> (ThreadWire, ThreadWire) {
         let (dir, root) = project("Hello world, this stays put as anchor context padding");
-        let disk = "first line\r\nsecond home\r\n";
         let thread_id = orphaned_comment(&dir, &root, disk);
-        let live = "first line\nsecond home\n";
-
-        let after = re_anchor_comment(
-            root,
+        let confirmed = re_anchor_comment(
+            root.clone(),
             "doc.md".into(),
             thread_id,
             "alice".into(),
             5,
             AnchorRange {
                 content: live.into(),
-                utf16_offset: live.find("home").unwrap(),
-                utf16_length: 4,
+                utf16_offset: at,
+                utf16_length: length,
             },
         )
-        .unwrap();
+        .unwrap()
+        .remove(0);
+        fs::write(dir.path().join("doc.md"), saved).unwrap();
+        let reopened = load_comment_threads_on(
+            &root,
+            "doc.md",
+            &HashSet::new(),
+            &ReconciledDocs::default(),
+            || 0,
+        )
+        .unwrap()
+        .remove(0);
+        (confirmed, reopened)
+    }
 
-        // The editor projects a saved file's offsets from its disk bytes, so these must stay so.
-        assert!(!after[0].orphaned);
+    /// `thread` is placed on the ASCII text `snapshot` at byte `offset`.
+    fn assert_anchored_at(thread: &ThreadWire, offset: usize, snapshot: &str) {
+        assert!(!thread.orphaned, "{snapshot:?} at {offset} was orphaned");
+        let anchor = thread.anchor.as_ref().unwrap();
         assert_eq!(
-            after[0].anchor.as_ref().unwrap().offset,
-            disk.find("home").unwrap()
+            (anchor.offset, anchor.text_snapshot.as_str()),
+            (offset, snapshot)
         );
+        let range = thread.anchor_range.unwrap();
+        assert_eq!((range.from, range.to), (offset, offset + snapshot.len()));
+    }
+
+    #[test]
+    fn re_anchor_comment_on_a_saved_crlf_file_resolves_against_the_disk_bytes() {
+        // A whole word, part of a word, and the second of two identical words. The editor
+        // projects a saved file's offsets from its disk bytes, so these must stay so.
+        for (disk, selected, at_live, at_disk) in [
+            ("first line\r\nsecond home\r\n", "home", 18, 19),
+            ("first line\r\nsecond home\r\n", "ome", 19, 20),
+            ("same home\r\nsame home\r\n", "home", 15, 16),
+        ] {
+            let live = disk.replace("\r\n", "\n");
+            let (confirmed, reopened) =
+                re_anchor_over_crlf(disk, &live, at_live, selected.len(), disk);
+            assert_anchored_at(&confirmed, at_disk, selected);
+            assert_anchored_at(&reopened, at_disk, selected);
+        }
+    }
+
+    #[test]
+    fn re_anchor_comment_over_unsaved_typing_stays_put_however_the_crlf_file_is_saved() {
+        let disk = "same home\r\n";
+        let live = "same home\nsame home\n";
+        // Saved keeping CRLF ("Don't convert this file"), then saved normalized (FR-ED-2).
+        for (saved, at_saved) in [("same home\r\nsame home\r\n", 16), (live, 15)] {
+            let (confirmed, reopened) = re_anchor_over_crlf(disk, live, 15, 4, saved);
+            assert_anchored_at(&confirmed, 15, "home");
+            assert_anchored_at(&reopened, at_saved, "home");
+        }
     }
 
     #[test]

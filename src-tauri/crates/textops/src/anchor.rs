@@ -53,6 +53,7 @@
 
 use crate::apply::Edit;
 use crate::document::Document;
+use crate::normalize::normalize_line_endings;
 use crate::revision::Revision;
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +128,33 @@ fn ceil_char_boundary(text: &str, index: usize, ceil: usize) -> usize {
     i
 }
 
+/// The byte position in `to` of byte `offset` in `from`, two texts that differ only in line
+/// endings. `None` when `offset` is past the end or inside a CRLF pair.
+fn position_across_line_endings(from: &str, to: &str, offset: usize) -> Option<usize> {
+    fn break_length(text: &[u8], at: usize) -> usize {
+        match text.get(at..) {
+            Some([b'\r', b'\n', ..]) => 2,
+            Some([b'\r' | b'\n', ..]) => 1,
+            _ => 0,
+        }
+    }
+    if offset > from.len() {
+        return None;
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < offset {
+        match (
+            break_length(from.as_bytes(), i),
+            break_length(to.as_bytes(), j),
+        ) {
+            (0, 0) => (i, j) = (i + 1, j + 1),
+            (0, _) | (_, 0) => return None,
+            (a, b) => (i, j) = (i + a, j + b),
+        }
+    }
+    (i == offset).then_some(j)
+}
+
 impl Anchor {
     /// Capture a new anchor at `[offset, offset+length)` in `doc`.
     ///
@@ -147,6 +175,27 @@ impl Anchor {
             context_after: text[end..after_end].to_string(),
             base_revision: doc.revision(),
         }
+    }
+
+    /// This anchor placed exactly on `doc`, when the text named by `base_revision` differs from
+    /// `doc`'s only in line endings: the editor holds a CRLF file's lines joined by LF, and a save
+    /// may keep or normalize them (FR-ED-2). Exact mapping, so the fuzzy path never has to guess
+    /// which of two identical words, or which part of a word, was meant. `None` when `base_revision`
+    /// names no line-ending form of this text.
+    pub fn map_line_endings(&self, doc: &Document) -> Option<Anchor> {
+        let text = doc.text();
+        let normalized = normalize_line_endings(text);
+        let base = [
+            text.replace("\r\n", "\n"),
+            normalized.to_string(),
+            normalized.replace('\n', "\r\n"),
+        ]
+        .into_iter()
+        .find(|form| Revision::of(form) == self.base_revision)?;
+        let start = position_across_line_endings(&base, text, self.offset)?;
+        let end = position_across_line_endings(&base, text, self.offset.checked_add(self.length)?)?;
+        text.get(start..end)?;
+        Some(Anchor::new(doc, start, end - start))
     }
 
     /// Map this anchor through a batch of edits, advancing `base_revision` to
@@ -267,6 +316,34 @@ mod tests {
         assert_eq!(a.text_snapshot, "");
         assert_eq!(a.context_before, "hello");
         assert_eq!(a.context_after, " world");
+    }
+
+    // --- exact mapping: line endings ------------------------------------------
+
+    #[test]
+    fn map_line_endings_places_the_same_span_between_every_line_ending_form() {
+        // The second "é home" is the one anchored, on each side of a CRLF/LF conversion, and in a
+        // CRLF file holding a stray LF.
+        for (base, shown) in [
+            ("é home\né home\n", "é home\r\né home\r\n"),
+            ("é home\r\né home\r\n", "é home\né home\n"),
+            ("é home\né home\nz\n", "é home\r\né home\nz\r\n"),
+        ] {
+            let at = base.rfind("home").unwrap();
+            let anchor = Anchor::new(&Document::new(base), at, 4);
+            let doc = Document::new(shown);
+            let placed = anchor.map_line_endings(&doc).unwrap();
+            assert_eq!(placed, Anchor::new(&doc, shown.rfind("home").unwrap(), 4));
+        }
+    }
+
+    #[test]
+    fn map_line_endings_refuses_a_text_that_differs_in_more_than_line_endings() {
+        let anchor = Anchor::new(&Document::new("one home\n"), 4, 4);
+        assert_eq!(
+            anchor.map_line_endings(&Document::new("one homes\r\n")),
+            None
+        );
     }
 
     // --- exact mapping: untouched ---------------------------------------------
