@@ -20,7 +20,7 @@ import { ProjectOpenStatusRegion } from "./ProjectOpenStatusRegion";
 import { WindowChrome } from "./WindowChrome";
 import { errorDetail, formatActionFailure, formatDocumentActionFailure, UnsupportedRestoreRefusalError } from "./backend";
 import { BatchAddressTrigger, NO_BATCH_FILTER, canBatchAddress, commentCounts, loadCommentThreads, type Anchor, type BatchAddressFilter, type CommentDocumentOwner, type CommentThread } from "./comments";
-import { type CommentRunLink } from "./comments/types";
+import { keepKnownEntries, type CommentRunLink } from "./comments/types";
 import {
   TabbedEditor,
   type RunActiveCloseRefusal,
@@ -1062,8 +1062,9 @@ function AuthorWorkspace({
    * document reopened in a fresh `TimelinePanel` (a new project, `key={project}`) rehydrates from a
    * set that actually reflects it rather than whichever snapshot this shell last loaded.
    */
-  function handleCommentThreadsChange(threads: CommentThread[]) {
+  function handleCommentThreadsChange(threads: CommentThread[], deletedId?: string) {
     if (!activeCommentKey) return;
+    const next = keepKnownEntries(commentThreadsRef.current, threads, deletedId);
     if (commentSort === "recency") {
       setHeldEditPositions((current) => {
         const slots = { ...(current?.key === activeCommentKey ? current.slots : {}) };
@@ -1081,13 +1082,13 @@ function AuthorWorkspace({
           }
         }
         for (const id of Object.keys(slots)) {
-          if (!threads.some((thread) => thread.id === id)) delete slots[id];
+          if (!next.some((thread) => thread.id === id)) delete slots[id];
         }
         return Object.keys(slots).length > 0 ? { key: activeCommentKey, slots } : null;
       });
     }
     setCommentLoad((current) => current?.key === activeCommentKey
-      ? { key: activeCommentKey, phase: "loaded", threads }
+      ? { key: activeCommentKey, phase: "loaded", threads: keepKnownEntries(current.threads, threads, deletedId) }
       : current);
     // This list may have been built before an arrival: one still being read, or one already shown.
     if (commentReadRef.current.inFlight || lacksKnownEntry(commentThreadsRef.current, threads)) {

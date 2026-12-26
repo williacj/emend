@@ -198,7 +198,9 @@ const createCommentMock = vi.fn();
 // Named (not an anonymous `vi.fn()`) so the #1777 suite below can assert the *negative* that
 // matters: a rejected `start_run` must reach the user without any pending event being recorded.
 const addressWithAIMock = vi.fn();
+const withdrawCommentMock = vi.fn();
 vi.mock("./comments/ipc", () => ({
+  withdrawComment: (...args: unknown[]) => withdrawCommentMock(...args),
   loadCommentThreads: (...args: unknown[]) => loadCommentThreadsMock(...args),
   resolveComment: (...args: unknown[]) => resolveCommentMock(...args),
   reviseComment: (...args: unknown[]) => reviseCommentMock(...args),
@@ -5152,12 +5154,46 @@ describe("App — agent comments appear as they arrive (#292, FR-REVIEW-2/FR-AGE
     resolveCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     fireEvent.click(await within(column).findByRole("button", { name: "Resolve" }));
     const before = stored["a.md"];
-    stored["a.md"] = [...before, thread("late", { body: "Arrived meanwhile" })];
+    stored["a.md"] = [...before, thread("late", { author: "agent", body: "Arrived meanwhile" })];
     await announce("a.md");
+    const reply = () => within(column.querySelector<HTMLElement>('[data-card-id="late"]')!)
+      .getByRole<HTMLInputElement>("textbox");
+    await within(column).findByText("Arrived meanwhile");
+    const field = reply();
+    fireEvent.change(field, { target: { value: "draft on the arriving thread" } });
+    field.focus();
+    // A second arrival whose read has not answered when the older response lands.
+    const reads: ((threads: ReturnType<typeof thread>[]) => void)[] = [];
+    loadCommentThreadsMock.mockImplementation(() => new Promise((resolve) => { reads.push(resolve); }));
+    stored["a.md"] = [...stored["a.md"], thread("next", { author: "agent", body: "A second arrival" })];
+    await announce("a.md");
+    const kept = () => {
+      expect(reply()).toBe(field);
+      expect(field.value).toBe("draft on the arriving thread");
+      expect(document.activeElement).toBe(field);
+    };
 
     await act(async () => answer(before));
+    kept();
+    await act(async () => reads[reads.length - 1](stored["a.md"]));
 
-    expect(await within(column).findByText("Arrived meanwhile")).toBeInTheDocument();
+    expect(await within(column).findByText("A second arrival")).toBeInTheDocument();
+    kept();
+  });
+
+  it("removes a comment the user deletes without waiting for a re-read", async () => {
+    const column = await openedColumn();
+    stored["a.md"] = [thread("mine", { author: "you", body: "Delete me" })];
+    await announce("a.md");
+    await within(column).findByText("Delete me");
+    loadCommentThreadsMock.mockImplementation(() => new Promise(() => {}));
+    withdrawCommentMock.mockReset().mockResolvedValue([]);
+
+    fireEvent.click(within(column).getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(within(column).getByRole("button", { name: "Delete comment" }));
+    await act(async () => { fireEvent.click(within(column).getByRole("button", { name: "Delete" })); });
+
+    expect(within(column).queryByText("Delete me")).not.toBeInTheDocument();
   });
 });
 

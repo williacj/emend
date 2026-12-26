@@ -3,7 +3,7 @@
 // ABOUTME: same `threads` state the header's `[Address all… ▾]` trigger reads and every sibling
 // ABOUTME: `CommentCard` reads — in the same render pass, with no owner re-render required — and
 // ABOUTME: that mutation is reported up through `onCommentThreadsChange` (the single-owner pair).
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { thread } from "../comments/threadFixture";
 import type { CommentThread } from "../comments/types";
@@ -227,5 +227,39 @@ describe("timeline/TimelinePanel — single owner for comment-thread state (#411
     expect(remounted.queryByText("Open")).toBeNull();
     // Still never through the active document's shared write path (finding 2 stays fixed).
     expect(onCommentThreadsChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("timeline/TimelinePanel — a late mutation answer keeps arrived comments (#292)", () => {
+  it("keeps the reply draft and focus on a thread the older answer lacks", async () => {
+    const mine = thread("a");
+    const arrived = thread("b", { author: "agent" });
+    let answer!: (threads: CommentThread[]) => void;
+    replyToCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const onCommentThreadsChange = vi.fn();
+    const initialCards = [createCommentCard("/project", "doc.md", mine, { id: "card-a" })];
+    const panel = (threads: CommentThread[]) => (
+      <TimelinePanel initialCards={initialCards} commentThreads={threads} commentPath="doc.md" root="/project"
+        onCommentThreadsChange={onCommentThreadsChange} />
+    );
+    const { rerender } = render(panel([mine]));
+    const card = (id: string) => within(document.querySelector<HTMLElement>(`[data-card-id="${id}"]`)!);
+    const own = card("a").getByRole("textbox");
+    fireEvent.change(own, { target: { value: "sent" } });
+    fireEvent.submit(own.closest("form")!);
+    expect(replyToCommentMock).toHaveBeenCalledOnce();
+    rerender(panel([mine, arrived]));
+    const field = card("b").getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "half typed" } });
+    field.focus();
+
+    const answered = [{ ...mine }];
+    await act(async () => answer(answered));
+
+    expect(card("b").getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("half typed");
+    expect(document.activeElement).toBe(field);
+    // The owner gets the answer as it came, so that it knows to re-read.
+    expect(onCommentThreadsChange).toHaveBeenCalledWith(answered);
   });
 });

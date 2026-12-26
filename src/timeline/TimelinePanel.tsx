@@ -9,6 +9,7 @@ import {
   BatchAddressStatus,
   BatchAddressTrigger,
   unrunBatch,
+  keepKnownEntries,
   type Anchor,
   type BatchAddressOutcome,
   type CommentThread,
@@ -500,7 +501,7 @@ export interface TimelinePanelProps {
    * project, `key={project}`) would rehydrate from whatever `App` last had — stale if a card's own
    * mutation never reached it. Omitted for a caller with no comment surface at all, matching every
    * other comment-related prop's degrade here. */
-  onCommentThreadsChange?: (threads: CommentThread[]) => void;
+  onCommentThreadsChange?: (threads: CommentThread[], deletedId?: string) => void;
   /** The acting local identity for batch address events (TD-4: every event carries its author),
    * matching `CommentCard`'s prop of the same name. */
   author?: string;
@@ -649,7 +650,7 @@ interface RenderCardOptions {
   decidedElsewhereCount: number;
   triageTarget: ChangeSetTriageTarget | null | undefined;
   commentThreads: CommentThread[];
-  onCommentThreadsChange: (threads: CommentThread[]) => void;
+  onCommentThreadsChange: (threads: CommentThread[], deletedId?: string) => void;
   /**
    * The document `commentThreads`/`onCommentThreadsChange` currently answer for (round-2 review
    * finding 2, PR #1329) — `undefined` when this panel has no comment surface at all (mirrors the
@@ -1299,18 +1300,25 @@ export function TimelinePanel({
   // a fresh `TimelinePanel` rehydrates from a set that actually reflects it (see `onCommentThreadsChange`'s
   // own docs for why that matters beyond this one panel instance).
   const handleThreadsChange = useCallback(
-    (updated: CommentThread[]) => {
-      setThreads(updated);
+    (updated: CommentThread[], deletedId?: string) => {
+      // A card can answer after the panel has moved to another document; only one document's lists merge.
+      const current = commentContextRef.current;
+      const held = current.root === root && current.commentPath === commentPath
+        ? keepKnownEntries(current.threads, updated, deletedId)
+        : updated;
+      setThreads(held);
       // The conclusion path reads this document's threads out of `commentContextRef`, which the
       // component body assigns — so a reader running before the next render would see the
       // pre-mutation list. Writing it here as well makes the ref *mutation*-current rather than
       // render-current, which is what lets a conclusion that races this call still find its
       // targets (round-3 review, PR #2260). The body's own assignment then rewrites the identical
       // value on the next render.
-      commentContextRef.current.threads = updated;
-      onCommentThreadsChange?.(updated);
+      commentContextRef.current.threads = held;
+      // The owner gets the answer as it came, so that it knows to re-read.
+      if (deletedId === undefined) onCommentThreadsChange?.(updated);
+      else onCommentThreadsChange?.(updated, deletedId);
     },
-    [onCommentThreadsChange],
+    [onCommentThreadsChange, root, commentPath],
   );
 
   // The same write half for a comment card whose document is no longer active (round-3 review

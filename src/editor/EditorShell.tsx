@@ -81,7 +81,7 @@ import { DocumentSurface, type DocumentSurfaceHandle } from "./DocumentSurface";
 import { errorDetail } from "../backend";
 import { DEFAULT_SETTINGS, getSettings, type AutosaveSettings } from "../settings";
 import { loadCommentThreads } from "../comments/ipc";
-import { commentCounts, type Anchor, type CommentThread } from "../comments/types";
+import { commentCounts, keepKnownEntries, type Anchor, type CommentThread } from "../comments/types";
 import type { OpenDocumentsSnapshot } from "../timeline/referenceData";
 import type { ProviderStatuses } from "../onboarding/types";
 import { agentConnectionStatusItem } from "./DocumentStatusItems";
@@ -255,7 +255,7 @@ export interface EditorShellProps {
    * its own state through, mirroring `onChangesDecided`'s "every entry point reports here"
    * convention.
    */
-  onCommentThreadsChanged?: (threads: CommentThread[]) => void;
+  onCommentThreadsChanged?: (threads: CommentThread[], deletedId?: string) => void;
   /** See `CommentPopover`'s own prop — threaded straight through, unchanged, to the owner that has
    * a surface to render it on (#1777). This shell adds nothing of its own to it and deliberately
    * raises no error presentation for it here. */
@@ -862,9 +862,11 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   // list to `onCommentThreadsChanged` for the single owner (`App`, #411, TD-15) to reconcile. The
   // post-save re-read below reports through here too, so the freshly re-anchored list the backend
   // returns is the one every surface holds, not a second copy this shell keeps to itself.
-  const applyCommentThreads = (threads: CommentThread[]) => {
-    setCommentThreadsState(threads);
-    onCommentThreadsChangedRef.current?.(threads);
+  const applyCommentThreads = (threads: CommentThread[], deletedId?: string) => {
+    setCommentThreadsState((shown) => keepKnownEntries(shown, threads, deletedId));
+    // The owner gets the answer as it came, so that it knows to re-read.
+    if (deletedId === undefined) onCommentThreadsChangedRef.current?.(threads);
+    else onCommentThreadsChangedRef.current?.(threads, deletedId);
   };
   // Reached from inside the mount effect (built once, so it cannot see a later render's closure) —
   // the same ref idiom the callback props above use.

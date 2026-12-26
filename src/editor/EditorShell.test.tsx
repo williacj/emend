@@ -4546,3 +4546,33 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
     expect(screen.getByRole("button", { name: "Comment" })).toBeTruthy();
   });
 });
+
+describe("editor/EditorShell — a late mutation answer keeps arrived comments (#292)", () => {
+  it("keeps the open popover's reply draft when an older answer lacks its thread", async () => {
+    openDocumentMock.mockReset().mockResolvedValue({ content: "hello world\n", revision: "r0" });
+    parseChangesMock.mockReset().mockResolvedValue([]);
+    let answer!: (threads: CommentThread[]) => void;
+    resolveCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const anchored = (id: string, quote: string, offset: number) => thread(id, {
+      author: "agent", body: `About ${quote}`,
+      anchor: { base_revision: "r0", offset, length: quote.length, text_snapshot: quote, context_before: "", context_after: "" },
+    });
+    const first = anchored("c1", "hello", 0);
+    const arrived = anchored("c2", "world", 6);
+    const { rerender } = render(<EditorShell root="/project" path="a.md" commentThreads={[first]} />);
+    fireEvent.mouseDown(await screen.findByText("hello", { selector: ".cm-commentHighlight" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    rerender(<EditorShell root="/project" path="a.md" commentThreads={[first, arrived]} />);
+    fireEvent.mouseDown(await screen.findByText("world", { selector: ".cm-commentHighlight" }));
+    const field = within(screen.getByRole("dialog")).getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "half typed" } });
+    field.focus();
+
+    await act(async () => answer([{ ...first, resolved: true }]));
+
+    expect(within(screen.getByRole("dialog")).getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("half typed");
+    expect(document.activeElement).toBe(field);
+  });
+});

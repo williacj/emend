@@ -17,6 +17,7 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 - **Technical Insights: React restores focus to a field it moves during a re-render**, so a reordered card needs no focus code of its own.
 - **Failed Approaches: a matching quote does not place an anchor.** A repeated passage holds the quote at another offset in an older buffer. The seed now also requires `anchor.base_revision` to be the buffer's revision, so every path that replaces a buffer has to record one.
 - **Deferred Fixes: one unexplained browser-suite timeout.** A review run saw `page.goto('/')` exceed 30 s in `a short project name stays adjacent to the fixed outcome sentence`, before any product assertion. It did not recur here in full-suite runs or 100 repeats of that test. If it recurs, set `EMEND_E2E_DIAGNOSTICS_DIR` to keep the page's network trace.
+- **Technical Insights: a comment mutation's answer can predate an arrival.** Installing it as the whole list unmounts the arrived card and loses its draft, and a later re-read cannot restore either. `App`, `TimelinePanel` and `EditorShell` each hold a list, so each merges with `keepKnownEntries`. The one legitimate omission is a withdrawn root, so a withdrawal names what it deleted.
 
 # 2026-12-25 — williacj/emend#124: the reserved-git hook covers gh pr merge, close and update-branch
 

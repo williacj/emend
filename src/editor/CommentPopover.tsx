@@ -69,7 +69,7 @@ export interface CommentPopoverProps {
    * describes text the buffer no longer holds (PR #495 review, Important #2). That revision now
    * moves with every save (`save_document` returns it, #1121), so the highlight/state colour
    * refreshes on the next save rather than waiting for a remount. */
-  onThreadsChanged: (threads: CommentThread[]) => void;
+  onThreadsChanged: (threads: CommentThread[], deletedId?: string) => void;
   /** Reports a `start_run` that rejected outright for this thread's Address-with-AI request
    * (#1777) — mirrors `timeline/CommentCard`'s identically-named prop; see
    * `timeline/agentActivity.ts`'s `failedRunStatus` for the rationale and the route this takes
@@ -169,8 +169,9 @@ export function CommentPopover({
   // Mirrors `CommentCard.tsx`'s `applyUpdated`: re-renders this popover's own view from the fresh
   // thread list (so e.g. clicking Resolve shows "Resolved" immediately) while also bubbling the
   // whole list up so the caller's highlight layer stays in step.
-  const applyUpdated = (threads: CommentThread[]) => {
-    onThreadsChanged(threads);
+  const applyUpdated = (threads: CommentThread[], deletedId?: string) => {
+    if (deletedId === undefined) onThreadsChanged(threads);
+    else onThreadsChanged(threads, deletedId);
     if (!thread) return;
     const updated = threads.find((candidate) => candidate.id === thread.id);
     if (updated) setThread(updated);
@@ -278,7 +279,7 @@ export function CommentPopover({
           onWithdraw={async (targetId) => {
             try {
               const updated = await withdrawComment(root, owner, targetId, timestamp(), owner.kind === "id" ? liveContent() : undefined);
-              applyUpdated(updated);
+              applyUpdated(updated, targetId);
             } catch (error) {
               // A reply may arrive after the confirmation opened. Refresh the thread so the
               // refusal and the newly blocking reply appear together in this same popover.

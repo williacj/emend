@@ -265,7 +265,7 @@ export interface TabbedEditorProps {
    * through — closing the gap #495 deliberately left for #411 to reconcile (its own module docs
    * name this card three times).
    */
-  onCommentThreadsChanged?: (threads: CommentThread[]) => void;
+  onCommentThreadsChanged?: (threads: CommentThread[], deletedId?: string) => void;
   /**
    * Forwarded straight to the *active* tab's `EditorShell.onAddressRunFailed` (#1777); see that
    * prop, and `timeline/agentActivity.ts`'s `failedRunStatus`, for what it carries. Scoped to the

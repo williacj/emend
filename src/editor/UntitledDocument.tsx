@@ -109,7 +109,7 @@ export interface UntitledDocumentProps {
   /** Backend-minted identity; comment persistence stays structurally absent until it is durable. */
   docId?: string;
   root?: string;
-  onCommentThreadsChanged?: (threads: CommentThread[]) => void;
+  onCommentThreadsChanged?: (threads: CommentThread[], deletedId?: string) => void;
   /** Standalone panes load comments after identity checkpoint; App-owned panes use the active owner loader. */
   loadCommentsOnMount?: boolean;
   commentNow?: () => number;
@@ -887,7 +887,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
               target={commentPopover}
               style={commentPopoverStyle(view, commentPopover, selection)}
               now={commentNow}
-              onThreadsChanged={(threads) => onCommentThreadsChanged?.(threads)}
+              onThreadsChanged={(threads, deletedId) => onCommentThreadsChanged?.(threads, deletedId)}
               onFocusChange={(changeId) => focusTrackedChange(view, changeId)}
               onFocusAnchor={(anchor) => {
                 void focusAnchorInEditor(viewRef.current, anchor).then((focused) => {
