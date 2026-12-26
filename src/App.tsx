@@ -1085,13 +1085,13 @@ function AuthorWorkspace({
       // what frees its thread.
       const gone = missing.filter((id) => !(id in standing));
       if (gone.length > 0) handleChangeOutcomes(gone, decision);
-      // One delivered into another document is decided there, where the user can see it.
-      const other = missing.map((id) => standing[id]).find((at) => at !== undefined && at !== path);
-      if (other !== undefined) {
-        setPendingLinkedDecision({
-          root, path: other, changeIds: missing.filter((id) => standing[id] === other), decision,
-        });
-        enqueueOpenRequest(root, other);
+      // Those delivered into other documents are decided there, where the user can see them, one
+      // document at a time: the rest come back through here once the next one is open.
+      const elsewhere = missing.filter((id) => id in standing && standing[id] !== path);
+      if (elsewhere.length > 0) {
+        const next = standing[elsewhere[0]];
+        setPendingLinkedDecision({ root, path: next, changeIds: elsewhere, decision });
+        enqueueOpenRequest(root, next);
       }
       // One still in this file but not in its buffer stays undecided.
       if (missing.some((id) => standing[id] === path)) {

@@ -4831,8 +4831,9 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     const card = await deliverToAddressedComment(page);
     // The same run also changes a second document.
     await deliverToOtherDocument();
-    await expect.poll(linkedDecisions).toEqual([null, null, null]);
+    await expect(card).toContainText("3 linked changes");
 
+    // Two deliveries, so the card offers each its own control.
     await card.getByRole("button", { name: "Accept both" }).click();
     await expect.poll(linkedDecisions).toEqual(["accept", "accept", null]);
     await card.getByRole("button", { name: "Accept", exact: true }).click();
@@ -4848,7 +4849,42 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(card).toContainText("Addressed — pending review.");
   });
 
-  /** A second document changed by the run that addressed the comment. */
+  test("one bulk accept decides a delivery spanning two documents, in both (FR-CMT-3/7)", async ({ page }) => {
+    project = createFixtureProject("Hello brave world.\n");
+    project.addFile("other.md", "Keep it short.\n");
+    project.addFile("third.md", "Keep it short.\n");
+    await createComment(project.root, project.path, "reviewer", "Prefer stronger adjectives here.", null, 0);
+    await openDoc(page);
+    const [{ id }] = await loadCommentThreads(project.root, project.path);
+
+    // One delivery over several documents is what a run's converted direct writes make (TD-17),
+    // and the driver spawns no run that writes, so the one link event is recorded directly.
+    const changeIds = [];
+    for (const document of ["other.md", "third.md"]) {
+      const notice = await proposeChanges(
+        project.root,
+        document,
+        "Keep it short.\n",
+        [{ range: { offset: 8, length: 5 }, replacement: "brief" }],
+        "Matched the notes.",
+      );
+      changeIds.push(...notice.changes.map((change) => change.changeId));
+    }
+    await linkChanges(project.root, project.path, id, "agent", 1, changeIds);
+    await reopenAfterBackendChange(page);
+
+    const card = page
+      .locator('[data-card-kind="comment"]')
+      .filter({ hasText: "Prefer stronger adjectives here." });
+    await card.getByRole("button", { name: "Accept both" }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept"]);
+    await expect.poll(() => project.readSaved("other.md")).toBe("Keep it brief.\n");
+    await expect.poll(() => project.readSaved("third.md")).toBe("Keep it brief.\n");
+    await expect(card).toContainText("Resolved");
+  });
+
+  /** Another document changed by the run that addressed the comment. */
   async function deliverToOtherDocument() {
     const [thread] = await loadCommentThreads(project.root, project.path);
     await proposeChanges(
@@ -4866,12 +4902,11 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     page,
   }) => {
     const card = await deliverToAddressedComment(page);
-    await deliverToOtherDocument();
+    // The first two are decided before the third arrives, so no click races the card's refresh.
     await card.getByRole("button", { name: "Accept both" }).click();
-    await expect.poll(linkedDecisions).toEqual(["accept", "accept", null]);
-
-    // The card catches up with the first two before it offers only the third.
-    await expect(card.getByRole("button", { name: "Accept both" })).toHaveCount(0);
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept"]);
+    await deliverToOtherDocument();
+    await expect(card).toContainText("3 linked changes");
     await card.getByRole("button", { name: "Reject", exact: true }).click();
 
     await expect.poll(linkedDecisions).toEqual(["accept", "accept", "reject"]);
