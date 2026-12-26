@@ -1606,6 +1606,47 @@ describe("App", () => {
       expect(document.querySelector(".shell-status")).toBeNull();
     });
 
+    it("#255 does not report an unavailable passage while the document is still loading", async () => {
+      const anchor = { offset: 6, length: 5, text_snapshot: "world", context_before: "hello ",
+        context_after: "\n", base_revision: "r1" };
+      openDocumentMock.mockImplementation(() => new Promise(() => {}));
+      loadCommentThreadsMock.mockResolvedValue([
+        thread("withdrawn-a", { anchor, withdrawn_at: 1, visible_when_withdrawn: true }),
+      ]);
+      render(<App />);
+      await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "a.md"); });
+      fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
+      const column = screen.getByRole("region", { name: "Comments" });
+      fireEvent.click(await within(column).findByRole("button", { name: "1 hidden threads" }));
+      expect(openDocumentMock).toHaveBeenCalledWith("/project", "a.md");
+      expect(document.querySelector(".cm-editor")).toBeNull();
+
+      await act(async () => {
+        fireEvent.click(within(column).getByRole("button", { name: "→ Go to passage" }));
+      });
+      expect(document.querySelector(".shell-status")).toBeNull();
+    });
+
+    it("#255 reports an unavailable passage when a mounted editor cannot resolve it", async () => {
+      const anchor = { offset: 6, length: 4, text_snapshot: "gone", context_before: "hello ",
+        context_after: "\n", base_revision: "r1" };
+      openDocumentMock.mockResolvedValue({ content: "hello world\n", revision: "r1" });
+      loadCommentThreadsMock.mockResolvedValue([
+        thread("withdrawn-a", { anchor, withdrawn_at: 1, visible_when_withdrawn: true }),
+      ]);
+      resolveAnchorMock.mockResolvedValue(null);
+      render(<App />);
+      await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "a.md"); });
+      await waitForActiveEditorView();
+      fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
+      const column = screen.getByRole("region", { name: "Comments" });
+      fireEvent.click(await within(column).findByRole("button", { name: "1 hidden threads" }));
+
+      fireEvent.click(within(column).getByRole("button", { name: "→ Go to passage" }));
+      await waitFor(() => expect(document.querySelector(".shell-status"))
+        .toHaveTextContent("This comment's passage is no longer available in the document."));
+    });
+
     it("does not report an unavailable passage from an A reveal after switching A→B→A", async () => {
       const anchor = {
         offset: 6, length: 5, text_snapshot: "world", context_before: "hello ",

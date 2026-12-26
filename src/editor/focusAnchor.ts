@@ -7,13 +7,17 @@ import { editorOffsetText } from "./document";
 import { resolveAnchor } from "./ipc";
 import { commentAnchors, setSelectedCommentThread } from "./commentHighlights";
 
-/** Reveals a column thread's live mapped passage without moving the caret or taking focus. */
+/**
+ * Reveals a column thread's live mapped passage without moving the caret or taking focus.
+ * `null` means no editor view is mounted, so the passage was never looked for.
+ */
 export async function revealCommentThreadInEditor(
   view: EditorView | null,
   thread: Pick<CommentThread, "id" | "anchor" | "withdrawn_at">,
   isCurrent: () => boolean = () => true,
-): Promise<boolean> {
-  if (!view || !isCurrent()) return false;
+): Promise<boolean | null> {
+  if (!view) return null;
+  if (!isCurrent()) return false;
   const live = commentAnchors(view.state).find((anchor) => anchor.threadId === thread.id);
   if (!live && (thread.withdrawn_at == null || !thread.anchor)) return false;
   let from = live?.from;

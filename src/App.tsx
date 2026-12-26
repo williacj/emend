@@ -442,7 +442,8 @@ function AuthorWorkspace({
     const activationGeneration = activeCommentActivationRef.current.generation;
     const navigationGeneration = columnNavigationGenerationRef.current;
     void tabbedEditorRef.current?.revealCommentThread(thread).then((revealed) => {
-      if (!revealed && thread.anchor && activeCommentActivationRef.current.key === ownerKey
+      // Only `false` is a lookup that failed; `null` had no editor to search, so claims nothing.
+      if (revealed === false && thread.anchor && activeCommentActivationRef.current.key === ownerKey
         && activeCommentActivationRef.current.generation === activationGeneration
         && columnNavigationGenerationRef.current === navigationGeneration) {
         setUserAppStatus("This comment's passage is no longer available in the document.");
