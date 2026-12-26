@@ -5,7 +5,7 @@ pub mod commands;
 pub mod gitops;
 pub mod instances;
 mod menu;
-pub use menu::{OPEN_DOCUMENT_EVENT, SAVE_DOCUMENT_AS_EVENT};
+pub use menu::{handle_event as handle_menu_event, OPEN_DOCUMENT_EVENT, SAVE_DOCUMENT_AS_EVENT};
 pub mod project_files;
 #[cfg(test)]
 #[path = "../crates/textops/src/property_cases.rs"]

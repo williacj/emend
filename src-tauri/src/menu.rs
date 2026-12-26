@@ -236,44 +236,4 @@ mod tests {
         assert!(save_document_as_available(&paths, Some("notes/one.md")));
         assert!(save_document_as_available(&paths, Some("notes/two.md")));
     }
-
-    /// Fires the Quit/Exit item at a mock app and vetoes the close request, the way the frontend's
-    /// close sequence does while it has a reason or a question to show.
-    #[test]
-    fn quit_asks_the_main_window_to_close_and_a_veto_keeps_it_open() {
-        use std::sync::{Arc, Mutex};
-        use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
-
-        let app = tauri::test::mock_app();
-        WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
-            .expect("mock window");
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&requests);
-
-        app.run(move |handle, event| match event {
-            RunEvent::Ready => handle_event(handle, &event_for("quit")),
-            RunEvent::WindowEvent {
-                label,
-                event: WindowEvent::CloseRequested { api, .. },
-                ..
-            } => {
-                api.prevent_close();
-                let window = handle
-                    .get_webview_window(&label)
-                    .expect("a vetoed close leaves the window open");
-                seen.lock().unwrap().push(label);
-                window.destroy().expect("end the mock event loop");
-            }
-            // Ends the loop, and so fails the assertion, when Quit raised no close request.
-            RunEvent::MainEventsCleared => {
-                if let Some(window) = handle.get_webview_window("main") {
-                    window.destroy().expect("end the mock event loop");
-                }
-            }
-            _ => {}
-        });
-
-        assert_eq!(*requests.lock().unwrap(), ["main"]);
-    }
 }
