@@ -1175,6 +1175,9 @@ const API_READS = [
   "gh api graphql -f query='query { viewer { login } }'",
   "gh api graphql -f query='{ updatePullRequest: viewer { login } }'",
   // Text that GitHub may divide otherwise, or that the shell fills in, holds no mutation here.
+  "gh api graphql -f query='query mutation($n: Int!) { updatePullRequest: a(n: $n) { b } }' -F n=5",
+  "gh api graphql -f query='query($n: Int!) { updatePullRequest: a(n: $n) { ...mutation } } fragment mutation on User { login }' -F n=5",
+  "gh api graphql -f query='query($n: Int!) { updatePullRequest: a(n: $n, kind: mutation) { b } }' -F n=5",
   "gh api graphql -f query=$'# a\\r\\nquery { viewer { login } }'",
   "gh api graphql -f query='query { search(query: \"\"\"a \"b\" \\d\"\"\", type: ISSUE, first: 1) { issueCount } }'",
   "gh api graphql -f query=\"query { mutation: node(id: \\\"$ID\\\") { id } }\"",
@@ -1236,6 +1239,9 @@ const OTHER_API_WRITES = [
   "gh api graphql -f query='mutation { addLabelsToLabelable(input: {labelableId: \"I_x\", labelIds: [\"LA_x\"]}) { clientMutationId } }'",
   "gh api graphql -f query='mutation($id: ID!) { addProjectV2ItemById(input: {projectId: \"PVT_x\", contentId: $id}) { clientMutationId } }' -f id=I_x",
   // The names of editing mutations where they are not the field a mutation invokes.
+  "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"the hook refuses a `updatePullRequest` mutation\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"a mutation like updatePullRequest costs $5\"}) { clientMutationId } }'",
+  "gh api graphql -f query='mutation { addComment(input: {subjectId: \"PR_x\", body: \"\"\"say \\\"hi\\\" to updatePullRequest\"\"\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation { updatePullRequest: addComment(input: {subjectId: \"PR_x\", body: \"x\"}) { clientMutationId } }'",
   "gh api graphql -f query='mutation updatePullRequest($requestReviews: String!) { addLabelsToLabelable: addComment(input: {subjectId: \"PR_x\", body: $requestReviews}) { deleteProjectCard: clientMutationId } }' -f requestReviews=x",
   "gh api graphql -f query='mutation { ...updatePullRequest } fragment updatePullRequest on Mutation { addComment(input: {subjectId: \"PR_x\", body: \"x\"}) { clientMutationId } }'",
@@ -1257,6 +1263,10 @@ const UNRESOLVED_API_WRITES = [
   "gh api graphql -f query='# c\rmutation { updatePullRequest(input: {}) { clientMutationId } }'",
   "gh api graphql -f query='query A { nodes(ids: [\"\"\"x\"\"\"\"\"\" y\"]) { id } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\"\"\"' -f operationName=M",
   // What the shell puts in may end the braces, the parentheses or the string that a mutation stands in.
+  "gh api graphql -f query='query Q { a { b '\"$X\"'mutation M { updatePullRequest(input: {}) { clientMutationId } }' -f operationName=M",
+  "gh api graphql -f query='query Q { a { b '$X'mutation M { updatePullRequest(input: {}) { clientMutationId } }' -f operationName=M",
+  "gh api graphql -f query=\"query Q { a { b $X\"\"mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
+  "bash -c \"gh api graphql -f query='query Q { a(b: \\\"$X\\\") { c(d: \\\") { e } } mutation M { updatePullRequest(input: {}) { clientMutationId } } #\\\") } }'\"",
   "gh api graphql -f query=\"query Q { a { b $X } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
   "gh api graphql -f query=\"query Q { a { b $(c) } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",
   "gh api graphql -f query=\"query Q { a { b `c` } mutation M { updatePullRequest(input: {}) { clientMutationId } }\" -f operationName=M",

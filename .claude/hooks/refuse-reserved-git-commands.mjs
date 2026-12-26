@@ -1098,12 +1098,12 @@ function expandsBetweenOperations(value) {
 
 /**
  * Whether GitHub may end this token elsewhere: a comment or string with a carriage return inside it,
- * a block string closed by more than three quotes or with a backslash before a quote, or a lone quote.
+ * a block string closed by more than three quotes, or a lone quote.
  */
 const mayEndElsewhere = (token) =>
   token === '"' ||
   (/^(?:#|"(?!""))/.test(token) && /\r(?!$)/.test(token)) ||
-  (token.startsWith('"""') && /\\"|""""$/.test(token.slice(3)));
+  (token.startsWith('"""') && token.slice(3).endsWith('""""'));
 
 /** This query's tokens, without the commas and comments that GraphQL ignores. */
 const graphqlTokens = (value) =>
@@ -1124,7 +1124,9 @@ function operationsAndFields(tokens) {
     const before = tokens[at - 1];
     const beginsDefinition =
       braces === 0 && parentheses === 0 && (before === undefined || before === '}' || before.startsWith('"'));
-    if (token === 'mutation' && !beginsDefinition && before !== '$' && tokens[at + 1] !== ':') namesMutation = true;
+    // A variable's name also takes in the word written against it, as `Xmutation` in `"$X"'mutation'`.
+    const isWritten = before === '$' ? /.mutation$/.test(token) : token === 'mutation';
+    if (isWritten && !beginsDefinition && tokens[at + 1] !== ':') namesMutation = true;
     if (token === '{') braces++;
     else if (token === '}') braces--;
     else if (token === '(') parentheses++;
@@ -1141,30 +1143,29 @@ function operationsAndFields(tokens) {
 /**
  * Whether a mutation written in this query may stand where GitHub runs it, though it is read here as
  * standing inside something else. GitHub may divide the text otherwise, and what a shell puts in may
- * end the braces or the string around it. Text that an outer shell may fill in looks the same as a
- * variable of GraphQL's own, so there the query must also name a mutation that edits.
+ * end the braces or the string around it. `outerShell` is whether a shell around this one may fill in
+ * a `$` or a backtick that is text here.
  */
-function mayHideAMutation(value) {
+function mayHideAMutation(value, outerShell) {
   const written = asWritten(value);
   if (!written.includes('mutation')) return false;
   const tokens = written.match(GRAPHQL_TOKEN) ?? [];
-  const namesAnEdit = [
+  if (isExpanded(value) || (outerShell && /[$`]/.test(written))) {
+    return (
+      operationsAndFields(graphqlTokens(value)).namesMutation ||
+      tokens.some((token) => mayEndElsewhere(token) || (/^["#]/.test(token) && token.includes('mutation')))
+    );
+  }
+  const edits = [
     ...MUTATIONS_OF_A_PULL_REQUEST,
     ...MUTATIONS_OF_AN_ISSUE_OR_PULL_REQUEST,
     ...MUTATIONS_OF_A_PROJECT_ITEM,
-  ].some((name) => written.includes(name));
-  const expanded = isExpanded(value);
-  if (!expanded && !namesAnEdit) return false;
-  if (tokens.some(mayEndElsewhere)) return true;
-  if (!expanded && !/[$`]/.test(written)) return false;
-  return (
-    operationsAndFields(graphqlTokens(value)).namesMutation ||
-    tokens.some((token) => /^["#]/.test(token) && token.includes('mutation') && (expanded || /[$`]/.test(token)))
-  );
+  ];
+  return tokens.some(mayEndElsewhere) && edits.some((name) => written.includes(name));
 }
 
 /** Rule on the GraphQL a request sends, given its fields. Only what is written on the line is known. */
-function graphqlObjection({ fields, input, unresolved }) {
+function graphqlObjection({ fields, input, unresolved, outerShell }) {
   if (input) return couldNotCheckRequest('its GraphQL query is in a file or on standard input');
   const queries = fields.filter(({ name }) => name === 'query');
   if (!queries.length) return couldNotCheckRequest('its GraphQL query is not on the command line');
@@ -1187,7 +1188,7 @@ function graphqlObjection({ fields, input, unresolved }) {
   ];
   if (mayNameAPullRequest && ids.some((id) => PULL_REQUEST_ID.test(id))) return API_EDIT;
 
-  if (queries.some(({ value }) => mayHideAMutation(value))) {
+  if (queries.some(({ value }) => mayHideAMutation(value, outerShell))) {
     return couldNotCheckRequest('its GraphQL query may be read in more than one way, so write it out more simply');
   }
   const [begins] = tokens;
@@ -1344,7 +1345,7 @@ function apiObjection(given, session) {
   for (const endpoint of operands) {
     const path = endpointPath(asWritten(endpoint));
     if (path?.toLowerCase() === 'graphql') {
-      const objection = graphqlObjection({ fields, input, unresolved });
+      const objection = graphqlObjection({ fields, input, unresolved, outerShell: Boolean(session.addsWords) });
       if (objection) return objection;
       continue;
     }
