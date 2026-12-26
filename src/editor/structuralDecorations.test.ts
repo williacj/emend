@@ -247,16 +247,39 @@ describe("editor/structuralDecorations — visible list bullets and numbers (#29
     expect(view.state.doc.toString()).toBe(doc);
   });
 
-  it("publishes the length of the longest numbered stand-in anywhere in the document", () => {
+  it("publishes the length of the longest stand-in anywhere in the document", () => {
     const view = mount(`- dash\n\n7. seven\n\n> - 123456789. joined${NEUTRAL_LINE}`);
-    const room = () => view.contentDOM.style.getPropertyValue("--list-number-chars");
+    const room = () => view.contentDOM.style.getPropertyValue("--list-marker-chars");
 
     // `- 123456789.`, drawn as `• 123456789.`; the quote marker is not part of the stand-in.
     expect(room()).toBe("12");
 
+    // A quote between two markers belongs to neither: still drawn as `• 123456789.`.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "- >  > 123456789. mixed" } });
+    expect(room()).toBe("12");
+
+    // Bullets alone can outgrow the margins too: `• • • •`.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "- * > - + deep" } });
+    expect(room()).toBe("7");
+
+    // A thematic break is no list.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "* * * * *\n> - - - - -" } });
+    expect(room()).toBe("");
+
     // Four digits already fit the margins, so they move no text.
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "1999. year" } });
     expect(room()).toBe("");
+  });
+
+  it("moves the quote bar aside on every line of a quote that a list marker would cross", () => {
+    const view = mount(
+      `- > opened after a marker\n  > goes on\n\n> - holds a list\n\n- item\n\n  > indented under it\n\n> plain${NEUTRAL_LINE}`,
+    );
+    const moved = Array.from(view.contentDOM.querySelectorAll(".cm-blockquoteLine"), (line) =>
+      line.hasAttribute("data-bar-outdented"),
+    );
+
+    expect(moved).toEqual([true, true, true, false, false]);
   });
 
   it("gives each nested item its own bullet or number after its source indentation", () => {

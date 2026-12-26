@@ -52,22 +52,26 @@ const STRONG = Decoration.mark({ class: "cm-strong" });
 const listMarker = (text: string) =>
   Decoration.mark({ class: "cm-listMarker", attributes: { "data-marker": text } });
 
-/** A line's markers up to its last list number, past any indentation and quote marks. */
-const NUMBERED_LINE_START = /^[ \t>]*((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*\d{1,9}[.)])(?=\s|$)/gm;
+/** A line's start as far as its list markers go: indentation, list markers and quote marks, which
+ * CommonMark lets alternate (`- > 1.`). The lookahead leaves out thematic breaks (`* * *`). */
+const LIST_LINE_START =
+  /^(?![ \t>]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$)[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t][ \t>]*|$))+/gm;
+/** The list markers in such a start; joined by spaces they are the line's stand-in. */
+const LIST_MARKERS = /[-*+]|\d{1,9}[.)]/g;
 
 /** The longest stand-in, `1999.`, that the editor's own margins hold at every width. */
 const FITTING_STANDIN_CHARS = 5;
 
-/** Publishes the length of the document's longest numbered stand-in when the margins cannot hold it,
- * so CSS can move the whole text column over. Every line moves alike, which keeps the positions
- * vertical cursor motion reads; the whole document is read so scrolling moves nothing. A numbered
- * line in frontmatter or a code block counts too, and only costs some room. */
-const listNumberRoom = EditorView.contentAttributes.compute(["doc"], (state): Record<string, string> => {
+/** Publishes the length of the document's longest stand-in when the margins cannot hold it, so CSS
+ * can move the whole text column over. Every line moves alike, which keeps the positions vertical
+ * cursor motion reads; the whole document is read so scrolling moves nothing. A list-shaped line in
+ * frontmatter or a code block counts too, and only costs some room. */
+const listMarkerRoom = EditorView.contentAttributes.compute(["doc"], (state): Record<string, string> => {
   let chars = 0;
-  for (const match of state.doc.toString().matchAll(NUMBERED_LINE_START)) {
-    chars = Math.max(chars, match[1].length);
+  for (const match of state.doc.toString().matchAll(LIST_LINE_START)) {
+    chars = Math.max(chars, match[0].match(LIST_MARKERS)!.join(" ").length);
   }
-  return chars > FITTING_STANDIN_CHARS ? { style: `--list-number-chars: ${chars}` } : {};
+  return chars > FITTING_STANDIN_CHARS ? { style: `--list-marker-chars: ${chars}` } : {};
 });
 
 /**
@@ -382,8 +386,9 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const all: Range<Decoration>[] = [];
   const hidden: Range<Decoration>[] = [];
   const blockquoteLineDepth = new Map<number, number>();
-  // Lines of a quote that holds a list: list markers hang where the quote bar is otherwise drawn.
-  const quotedListLines = new Set<number>();
+  // Quote lines whose bar is drawn where list markers hang: a quote that holds a list, or that
+  // opens after a list marker.
+  const outdentedBarLines = new Set<number>();
   // One stand-in per line: `- - item` opens two items at one text position, so their markers join.
   const listMarkerLines = new Map<number, { from: number; to: number; text: string }>();
 
@@ -417,7 +422,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
 
   for (const { from, to } of scopes) {
     let blockquoteDepth = 0;
-    const quoteHoldsList: boolean[] = [];
+    const barMeetsMarker: boolean[] = [];
     tree.iterate({
       from,
       to,
@@ -456,21 +461,24 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
             else listMarkerLines.set(lineFrom, { from: node.from, to, text });
             return;
           }
-          case "Blockquote":
+          case "Blockquote": {
             blockquoteDepth++;
-            quoteHoldsList.push(
-              quoteHoldsList.includes(true)
+            const before = doc.sliceString(doc.lineAt(node.from).from, node.from);
+            barMeetsMarker.push(
+              barMeetsMarker.includes(true)
+                || /(?:[-*+]|\d[.)])[ \t]/.test(before)
                 || node.node.getChild("BulletList") !== null
                 || node.node.getChild("OrderedList") !== null,
             );
             return;
+          }
           case "QuoteMark": {
             const mark = node.node;
             hideMark(mark, { trailingSpace: true });
             const line = doc.lineAt(mark.from);
             const depth = Math.max(blockquoteLineDepth.get(line.from) ?? 0, blockquoteDepth);
             blockquoteLineDepth.set(line.from, depth);
-            if (quoteHoldsList.includes(true)) quotedListLines.add(line.from);
+            if (barMeetsMarker.includes(true)) outdentedBarLines.add(line.from);
             return;
           }
           default:
@@ -480,14 +488,14 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
       leave(node) {
         if (node.name !== "Blockquote") return;
         blockquoteDepth--;
-        quoteHoldsList.pop();
+        barMeetsMarker.pop();
       },
     });
   }
 
   for (const [lineFrom, depth] of blockquoteLineDepth) {
     const attributes: Record<string, string> = { "data-depth": String(depth) };
-    if (quotedListLines.has(lineFrom)) attributes["data-holds-list"] = "true";
+    if (outdentedBarLines.has(lineFrom)) attributes["data-bar-outdented"] = "true";
     all.push(Decoration.line({ class: "cm-blockquoteLine", attributes }).range(lineFrom));
   }
 
@@ -713,8 +721,8 @@ const structuralTheme = EditorView.baseTheme({
   '.cm-blockquoteLine[data-depth="2"]': { paddingLeft: "1.2em" },
   '.cm-blockquoteLine[data-depth="3"]': { paddingLeft: "1.8em" },
   // The bar is redrawn further left, clear of the markers; the text does not move.
-  ".cm-blockquoteLine[data-holds-list]": { position: "relative", borderLeftColor: "transparent" },
-  ".cm-blockquoteLine[data-holds-list]::after": {
+  ".cm-blockquoteLine[data-bar-outdented]": { position: "relative", borderLeftColor: "transparent" },
+  ".cm-blockquoteLine[data-bar-outdented]::after": {
     content: '""',
     position: "absolute",
     top: "0",
@@ -761,7 +769,7 @@ export function structuralMarkdownExtensions(
     revealAtCursorEnabledField,
     ...frontmatterFoldExtensions(platform),
     structuralDecorationsPlugin,
-    listNumberRoom,
+    listMarkerRoom,
     EditorView.outerDecorations.of(
       (view) => view.plugin(structuralDecorationsPlugin)?.markers ?? Decoration.none,
     ),

@@ -4281,6 +4281,13 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
       "> 10. quoted number",
       "> 987654321. quoted long",
       "",
+      "- > 123456789. mixed item",
+      "",
+      "- > quote in item",
+      "  > quote goes on",
+      "",
+      "- * - + stacked bullets",
+      "",
       "{++lead",
       "",
       "- added item++}",
@@ -4303,16 +4310,23 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
           const clip = marker.closest(".cm-scroller").getBoundingClientRect().left;
           const textLeft = marker.getBoundingClientRect().left;
           const reach = Number.parseFloat(style.width) + Number.parseFloat(style.marginRight);
+          // The quote bar is the line's border, or is redrawn by `::after` further left.
           const bar = getComputedStyle(line, "::after");
-          const barRight = line.classList.contains("cm-blockquoteLine")
-            ? line.getBoundingClientRect().left + Number.parseFloat(bar.left)
-              + Number.parseFloat(bar.borderLeftWidth)
-            : clip;
+          const border = Number.parseFloat(getComputedStyle(line).borderLeftWidth);
+          const redrawn = bar.content !== "none";
+          const barLeft = !line.classList.contains("cm-blockquoteLine")
+            ? null
+            : line.getBoundingClientRect().left
+              + (redrawn ? border + Number.parseFloat(bar.left) : 0);
+          const barRight = barLeft === null
+            ? clip
+            : barLeft + (redrawn ? Number.parseFloat(bar.borderLeftWidth) : border);
           return {
             text: line.textContent,
             shown: style.display === "none" ? null : marker.getAttribute("data-marker"),
             unclipped: textLeft - reach >= clip,
             clearOfQuoteBar: textLeft - reach >= barRight,
+            quoteBarUnclipped: barLeft === null || barLeft >= clip,
             textLeft,
             lineStart: line.getBoundingClientRect().left
               + Number.parseFloat(getComputedStyle(line).paddingLeft),
@@ -4323,10 +4337,12 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     for (const width of [1400, 760]) {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(async () => (await drawn()).map((marker) => marker.shown)).toEqual(
-        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "123456789.", "10.", "987654321.", "•"],
+        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "123456789.", "10.", "987654321.", "• 123456789.", "•", "• • • •", "•"],
       );
       const markers = await drawn();
-      expect(markers.filter((marker) => !marker.unclipped || !marker.clearOfQuoteBar)).toEqual([]);
+      expect(markers.filter(
+        (marker) => !marker.unclipped || !marker.clearOfQuoteBar || !marker.quoteBarUnclipped,
+      )).toEqual([]);
       const item = (text) => markers.find((marker) => marker.text.includes(text));
       // A marker takes no width, so an unindented item's text starts where plain text does.
       for (const text of ["dash item", "seven item", "parent item", "year item", "long item"]) {
@@ -4366,7 +4382,8 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
       schema_version: 1,
       tabs: [{
         path: recoveryPath,
-        unsaved_content: "123456789. long item\n",
+        // The longest stand-in here alternates list and quote markers: `• 123456789.`.
+        unsaved_content: "- > 123456789. long item\n",
         recovered_from: project.path,
       }],
       active_path: recoveryPath,

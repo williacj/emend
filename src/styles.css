@@ -5048,12 +5048,12 @@ button.comment-thread-card__anchor--withdrawn {
   padding-left: 72px;
 }
 
-/* How far the longest list number hangs left of its text. `editor/structuralDecorations.ts`
+/* How far the longest list stand-in hangs left of its text. `editor/structuralDecorations.ts`
    publishes its length; source view draws no stand-ins, so it needs no room. */
 .editor-shell__host .cm-content,
 .untitled-document__buffer .cm-content {
   /* A character each, the gap beside them, and slack for glyphs wider than `ch`. */
-  --list-marker-reach: calc(var(--list-number-chars, 0) * 1ch + 0.35em + 4px);
+  --list-marker-reach: calc(var(--list-marker-chars, 0) * 1ch + 0.35em + 4px);
 }
 
 .cm-editor[data-emend-source-view="true"] .cm-content {
@@ -5081,7 +5081,7 @@ button.comment-thread-card__anchor--withdrawn {
   }
 
   .editor-shell__host .cm-content {
-    --list-marker-reach: calc(var(--list-number-chars, 0) * 0.7ch + 0.14em + 4px);
+    --list-marker-reach: calc(var(--list-marker-chars, 0) * 0.7ch + 0.14em + 4px);
     padding-left: max(16px, var(--list-marker-reach) - 14px);
   }
 
