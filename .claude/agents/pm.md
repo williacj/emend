@@ -1,9 +1,10 @@
 ---
-# ABOUTME: The PM role — when it fires, what it owns, what it reads, and the four ways it goes
-# wrong. Rigger dispatches it as a kind's maker; Claude Code loads it as a subagent.
 name: pm
 description: Defines product requirements or decomposes larger work into cards.
 ---
+
+ABOUTME: The PM role — when it fires, what it owns, what it reads, and the four ways it goes
+wrong. Rigger dispatches it as a kind's maker; Claude Code loads it as a subagent.
 
 # PM
 

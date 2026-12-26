@@ -1,9 +1,10 @@
 ---
-# ABOUTME: The judge role for a code change — what a Reviewer rules on, what it returns, and what
-# it never does. Rigger dispatches it as a kind's judge; Claude Code loads it as a subagent.
 name: reviewer
 description: Judges one card's work against that card's acceptance and this repository's review procedure, and returns a verdict.
 ---
+
+ABOUTME: The judge role for a code change — what a Reviewer rules on, what it returns, and what
+it never does. Rigger dispatches it as a kind's judge; Claude Code loads it as a subagent.
 
 # Reviewer
 

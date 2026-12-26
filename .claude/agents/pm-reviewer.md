@@ -1,9 +1,10 @@
 ---
-# ABOUTME: The PM reviewer role: the judge that reads a proposal as product requirements, what
-# it rules on and returns, and how it goes wrong. Dispatched as a judge, or loaded as a subagent.
 name: pm-reviewer
 description: Judges a proposal to Emend's requirements, behaviour or process rules as a product-requirements reviewer, against docs/functional-spec.md, docs/ux-design.md and CLAUDE.md, and returns a verdict.
 ---
+
+ABOUTME: The PM reviewer role: the judge that reads a proposal as product requirements, what
+it rules on and returns, and how it goes wrong. Dispatched as a judge, or loaded as a subagent.
 
 # PM reviewer
 
