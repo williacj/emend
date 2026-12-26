@@ -154,6 +154,11 @@ any Critical invariant or constitution violation block merge.
 
 Then the rules that bind every change in this repository, whatever it touches:
 
+- **Recorded decisions.** Does the change alter a D#, FR-*, J# or TD-#? That is in scope when the
+  card's acceptance asks for it and the pull request carries its log entry in the owning document
+  (`CLAUDE.md`, "Cards and Rigger", "Judged"). An asked-for change with no such entry leaves its
+  acceptance item unmet. A change the acceptance did not ask for leaves the item it falls under
+  unmet, or is `critical` where only the owner can resolve it.
 - **Placement and boundaries.** Is the code where `docs/tech-design.md` §3.1 says it lives, and
   does it reach through a boundary for something two layers down?
 - **Test-first evidence.** Is there a test, does it discriminate as the `tdd` skill's "Make the
