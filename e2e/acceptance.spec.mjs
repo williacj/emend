@@ -4666,8 +4666,11 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect.poll(() => project.readSaved()).toBe(`${content}Fresh home`);
     await expect(highlight).toHaveText("home");
 
-    await reopenAfterBackendChange(page);
+    await page.getByRole("button", { name: "Close notes.md" }).click();
+    await expect(page.locator(".cm-content")).toHaveCount(0);
+    await openDocument(page, project);
     await expect(highlight).toHaveText("home");
+    await expect(card).toContainText("Original text: Vanished");
     const [reopened] = await loadCommentThreads(project.root, project.path);
     expect(reopened.orphaned).toBe(false);
     expect(reopened.original_quote).toBe("Vanished");
