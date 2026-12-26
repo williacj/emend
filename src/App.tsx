@@ -1080,7 +1080,11 @@ function AuthorWorkspace({
     const missing = changeIds.filter((id) => !decided.includes(id));
     if (missing.length === 0) return;
     try {
-      const standing = await standingChanges(root, missing);
+      // An open buffer is what the user sees, and an unsaved undo makes it carry a change its
+      // saved text does not, so the disk answers only for what no buffer holds.
+      const open = tabbedEditorRef.current?.documentsHolding(missing) ?? {};
+      const unheld = missing.filter((id) => !(id in open));
+      const standing = { ...await standingChanges(root, unheld), ...open };
       // A change no document carries has nothing left to show, and recording the decision is
       // what frees its thread.
       const gone = missing.filter((id) => !(id in standing));

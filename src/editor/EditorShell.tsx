@@ -321,6 +321,8 @@ export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
    * rather than silently doing nothing (UXR-Q4; `App.handleChangeSetDecide` does exactly this).
    */
   decideChanges(ids: string[], decision: Decision, source?: "card" | "editor"): string[] | null;
+  /** Which of `ids` this buffer still carries as pending changes, saved or not. */
+  pendingChanges(ids: string[]): string[];
   /**
    * Runs J2's `[Save As…]` for this document: raises the save panel, refuses a destination outside
    * the project, writes the live buffer there and carries the document's history with it. Resolves
@@ -760,6 +762,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         viewRef.current.dispatch(spec);
         return decided;
       },
+      pendingChanges: (ids) => viewRef.current
+        ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
+        : [],
       changeGeneration: () => (viewRef.current ? changeGeneration(viewRef.current.state) : null),
       applyDelivery: (content: string, changes: ParsedChange[], generation: string) => {
         if (!viewRef.current) return;

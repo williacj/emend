@@ -4843,10 +4843,31 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     // The card's document is no longer the active one, and it follows all the same.
     await expect(card).toContainText("Resolved");
 
+    // An undo that is never saved leaves the change pending in the open tab only (FR-CMT-7).
+    // The driver keeps settings across tests, so this one puts Autosave back.
+    const setAutosave = async (enabled) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await settings.getByRole("checkbox", { name: "Autosave", exact: true }).setChecked(enabled);
+      await expect(settings.getByRole("status", { name: "Settings save status" })).toHaveText("Settings saved");
+      await settings.getByRole("button", { name: "Close Settings" }).click();
+    };
+    await setAutosave(false);
     await visibleEditor(page).click();
     await page.keyboard.press(`${mod}+z`);
     await expect.poll(linkedDecisions).toEqual(["accept", "accept", null]);
     await expect(card).toContainText("Addressed — pending review.");
+    expect(project.readSaved("other.md")).toBe("Keep it brief.\n");
+    await expect(visibleEditor(page)).toContainText("short");
+
+    await page.getByRole("tab", { name: project.path, exact: true }).click();
+    await card.getByRole("button", { name: "Accept", exact: true }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", "accept"]);
+    await expect(card).toContainText("Resolved");
+    await expect(visibleEditor(page)).toContainText("Keep it brief.");
+    await expect(visibleEditor(page)).not.toContainText("short");
+    await setAutosave(true);
   });
 
   test("one bulk accept decides a delivery spanning two documents, in both (FR-CMT-3/7)", async ({ page }) => {

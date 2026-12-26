@@ -338,6 +338,9 @@ export interface TabbedEditorHandle {
    * of the ids.
    */
   decideChanges(ids: string[], decision: Decision, source?: "card" | "editor"): string[] | null;
+  /** The open document, active or not, whose buffer still carries each of `ids` as a pending
+   * change. An id no open file-backed buffer carries is left out. */
+  documentsHolding(ids: string[]): Record<string, string>;
   /** The active tab's live tracked-change parse generation (UXR-Q4), or `null` when no tab is active
    * or its field is unseeded — the token `App.handleChangeSetDecide` re-checks against the deciding
    * card's own generation before routing, so a decision can never land on a stale/other parse even
@@ -886,6 +889,12 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
         if (activePath === null) return null;
         return editorHandles.current.get(activePath)?.decideChanges(ids, decision, source) ?? null;
       },
+      documentsHolding: (ids) => Object.fromEntries(
+        tabsRef.current.tabs
+          .filter((tab) => !isRecoveredTab(tab))
+          .flatMap((tab) => (editorHandles.current.get(tab.path)?.pendingChanges(ids) ?? [])
+            .map((id) => [id, tab.path])),
+      ),
       changeGeneration: () => {
         const activePath = tabsRef.current.activePath;
         if (activePath === null) return null;
