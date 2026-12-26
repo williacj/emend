@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const TAURI_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-tauri');
-// The only sources the policy may name: a quoted keyword, nonce or hash, or an inline `data:` URL. Anything else is, or
-// could be, a network origin, so a check for the network ones would miss a spelling.
-const LOCAL_SOURCE = /^(?:'[^']+'|data:)$/i;
+// The only sources the policy may name. Anything else is a network origin or could let one in, so a check for the
+// network ones would miss a spelling.
+const LOCAL_SOURCE = /^(?:'self'|'none'|'unsafe-inline'|data:)$/i;
 const PLATFORM_CONFIGS = ['tauri.windows.conf.json', 'tauri.macos.conf.json'];
 
 const readConfig = (name) => JSON.parse(readFileSync(join(TAURI_DIR, name), 'utf8'));
@@ -49,6 +49,11 @@ function networkOriginViolations(csp) {
   return found;
 }
 
+// A directive the policy does not name falls back to default-src. With no default-src it admits every origin.
+function missingFallbackViolations(csp) {
+  return sourcesOf(parseCsp(csp), 'default-src').length > 0 ? [] : ['default-src is not set'];
+}
+
 // A platform override that sets a policy must confine connect-src to 'self'; it falls back to default-src as a
 // browser does, and a policy with neither leaves connect-src unrestricted.
 function platformConnectSrcViolations(csp) {
@@ -69,7 +74,9 @@ test('production csp admits no network origin in any directive (TD-9)', () => {
   assert.equal(typeof productionCsp(readConfig('tauri.conf.json')), 'string', 'tauri.conf.json must set app.security.csp');
   // A platform config's policy replaces the base one in that platform's production build.
   for (const name of ['tauri.conf.json', ...PLATFORM_CONFIGS]) {
-    assert.deepEqual(networkOriginViolations(productionCsp(readConfig(name)) ?? ''), [], name);
+    const csp = productionCsp(readConfig(name));
+    if (csp === undefined) continue;
+    assert.deepEqual([...missingFallbackViolations(csp), ...networkOriginViolations(csp)], [], name);
   }
 });
 
@@ -103,6 +110,9 @@ test('the csp checks reject an extra connect-src origin and a network origin in 
   for (const scheme of ['http:', 'https:', 'ws:', 'wss:']) {
     assert.deepEqual(networkOriginViolations(`img-src 'self' ${scheme}`), [`img-src admits ${scheme}`]);
   }
+  assert.deepEqual(networkOriginViolations("script-src 'self' 'strict-dynamic'"), ["script-src admits 'strict-dynamic'"]);
+  assert.deepEqual(missingFallbackViolations(good), []);
+  assert.equal(missingFallbackViolations("connect-src 'self'; img-src 'self'").length, 1);
   assert.deepEqual(platformConnectSrcViolations("connect-src 'self' http://localhost:1420"), ['connect-src admits http://localhost:1420']);
   assert.deepEqual(platformConnectSrcViolations('default-src https://a.example'), ['connect-src admits https://a.example']);
 });
