@@ -4693,6 +4693,8 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
   async function deliverToAddressedComment(page) {
     const content = "Hello brave world, and cheerful clouds today.\n";
     project = createFixtureProject(content);
+    // Present before the project opens, so the app never sees it as a file that just appeared.
+    project.addFile("other.md", "Keep it short.\n");
     await createComment(
       project.root,
       project.path,
@@ -4828,17 +4830,7 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
   }) => {
     const card = await deliverToAddressedComment(page);
     // The same run also changes a second document.
-    project.addFile("notes.md", "Keep it short.\n");
-    const [thread] = await loadCommentThreads(project.root, project.path);
-    await proposeChanges(
-      project.root,
-      "notes.md",
-      "Keep it short.\n",
-      [{ range: { offset: 8, length: 5 }, replacement: "brief" }],
-      "Matched the notes.",
-      undefined,
-      thread.targeting_run_ids[0],
-    );
+    await deliverToOtherDocument();
     await expect.poll(linkedDecisions).toEqual([null, null, null]);
 
     await card.getByRole("button", { name: "Accept both" }).click();
@@ -4846,7 +4838,102 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await card.getByRole("button", { name: "Accept", exact: true }).click();
 
     await expect.poll(linkedDecisions).toEqual(["accept", "accept", "accept"]);
-    await expect.poll(() => readFileSync(join(project.root, "notes.md"), "utf8")).toBe("Keep it brief.\n");
+    await expect.poll(() => project.readSaved("other.md")).toBe("Keep it brief.\n");
+    // The card's document is no longer the active one, and it follows all the same.
+    await expect(card).toContainText("Resolved");
+
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+z`);
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", null]);
+    await expect(card).toContainText("Addressed — pending review.");
+  });
+
+  /** A second document changed by the run that addressed the comment. */
+  async function deliverToOtherDocument() {
+    const [thread] = await loadCommentThreads(project.root, project.path);
+    await proposeChanges(
+      project.root,
+      "other.md",
+      "Keep it short.\n",
+      [{ range: { offset: 8, length: 5 }, replacement: "brief" }],
+      "Matched the notes.",
+      undefined,
+      thread.targeting_run_ids[0],
+    );
+  }
+
+  test("a rejection in another document reopens the comment card there and offers a retry (FR-CMT-3)", async ({
+    page,
+  }) => {
+    const card = await deliverToAddressedComment(page);
+    await deliverToOtherDocument();
+    await card.getByRole("button", { name: "Accept both" }).click();
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", null]);
+
+    // The card catches up with the first two before it offers only the third.
+    await expect(card.getByRole("button", { name: "Accept both" })).toHaveCount(0);
+    await card.getByRole("button", { name: "Reject", exact: true }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", "reject"]);
+    await expect.poll(() => project.readSaved("other.md")).toBe("Keep it short.\n");
+    await expect(card.getByRole("button", { name: "Try again — add guidance…" })).toHaveCount(0);
+    await expect(card).toContainText("Resolved");
+  });
+
+  test("rejecting the only change, delivered into another document, reopens the comment card (FR-CMT-3)", async ({
+    page,
+  }) => {
+    const content = "Hello brave world.\n";
+    project = createFixtureProject(content);
+    project.addFile("other.md", "Keep it short.\n");
+    await createComment(project.root, project.path, "reviewer", "Prefer stronger adjectives here.", null, 0);
+    await openDoc(page);
+    const card = page
+      .locator('[data-card-kind="comment"]')
+      .filter({ hasText: "Prefer stronger adjectives here." });
+    await card.getByRole("button", { name: "Address with AI" }).click();
+    await expect
+      .poll(async () => {
+        const [thread] = await loadCommentThreads(project.root, project.path);
+        return thread.targeting_run_ids.length === 1 && thread.pending_run === null;
+      })
+      .toBe(true);
+    await deliverToOtherDocument();
+    await expect(card).toContainText("Addressed — pending review.");
+
+    await card.getByRole("button", { name: "Reject", exact: true }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["reject"]);
+    await expect.poll(() => project.readSaved("other.md")).toBe("Keep it short.\n");
+    await expect(card).toContainText("Reopened");
+    await expect(card.getByRole("button", { name: "Try again — add guidance…" })).toBeVisible();
+  });
+
+  test("discarding an unsaved decision returns the linked changes to pending (FR-CMT-7)", async ({
+    page,
+  }) => {
+    const card = await deliverToAddressedComment(page);
+    // The driver keeps settings across tests, so this one puts Autosave back.
+    const setAutosave = async (enabled) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await settings.getByRole("checkbox", { name: "Autosave", exact: true }).setChecked(enabled);
+      await expect(settings.getByRole("status", { name: "Settings save status" })).toHaveText("Settings saved");
+      await settings.getByRole("button", { name: "Close Settings" }).click();
+    };
+    await setAutosave(false);
+    await card.getByRole("button", { name: "Accept both" }).click();
+    await expect(card).toContainText("Resolved");
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept"]);
+
+    await page.getByRole("button", { name: `Close ${project.path}`, exact: true }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Discard", exact: true }).click();
+
+    await expect(page.getByRole("tab", { name: project.path, exact: true })).toHaveCount(0);
+    expect(project.readSaved()).toContain("{~~brave~>bold~~}");
+    await expect.poll(linkedDecisions).toEqual([null, null]);
+    await expect(card).toContainText("Addressed — pending review.");
+    await setAutosave(true);
   });
 
   test("a failed run observed through /run_state clears its addressed thread (#1812/#1826)", async ({
@@ -7262,7 +7349,7 @@ test("J7 keeps a real pending permission discoverable when Changes filters out i
     const stillPending = await driver.post("permission_state").catch(() => ({ runId: null }));
     if (stillPending.runId) {
       await driver.post("stop_run", { runId: stillPending.runId }).catch(() => {});
-      await expect.poll(async () => (await driver.post("run_state")).active).toBeNull().catch(() => {});
+      await waitUntilRunStops(driver);
     }
     await driver.close();
     await replacementProject.cleanup(page);
@@ -7341,7 +7428,7 @@ async function assertNarrowPendingPermission(page, reportedPlatform) {
     const pending = await driver.post("permission_state").catch(() => ({ runId: null }));
     if (pending.runId) {
       await driver.post("stop_run", { runId: pending.runId }).catch(() => {});
-      await expect.poll(async () => (await driver.post("run_state")).active).toBeNull().catch(() => {});
+      await waitUntilRunStops(driver);
     }
     await driver.close();
     await project.cleanup(page);
@@ -7444,7 +7531,7 @@ async function assertCompactPendingPermission(page, reportedPlatform) {
     const pending = await driver.post("permission_state").catch(() => ({ runId: null }));
     if (pending.runId) {
       await driver.post("stop_run", { runId: pending.runId }).catch(() => {});
-      await expect.poll(async () => (await driver.post("run_state")).active).toBeNull().catch(() => {});
+      await waitUntilRunStops(driver);
     }
     await driver.close();
     await project.cleanup(page);
@@ -7561,11 +7648,20 @@ test("#2540 threshold arrival keeps the focused format action in place", async (
   } finally {
     const run = await driver.post("run_state").catch(() => ({ active: null }));
     if (run.active?.id) await driver.post("stop_run", { runId: run.active.id }).catch(() => {});
-    await expect.poll(async () => (await driver.post("run_state")).active).toBeNull().catch(() => {});
+    await waitUntilRunStops(driver);
     await driver.close();
     await project.cleanup(page);
   }
 });
+
+/** Best-effort teardown wait. A stopped run stays in the driver's `active` slot, so this waits on
+ * its phase: waiting for the slot to empty never succeeds and spends the test's time budget. */
+async function waitUntilRunStops(driver) {
+  await expect
+    .poll(async () => (await driver.post("run_state")).active?.phase.phase)
+    .not.toBe("running")
+    .catch(() => {});
+}
 
 test("J7 script approval reuses changed arguments through the real callback (#2399)", async ({ page }) => {
   const project = createFixtureProject("# Protected script draft\n");

@@ -156,28 +156,73 @@ pub fn standing_changes(
         .documents()
         .map_err(|error| CommandError::Io(error.to_string()))?;
     for (id, path) in documents {
-        let records: Vec<ChangeRecord> = store
-            .fold_changes(id)
-            .map_err(|error| CommandError::Io(error.to_string()))?
-            .changes
-            .into_values()
-            .collect();
+        let records = change_records(&store, id)?;
         if !records.iter().any(|record| change_ids.contains(&record.id)) {
             continue;
         }
-        let confined = confine(Path::new(&root), &path)?;
-        let content = match std::fs::read_to_string(confined) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(CommandError::Io(error.to_string())),
-        };
-        for change in parse_changes_with_records(&content, &path, &records) {
-            if change_ids.contains(&change.id) {
-                standing.insert(change.id, path.clone());
+        for pending in pending_ids(&root, &path, &records)? {
+            if change_ids.contains(&pending) {
+                standing.insert(pending, path.clone());
             }
         }
     }
     Ok(standing)
+}
+
+/// Returns to undecided every comment-linked change that `path`'s saved text still carries as
+/// pending. The caller's buffer now holds that text, so a decision recorded over it was thrown away
+/// unsaved (FR-CMT-7). Returns whether any thread changed.
+#[tauri::command]
+pub fn reconcile_change_decisions(
+    root: String,
+    path: String,
+    author: String,
+    timestamp: i64,
+) -> Result<bool, CommandError> {
+    let store = SidecarStore::new(&root);
+    let document = store
+        .documents()
+        .map_err(|error| CommandError::Io(error.to_string()))?
+        .into_iter()
+        .find(|(_, mapped)| *mapped == path);
+    let Some((id, path)) = document else {
+        return Ok(false);
+    };
+    let records = change_records(&store, id)?;
+    if records.is_empty() {
+        return Ok(false);
+    }
+    let pending = pending_ids(&root, &path, &records)?;
+    store
+        .record_change_decisions(&pending, None, &author, timestamp)
+        .map_err(|error| CommandError::Io(error.to_string()))
+}
+
+fn change_records(store: &SidecarStore, id: Uuid) -> Result<Vec<ChangeRecord>, CommandError> {
+    Ok(store
+        .fold_changes(id)
+        .map_err(|error| CommandError::Io(error.to_string()))?
+        .changes
+        .into_values()
+        .collect())
+}
+
+/// The ids of the pending changes in `path`'s saved text; none when the file is gone.
+fn pending_ids(
+    root: &str,
+    path: &str,
+    records: &[ChangeRecord],
+) -> Result<Vec<String>, CommandError> {
+    let confined = confine(Path::new(root), path)?;
+    let content = match std::fs::read_to_string(confined) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(CommandError::Io(error.to_string())),
+    };
+    Ok(parse_changes_with_records(&content, path, records)
+        .into_iter()
+        .map(|change| change.id)
+        .collect())
 }
 
 fn parse_changes_with_records(
@@ -625,6 +670,50 @@ mod join_tests {
             standing,
             BTreeMap::from([("chg-pending".to_string(), doc.path.clone())])
         );
+    }
+
+    #[test]
+    fn a_decision_the_saved_text_does_not_show_is_returned_to_undecided() {
+        use crate::commands::comments::{create_comment, link_changes};
+        use crate::store::comments::LinkedChangeDecision;
+
+        let content = "Hi {++there++}!";
+        let (_dir, doc) = project(content);
+        store(&doc, &[record_for("chg-pending", content, "{++there++}")]);
+        create_comment(
+            doc.root.clone(),
+            doc.path.clone(),
+            "you".into(),
+            "Greet them.".into(),
+            None,
+            0,
+        )
+        .unwrap();
+        let store = SidecarStore::new(&doc.root);
+        let thread = || {
+            let (id, _) = store.documents().unwrap().remove(0);
+            let threads = store.fold_comments(id).unwrap().threads;
+            threads.into_values().next().unwrap()
+        };
+        link_changes(
+            doc.root.clone(),
+            doc.path.clone(),
+            thread().id,
+            "agent".into(),
+            1,
+            vec!["chg-pending".into()],
+        )
+        .unwrap();
+        let accept = Some(LinkedChangeDecision::Accept);
+        store
+            .record_change_decisions(&["chg-pending".into()], accept, "you", 2)
+            .unwrap();
+        assert!(thread().resolved);
+
+        reconcile_change_decisions(doc.root.clone(), doc.path.clone(), "you".into(), 3).unwrap();
+
+        assert!(!thread().resolved);
+        assert_eq!(thread().linked_changes[0].decision, None);
     }
 
     #[test]

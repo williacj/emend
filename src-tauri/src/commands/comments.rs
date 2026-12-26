@@ -1677,9 +1677,8 @@ pub fn record_change_decisions(
     author: String,
     timestamp: i64,
 ) -> Result<(), CommandError> {
-    SidecarStore::new(&root)
-        .record_change_decisions(&change_ids, decision, &author, timestamp)
-        .map_err(Into::into)
+    SidecarStore::new(&root).record_change_decisions(&change_ids, decision, &author, timestamp)?;
+    Ok(())
 }
 
 /// Manually resolves `thread_id` (the "resolve" action on an open thread; auto-resolve from

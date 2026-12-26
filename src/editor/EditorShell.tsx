@@ -207,6 +207,8 @@ export interface EditorShellProps {
   onChangesReversed?: (ids: string[]) => void;
   /** See `DocumentSurface`'s own option. */
   onChangeOutcomes?: (ids: string[], decision: Decision | null) => void;
+  /** `[Reload]` replaced the buffer with the disk's text, discarding what it held. */
+  onBufferReloaded?: () => void;
   /** See `CommentPopover`'s `onDecideInDocument`. */
   onDecideInDocument?: import("./CommentPopover").CommentPopoverProps["onDecideInDocument"];
   /**
@@ -439,6 +441,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     onChangesDecided,
     onChangesReversed,
     onChangeOutcomes,
+    onBufferReloaded,
     onDecideInDocument,
     onChangeGenerationChange,
     onQuoteSelection,
@@ -1665,6 +1668,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     divergenceUndecidedRef.current = false;
     updateExternalChange(null);
     setComparing(false);
+    onBufferReloaded?.();
     void attemptRecoveryWrite(diskContent, false);
   };
 

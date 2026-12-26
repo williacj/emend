@@ -177,7 +177,9 @@ export interface TabbedEditorProps {
   onChangesReversed?: (ids: string[]) => void;
   /** See `DocumentSurface`'s own option. Reported by every tab: a comment's state follows its
    * changes wherever they are decided. */
-  onChangeOutcomes?: (ids: string[], decision: Decision | null) => void;
+  onChangeOutcomes?: (ids: string[], decision: Decision | null) => void | Promise<void>;
+  /** A buffer holds `path`'s saved text again: freshly read, reloaded, or left by a discard. */
+  onDiskTextAdopted?: (path: string) => void | Promise<void>;
   /** See `CommentPopover`'s own prop. */
   onDecideInDocument?: import("./CommentPopover").CommentPopoverProps["onDecideInDocument"];
   /**
@@ -495,6 +497,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     onChangesDecided,
     onChangesReversed,
     onChangeOutcomes,
+    onDiskTextAdopted,
     onDecideInDocument,
     onQuoteSelection,
     onTriageTargetChange,
@@ -654,6 +657,29 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
   const sessionSaveRef = useRef(Promise.resolve());
   const lastPersistedSession = useRef<SessionPayload | null>(null);
   const stagedDecisions = useRef(new Map<string, StagedDecision>());
+  // What each tab's buffer has decided, against what it had decided when it last matched disk, so
+  // that throwing the buffer away can take the difference back.
+  const bufferDecisions = useRef(
+    new Map<string, Map<string, { saved: Decision | null; now: Decision | null }>>(),
+  );
+  const noteOutcomes = (path: string, ids: string[], decision: Decision | null) => {
+    const noted = bufferDecisions.current.get(path) ?? new Map();
+    bufferDecisions.current.set(path, noted);
+    for (const id of ids) noted.set(id, { saved: noted.get(id)?.saved ?? null, now: decision });
+    void onChangeOutcomes?.(ids, decision);
+  };
+  const noteClean = (path: string) => {
+    for (const entry of bufferDecisions.current.get(path)?.values() ?? []) entry.saved = entry.now;
+  };
+  /** Records what `path`'s buffer had not saved as discarded (`"saved"`), or standing (`"now"`). */
+  const recordBufferDecisions = async (path: string, as: "saved" | "now") => {
+    const unsaved = [...(bufferDecisions.current.get(path) ?? [])]
+      .filter(([, entry]) => entry.saved !== entry.now);
+    await Promise.all(unsaved.map(([id, entry]) => onChangeOutcomes?.([id], entry[as])));
+  };
+  const discardBufferDecisions = async (path: string) => {
+    await Promise.all([recordBufferDecisions(path, "saved"), onDiskTextAdopted?.(path)]);
+  };
   const closeAttemptGeneration = useRef(0);
   // The request whose session read has not settled yet. The tab-reporting effect must still feed
   // owner state and D21 protection during this window; only a session write is unsafe because it
@@ -1463,12 +1489,18 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
         throw { kind: "SessionProofUnusable", message: "Emend could not confirm every untitled buffer was stored exactly" };
       }
       lastPersistedSession.current = receipt.session;
+      const discarded = [...stagedDecisions.current]
+        .flatMap(([path, decision]) => (decision === "discard-recorded" ? [path] : []));
+      // Written before the window goes, since nothing runs after it.
+      if (discarded.length > 0) await Promise.all(discarded.map(discardBufferDecisions));
       stagedDecisions.current.clear();
       quittingRef.current = false;
       setSessionFailure(null);
       try {
         await closeWindow();
       } catch (closeError: unknown) {
+        // The window stayed, and so did the discarded buffers with their decisions.
+        await Promise.all(discarded.map((path) => recordBufferDecisions(path, "now")));
         // The session is committed; only the window refused to close. Letting this fall into the
         // catch below would raise the write-failure dialog, telling the author no new session was
         // committed when one was — and pointing them at an older session that will not reopen
@@ -1641,6 +1673,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     editorHandles.current.delete(path);
     refCallbacks.current.delete(path);
     paneMounts.current.delete(path);
+    bufferDecisions.current.delete(path);
     // Drop the closed tab's tracked parse generation too (symmetric with the handle/ref cleanup) —
     // a reopened tab remounts and reseeds its own, so a lingering entry could only ever mislead.
     setGenerations(without(path));
@@ -2039,6 +2072,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       setGuardQueue((queue) => queue.slice(1));
       return;
     }
+    if (action === "discard") void discardBufferDecisions(guardPath);
     closeTabNow(guardPath);
     setGuardQueue((queue) => queue.slice(1));
   };
@@ -2121,9 +2155,12 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 revealMarkupAtCursor={revealMarkupAtCursor}
                 externalChangePollMs={externalChangePollMs}
                 missing={missingPaths.has(tab.path)}
-                onDirtyChange={(dirty) =>
-                  setTabs((current) => setTabDirty(current, tab.path, dirty))
-                }
+                onDirtyChange={(dirty) => {
+                  if (!dirty) noteClean(tab.path);
+                  setTabs((current) => setTabDirty(current, tab.path, dirty));
+                }}
+                onChangeOutcomes={(ids, decision) => noteOutcomes(tab.path, ids, decision)}
+                onBufferReloaded={() => void discardBufferDecisions(tab.path)}
                 onSaveStateChange={(state) => recordSaveState(tab.path, state)}
                 onExternalChangeSaveBlocked={() => {
                   quittingRef.current = false;
@@ -2184,6 +2221,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                   rollbackPaths.current.delete(tab.path);
                   restoredCleanPaths.current.delete(tab.path);
                   restoredDirtyPaths.current.delete(tab.path);
+                  if (!restoredContentRef.current.has(tab.path)) void onDiskTextAdopted?.(tab.path);
                   if (tabsRef.current.activePath === tab.path) {
                     onConfirmedActivePathChange?.(tab.path);
                   }
@@ -2244,6 +2282,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                   }
                 }}
                 onDirtyChange={(dirty) => {
+                  if (!dirty) noteClean(tab.path);
                   if (dirty) restoredCleanPaths.current.delete(tab.path);
                   setTabs((current) => setTabDirty(current, tab.path, dirty));
                 }}
@@ -2251,7 +2290,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 onError={onError}
                 onChangesDecided={tab.path === tabs.activePath ? onChangesDecided : undefined}
                 onChangesReversed={tab.path === tabs.activePath ? onChangesReversed : undefined}
-                onChangeOutcomes={onChangeOutcomes}
+                onChangeOutcomes={(ids, decision) => noteOutcomes(tab.path, ids, decision)}
+                onBufferReloaded={() => void discardBufferDecisions(tab.path)}
                 onDecideInDocument={tab.path === tabs.activePath ? onDecideInDocument : undefined}
                 onQuoteSelection={
                   tab.path === tabs.activePath && onQuoteSelection

@@ -8,6 +8,7 @@ import { isMac } from "../editor/keymap";
 import {
   BatchAddressStatus,
   BatchAddressTrigger,
+  loadCommentThreads,
   unrunBatch,
   type Anchor,
   type BatchAddressOutcome,
@@ -567,6 +568,8 @@ export interface TimelinePanelProps {
   onFocusPathlessCommentChange?: (root: string, docId: string, changeId: string) => boolean;
   /** Enacts a comment card's accept or reject in its document's text. */
   onDecideInDocument?: import("../editor/CommentPopover").CommentPopoverProps["onDecideInDocument"];
+  /** Bumped by the owner when thread state may have changed behind any document's comment cards. */
+  commentRevision?: number;
   /**
    * Cards the owner wants appended to the stream — how an agent-originated card (the change-set
    * card a `propose_changes` delivery raises, #346, or the document-birth card a `create_document`
@@ -940,6 +943,7 @@ export function TimelinePanel({
   onFocusCommentChange,
   onFocusPathlessCommentChange,
   onDecideInDocument,
+  commentRevision = 0,
   incomingCards,
   persistedIncomingCards,
   runRevealRequest,
@@ -1609,6 +1613,28 @@ export function TimelinePanel({
   });
   commentContextRef.current = { cards, threads, root, commentPath, author, commentNow, handleThreadsChange };
   const concludingLostAddressRunIds = useRef(new Set<string>());
+
+  // A decision made in one document changes a thread held by another, whose card may be inactive.
+  // Every document with a card here is re-read, the active one included: it can stop being active
+  // while the owner's own re-read is still in flight.
+  useEffect(() => {
+    if (commentRevision === 0) return;
+    const { cards: currentCards, root: currentRoot } = commentContextRef.current;
+    if (!currentRoot) return;
+    const paths = new Set(currentCards.flatMap((card) =>
+      card.kind === "comment" && card.docId === undefined && card.root === currentRoot ? [card.path] : []));
+    let cancelled = false;
+    for (const path of paths) {
+      void loadCommentThreads(currentRoot, path).then((latest) => {
+        if (cancelled) return;
+        setCards((prev) =>
+          foldCommentThreads(prev, latest, currentRoot, { kind: "path", path }, { mint: false }));
+      }).catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [commentRevision]);
 
   // issue #1381, ux-design.md §2's last three exit-table rows: a run that ends *without delivering*
   // (stopped from the run card, or failed/crashed) must clear `pending_run` on every thread it was

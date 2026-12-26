@@ -25,7 +25,9 @@ use emend_lib::commands::agent::{
     create_document_direct_observing, propose_changes_direct_observing, spawn_claude_run,
     start_run_on, CommandError as AgentCommandError, DELIVERY_EVENT, DOCUMENT_BIRTH_EVENT,
 };
-use emend_lib::commands::changes::{parse_changes, parse_changes_by_id, standing_changes, DocRef};
+use emend_lib::commands::changes::{
+    parse_changes, parse_changes_by_id, reconcile_change_decisions, standing_changes, DocRef,
+};
 use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
 use emend_lib::commands::diagnostics::{report_render_failure_on, RenderFailureDiagnosticInput};
 use emend_lib::commands::document::{
@@ -1488,6 +1490,15 @@ struct StandingChangesArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ReconcileDecisionsArgs {
+    root: String,
+    path: String,
+    author: String,
+    timestamp: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RecordChangeDecisionsArgs {
     root: String,
     change_ids: Vec<String>,
@@ -2098,6 +2109,9 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         "/parse_changes" => run(body, |a: ParseChangesArgs| parse_changes(a.doc, a.content)),
         "/standing_changes" => run(body, |a: StandingChangesArgs| {
             standing_changes(a.root, a.change_ids)
+        }),
+        "/reconcile_change_decisions" => run(body, |a: ReconcileDecisionsArgs| {
+            reconcile_change_decisions(a.root, a.path, a.author, a.timestamp)
         }),
         "/parse_changes_by_id" => run(body, |a: IdContentArgs| {
             parse_changes_by_id(a.root, a.doc_id, a.content)

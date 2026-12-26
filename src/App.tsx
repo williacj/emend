@@ -29,7 +29,7 @@ import {
 import type { DeliveryTarget } from "./editor/TabbedEditor";
 import { DocumentSaveStatus, type DocumentSaveState } from "./editor/DocumentSaveStatus";
 import type { DocumentStatusBarPlatform } from "./editor/DocumentStatusBar";
-import { parseChanges, standingChanges } from "./editor/ipc";
+import { parseChanges, reconcileChangeDecisions, standingChanges } from "./editor/ipc";
 import type { DecisionSource } from "./editor/trackedChanges";
 import { isMac } from "./editor/keymap";
 import { CommentCard } from "./timeline/CommentCard";
@@ -1016,10 +1016,14 @@ function AuthorWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, activeCommentKey]);
 
+  const [commentRevision, setCommentRevision] = useState(0);
+
   // Re-reads the active document's threads after the backend changed them on its own. Unlike the
   // load above it never clears first, so the cards on screen stay put until the new set arrives.
   const refreshCommentThreadsRef = useRef<() => void>(() => {});
   refreshCommentThreadsRef.current = () => {
+    // The timeline keeps cards for documents that are not active, and they follow too.
+    setCommentRevision((revision) => revision + 1);
     if (!project || activeCommentOwner?.kind !== "path") return;
     const key = activeCommentKey;
     void loadCommentThreads(project, activeCommentOwner.path).then((threads) => {
@@ -1039,15 +1043,30 @@ function AuthorWorkspace({
   // undoes.
   const decisionRecords = useRef<Promise<void>>(Promise.resolve());
 
-  /** Every accept, reject and undo made in a document's text, from any control (FR-CMT-3/7). */
-  function handleChangeOutcomes(changeIds: string[], decision: LinkedChangeDecision | null) {
-    if (!project) return;
+  /** `record` resolving `false` says no thread changed, so there is nothing to re-read. */
+  function recordDecisions(record: (root: string, timestamp: number) => Promise<void | boolean>) {
+    if (!project) return Promise.resolve();
     const root = project;
     const timestamp = commentNow?.() ?? Date.now();
     decisionRecords.current = decisionRecords.current
-      .then(() => recordChangeDecisions(root, changeIds, decision, "you", timestamp))
-      .then(() => refreshCommentThreadsRef.current())
+      .then(() => record(root, timestamp))
+      .then((changed) => {
+        if (changed !== false) refreshCommentThreadsRef.current();
+      })
       .catch((error) => setUserAppStatus(errorDetail(error, "Could not update the linked comment.")));
+    return decisionRecords.current;
+  }
+
+  /** Every accept, reject and undo made in a document's text, from any control (FR-CMT-3/7). */
+  function handleChangeOutcomes(changeIds: string[], decision: LinkedChangeDecision | null) {
+    return recordDecisions((root, timestamp) =>
+      recordChangeDecisions(root, changeIds, decision, "you", timestamp));
+  }
+
+  /** A buffer took `path`'s saved text, so what that text still carries is undecided. */
+  function handleDiskTextAdopted(path: string) {
+    return recordDecisions((root, timestamp) =>
+      reconcileChangeDecisions(root, path, "you", timestamp));
   }
 
   /** A comment card's accept or reject, enacted in the text of the document that is now active. */
@@ -1545,6 +1564,7 @@ function AuthorWorkspace({
               onChangesDecided={handleChangesDecided}
               onChangesReversed={handleChangesReversed}
               onChangeOutcomes={handleChangeOutcomes}
+              onDiskTextAdopted={handleDiskTextAdopted}
               onDecideInDocument={handleDecideInDocument}
               onQuoteSelection={setPendingQuote}
               onTriageTargetChange={setTriageTarget}
@@ -1637,6 +1657,7 @@ function AuthorWorkspace({
           onCommentRunLink={recordCommentRunLink}
           onChangeSetDecide={handleChangeSetDecide}
           onDecideInDocument={handleDecideInDocument}
+          commentRevision={commentRevision}
           decidedChangeIds={lastDecidedChanges.ids}
           decidedChangeSource={lastDecidedChanges.source}
           reversedChangeIds={lastReversedChangeIds}

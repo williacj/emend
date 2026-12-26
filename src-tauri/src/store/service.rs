@@ -697,14 +697,16 @@ impl SidecarStore {
 
     /// Records what the user did to tracked changes on every comment thread that links one of
     /// them: `Some` for an accept or reject, `None` for an undone decision (FR-CMT-3/7). A change
-    /// no thread links, or one already in the asked state, appends nothing.
+    /// no thread links, or one already in the asked state, appends nothing. Returns whether any
+    /// thread changed.
     pub fn record_change_decisions(
         &self,
         change_ids: &[String],
         decision: Option<LinkedChangeDecision>,
         author: &str,
         timestamp: i64,
-    ) -> Result<(), SidecarError> {
+    ) -> Result<bool, SidecarError> {
+        let mut changed = false;
         let transaction = self.comment_transaction();
         for doc_id in self.comment_doc_ids()? {
             for thread in transaction.fold_comments(doc_id)?.threads.into_values() {
@@ -735,10 +737,11 @@ impl SidecarStore {
                         },
                     )?;
                     next += 1;
+                    changed = true;
                 }
             }
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Every document `docs.json` maps, as its id and project-relative path.
