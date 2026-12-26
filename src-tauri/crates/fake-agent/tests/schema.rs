@@ -6,26 +6,26 @@ use std::path::{Path, PathBuf};
 use fake_agent::{Scenario, Step};
 use provider_contract::Schema;
 
-/// Every file under `dir`, at any depth, so that no scenario can be left unchecked. Dot-files
-/// (such as macOS `.DS_Store`) are not scenarios.
+/// Every file under `dir`, at any depth and whatever its name, so that no scenario can be left
+/// unchecked.
 fn scenario_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).expect("scenario directory is readable") {
         let path = entry.expect("scenario directory entry is readable").path();
-        if path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with('.'))
-        {
-            continue;
-        }
         if path.is_dir() {
             files.extend(scenario_files(&path));
-        } else {
+        } else if !is_finder_metadata(&path) {
             files.push(path);
         }
     }
     files.sort();
     files
+}
+
+/// macOS writes `.DS_Store` into folders it has shown. It is passed over only while it does not
+/// parse as a scenario.
+fn is_finder_metadata(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == ".DS_Store") && Scenario::from_path(path).is_err()
 }
 
 /// Why `step` breaks the provider contract, or `None` if it does not. Only `emit` and `mcp_call`
@@ -84,26 +84,62 @@ fn contract_failures(label: &str, scenario: &Scenario) -> Vec<String> {
     }
 }
 
+/// What is wrong with every scenario under `dir`, each labelled by its path within it.
+fn folder_failures(dir: &Path) -> Vec<String> {
+    let files = scenario_files(dir);
+    assert!(!files.is_empty(), "no scenarios found in {}", dir.display());
+
+    files
+        .iter()
+        .flat_map(|path| {
+            let label = path.strip_prefix(dir).unwrap().display().to_string();
+            let scenario =
+                Scenario::from_path(path).unwrap_or_else(|error| panic!("{label}: {error}"));
+            contract_failures(&label, &scenario)
+        })
+        .collect()
+}
+
 /// Every `emit` and `mcp_call` step of every scenario in the folder must satisfy the published
 /// provider contract, unless the scenario is marked as a deliberate violation. All failures are
 /// reported together.
 #[test]
 fn every_shipped_scenario_is_contract_valid_or_marked_as_violating() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios");
-    let files = scenario_files(&dir);
-    assert!(!files.is_empty(), "no scenarios found in {}", dir.display());
-
-    let failures: Vec<String> = files
-        .iter()
-        .flat_map(|path| {
-            let label = path.strip_prefix(&dir).unwrap().display().to_string();
-            let scenario =
-                Scenario::from_path(path).unwrap_or_else(|error| panic!("{label}: {error}"));
-            contract_failures(&label, &scenario)
-        })
-        .collect();
-
+    let failures = folder_failures(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios"));
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// A leading dot exempts nothing: a scenario in a dot-file or a dot-directory is checked like
+/// any other. The one file passed over is a `.DS_Store` that is not a scenario.
+#[test]
+fn a_scenario_whose_path_begins_with_a_dot_is_still_checked() {
+    let dir = std::env::temp_dir().join(format!("fake-agent-schema-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+    let write = |name: &str, text: String| std::fs::write(dir.join(name), text).unwrap();
+    let scenario = |step: &str| format!(r#"{{ "name": "t", "steps": [{step}] }}"#);
+    write(".result.json", scenario(INVALID_RESULT));
+    write(".hidden/mcp.json", scenario(INVALID_MCP_CALL));
+    write(
+        ".marked.json",
+        format!(
+            r#"{{ "name": "t", "steps": [{VALID_EVENT}],
+                "contract_violation": {{ "misbehaviour": "malformed_output", "steps": [0] }} }}"#
+        ),
+    );
+    write(".DS_Store", "\0\0\0\u{1}Bud1".to_string());
+
+    let failures = folder_failures(&dir);
+    write(".hidden/.DS_Store", scenario(INVALID_RESULT));
+    let with_a_scenario_named_ds_store = folder_failures(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(failures.len(), 3, "{failures:?}");
+    assert_eq!(
+        with_a_scenario_named_ds_store.len(),
+        4,
+        "{with_a_scenario_named_ds_store:?}"
+    );
 }
 
 /// The contract has teeth: a plausible-but-wrong event is rejected. Without this,
