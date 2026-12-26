@@ -1,56 +1,35 @@
-ABOUTME: The project layer over the ste skill's word list: protected terms that keep one form and
-one meaning, and the rulings that override a general substitution.
+ABOUTME: The project layer over the ste skill's word list: Emend's protected terms, which keep one
+form and one meaning, each cited to the document that defines it.
 
-# Project terms and rulings — Rigger
+# Project terms — Emend
 
 This file is the project layer over `word-substitutions.md`. If the two disagree, this file
-wins. A protected term keeps its listed form and its one meaning in every Rigger document; the
-general substitution for that word does not apply to it.
+wins. A protected term keeps its listed form and its one meaning in every Emend document. The
+general substitution for that word does not apply to it, and no synonym replaces it.
 
-## Protected technical terms
+The cited entry owns the meaning, and this table only restates it. D# and FR-* entries are in
+`docs/functional-spec.md`, TD-# entries are in `docs/tech-design.md`, and J# journeys are in
+`docs/ux-design.md`.
 
-| Term | The one meaning |
-|---|---|
-| verify, verify-by-execution | prove a claim with a command's output, never by reasoning (the Triage discipline). For ordinary assurance in prose, use "make sure that". |
-| validate, validation | the engine's startup examination of the config, which refuses an incoherent config |
-| execution, Execution Kind | the routing fact on a card (product constant); also the "verify-by-execution" term above |
-| terminal, terminalize | convert a fatal into an ordered authority sweep and a lifecycle close (DH-39); a terminal outcome leaves the pull set |
-| retain | keep durable state across a process exit (sentinel, outbox, holder) |
-| activate, activation epoch | the operator-controlled start of the serialized finalization lane (DH-46) |
-| confirm | prove that a remote write landed before the engine advances local state (the outbox publisher) |
-| required, required core, requiredCheck | contract vocabulary: a key or check the consumer must supply |
-| proceed | a card's authorized continuation after a disposition (DH-30) |
-| escalate | route a card to the escalation lane (`engineReview`). Do not use "bubble", "park", or "forward" for this action. |
-| disposition | the owner's recorded answer over an exact head: ratified or rejected |
-| attempt, attempt bound (noun) | one counted dispatch of an escalation-lane role, and its per-card limit (DH-29/DH-36). The verb stays "try". |
-| lease, holder, occupant | three different coordination authorities; never synonyms for each other |
-| marker | the judge's SHA-bound verdict file |
-| sentinel | a durable cross-process request file (shutdown, breaker) |
-| settle | active work runs to its ordinary completion |
-| sweep | the engine's bounded release of the authorities it owns |
-| drain | the pool becomes empty under ordinary completion |
+## Protected terms
 
-## Modal ruling
-
-- **may** is retained with exactly one meaning: *is authorized to*. Authority allocation is this
-  project's subject; "can" does not carry it.
-- **can** = capability. **must** = requirement. **will** = future. Never should, would, could,
-  might.
-
-## Classification ruling
-
-- Rigger's spec and reference documents are descriptive text (25-word limit). In prose, write
-  engine behavior with the engine or the named role as the subject: "The engine sends the final
-  heartbeat."
-- Exception, from blind-reader evidence (2026-08-09): a NUMBERED sequence of engine steps uses
-  verb-initial lines ("1. Send the final heartbeat."), with the actor named once in the lead-in
-  ("The engine performs these steps in order:"). Eight lines that each start "The engine" hide
-  the verbs and defeat scanning; the verb-initial list was the best-comprehended passage in a
-  blind three-version comparison.
-- Imperatives that address the reader are for operator procedures only: start, stop, breaker
-  clearing, lane activation.
-
-## Not prose
-
-DH-# tags, config keys, label literals, semantic stage keys, telemetry event kinds, and CLI
-flags are code identifiers. Keep them exactly as written (see "What NOT to touch" in SKILL.md).
+| Term | The one meaning | Defined in |
+|---|---|---|
+| tracked change | a change to a document that is pending until it is accepted or rejected | `docs/ux-design.md` §2, "Tracked-change states"; D3 |
+| CriticMarkup | the markup that holds pending revisions in the document's source | D27, FR-X-8 |
+| change set | the tracked changes of one agent delivery | `docs/ux-design.md` §2, "Tracked-change states"; J12 |
+| protected document | a document that is open in a tab, is in an active review set, or is a target of the current agent operation. Its protection also persists for the duration of a run, even if its tab closes during the run. It never receives direct agent writes. | D21, FR-AGENT-2 |
+| operation target | a document that the current agent operation targets. By default, it is the active document captured when the request is submitted. | D21, FR-AGENT-2 |
+| review set | the documents of one review, which is a named set of one or more documents | FR-COLLAB-7, J6 |
+| TD-4 sidecar | a record under `.emend/` in a format that TD-4 sets, such as a comment log, a change record or a conversation record. Machine-local state, such as the tab session, is not one. | TD-4, TD-4 (amended #94), `docs/formats/sidecar/README.md`, `docs/formats/tab-session.md` |
+| Timeline | the one chronological stream of a conversation: chat, comments, tracked changes and review findings | `docs/ux-design.md` §1, Principle 5, and §4; D4 |
+| facet | one of the Timeline's filters: All, Chat, Comments, Changes or Findings | `docs/ux-design.md` §4, and §2, "Timeline facet empty states" |
+| Workshop conversation | a named conversation of a project, for work not tied to a document | D4, FR-CONV-2 |
+| suggestion | a reviewer's comment that carries proposed replacement text. It is not a file edit. | D19; `docs/ux-design.md` §2, "Comment / thread states" |
+| orphaned (a comment) | its anchor is no longer recognizable, so it is a document-level comment that preserves the original quote | D17, FR-CMT-6 |
+| close (a thread) | end a thread as resolved or as dismissed | D25 |
+| resolve (a thread) | close it with the record "this was dealt with" | D24, D25 |
+| dismiss (a thread) | close it with the record "considered, and not accepted; nothing was changed" | D25, FR-CMT-14 |
+| reopen (a thread) | return it to the open state | FR-CMT-20, D28 |
+| revise (a comment or reply) | its own author edits its body in place, as an appended record that carries the new body | D24, FR-CMT-12 |
+| withdraw (a comment or reply) | its own author deletes it, as an appended record and never as a removal of stored records. The user-facing verb is `Delete`. | D24, FR-CMT-8, J10 |

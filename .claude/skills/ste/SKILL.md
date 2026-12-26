@@ -75,7 +75,7 @@ After drafting, scan your text once for each of these and fix every hit before y
 ## Reference files
 
 - `references/word-substitutions.md` — unapproved → approved word mappings and one-meaning rulings. Read it before drafting; it is short.
-- `references/project-terms.md` — the project's protected terms, modal ruling, and classification ruling. It overrides the substitution table.
+- `references/project-terms.md` — the project's protected terms. It overrides the substitution table.
 - `references/examples.md` — worked before/after rewrites (procedural, descriptive, warnings, common mistakes). Read it when rewriting existing text or when unsure how a rule applies.
 
 ## What NOT to touch
