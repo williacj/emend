@@ -31,6 +31,13 @@ const MIRROR_PUSHES = [
   "bash -c 'git push --mirror origin'",
   "sudo -n git push --mirror origin",
   "eval git push --mirror origin",
+  "git push>/dev/null --mirror origin",
+  "git push &>/dev/null --mirror origin",
+  "git >/dev/null push --mirror origin",
+  "bash -c >/dev/null 'git push --mirror origin'",
+  // Bash removes a backslash and the line feed after it.
+  "git \\\n  push --mirror origin",
+  "git push --mir\\\nror origin",
 ];
 
 const PRUNING_PUSHES = [
@@ -58,6 +65,8 @@ const REF_DELETIONS = [
   `git update-ref refs/heads/x ${ZERO}>/dev/null`,
   `git update-ref 2>/dev/null refs/heads/x ${ZERO}`,
   `git update-ref refs/heads/x 2> /dev/null ${ZERO}`,
+  `git update-ref -m '> quoted' refs/heads/x ${ZERO}`,
+  `git update-ref>/dev/null refs/heads/x ${ZERO}`,
   "git -C ../elsewhere update-ref -d refs/heads/x",
   "env -u FOO git update-ref -d refs/heads/x",
 ];
@@ -86,6 +95,30 @@ const HOOKS_PATH_SETTINGS = [
   "git config set --comment why --all core.hooksPath x",
   "git -C ../elsewhere config core.hooksPath x",
   "bash -c 'git config core.hooksPath x'",
+  // A quoted or escaped `<` or `>` is text, so each of these passes a value.
+  ...["", "--local ", "--global ", "--system ", "--worktree "].flatMap((scope) =>
+    ["'<x'", "'>x'", '"<x"', '">x"', "\\<x", "\\>x", "'>'", "'2>x'", "''>/dev/null"].map(
+      (value) => `git config ${scope}core.hooksPath ${value}`,
+    ),
+  ),
+  "git config --add core.hooksPath '2>x'",
+  "git config --comment '>why' core.hooksPath x",
+  "git config set --comment '>why' core.hooksPath '>x'",
+  "bash -c \"git config core.hooksPath '<x'\"",
+  "bash -c 'git config core.hooksPath \"<x\"'",
+  "bash -c 'git config core.hooksPath \\<x'",
+  "env -S \"git config core.hooksPath '<x'\"",
+  "env -u FOO git config core.hooksPath '<x'",
+  "eval \"git config core.hooksPath '<x'\"",
+  // Bash ends a word at a redirection, and only unquoted digits before one are its descriptor.
+  "git config core.hooksPath x>/dev/null",
+  "git config core.hooksPath '2'>/dev/null",
+  "git config core.hooksPath \\2>/dev/null",
+  "git config core.hooksPath <(echo x)",
+  "git config>/dev/null core.hooksPath x",
+  "git config --file>/dev/null .git/config core.hooksPath x",
+  "git 2>/dev/null config core.hooksPath x",
+  "git config \\\n  core.hooksPath x",
 ];
 
 const HOOKS_PATH_REMOVALS = [
@@ -96,6 +129,8 @@ const HOOKS_PATH_REMOVALS = [
   "git config --unset-a core.hooksPath",
   "git config --unset core.hooksPath '^x$'",
   "git config --unset core.hooksPath>/dev/null",
+  "git config --unset core.hooksPath '>x'",
+  "git config --remove-section core>/dev/null",
   "git config unset core.hooksPath",
   "git config unset --all --global core.hooksPath",
   "git config unset --value x core.hooksPath",
@@ -132,6 +167,14 @@ const ORDINARY_COMMANDS = [
   "git config --list",
   "git commit -m 'refuse --mirror, --prune and core.hooksPath'",
   "git commit -am message",
+  "git commit -m '-n > -n'",
+  "git commit -m'> -n' -a",
+  "git commit -m \\>-n",
+  "git commit '--author=n <n@example.com>' -m x",
+  `git update-ref -m '> x' refs/heads/x ${SHA}`,
+  "git push origin rigger-123>/dev/null",
+  "git push origin rigger-123 &>/dev/null",
+  "git push \\\n  origin rigger-123",
   "git branch --list",
   // Bash ends a word at `<` or `>`, so a file's name holds none of git's option letters.
   "git push -q>/dev/null origin x",
@@ -153,6 +196,16 @@ const HOOKS_PATH_READS = [
   "git config core.hooksPath",
   "git config core.hooksPath 2>/dev/null",
   "git config core.hooksPath 2> /dev/null || true",
+  "git config core.hooksPath>/dev/null",
+  "git config core.hooksPath 2>&1",
+  "git config core.hooksPath &>/dev/null",
+  "git config core.hooksPath >'/dev/null'",
+  'git config core.hooksPath 2>"$(mktemp -u x)"',
+  'git config core.hooksPath >"$(echo a b)"',
+  "env -u FOO git config core.hooksPath >x",
+  "git config core.hooksPath \\\n  2>/dev/null",
+  // `eval` drops the quotes and reads its argument again, so there the `<` is a redirection.
+  "eval git config core.hooksPath '<x'",
   "git config --global core.hooksPath",
   "git config --type=path core.hooksPath",
   "git config --default x core.hooksPath",
@@ -178,6 +231,8 @@ const OTHER_RESERVED_COMMANDS = [
   "git push origin :x",
   "git push origin main",
   "git push origin HEAD:refs/heads/main",
+  "git push origin main>/dev/null",
+  "git push >/dev/null origin main",
   "git branch -d x",
   "git branch -D x",
   "git branch --delete x",

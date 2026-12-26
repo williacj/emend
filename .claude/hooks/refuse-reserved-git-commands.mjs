@@ -42,7 +42,24 @@ const OPERATORS = ['&&', '||', ';', '|', '&', '\n'];
  * control operator. Read as one token, or the operator list above claims the second character and
  * divides a command where bash divides none.
  */
-const REDIRECTION_OPERATOR = new Set(['<&', '>&', '>|']);
+const REDIRECTION_OPERATOR = new Set(['<&', '>&', '>|', '>>', '<>']);
+
+// A `<` or `>` that was quoted, or that belongs to an expansion, is text rather than a redirection.
+// The tokens carry no quoting, so the lexer writes such a one as a character Unicode reserves from
+// text, and every `<` or `>` left in a token is an operator. A command that holds either reserved
+// character itself is unreadable.
+const LITERAL_LESS = '\uFDD0';
+const LITERAL_GREATER = '\uFDD1';
+const asText = (read) => read.replaceAll('<', LITERAL_LESS).replaceAll('>', LITERAL_GREATER);
+/** A token as the program would receive it, for a token that is itself read as shell text. */
+const asWritten = (token) => token.replaceAll(LITERAL_LESS, '<').replaceAll(LITERAL_GREATER, '>');
+
+/**
+ * The part of a word that may come before a redirection operator and belong to it: a descriptor's
+ * number, or a name in braces. zsh takes only one digit as a number and passes longer ones to the
+ * program, so digits too many to be a descriptor, as in an object id, are read as a word.
+ */
+const DESCRIPTOR = /^(\d{0,9}|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
 
 // Bash owns what a here-document is. This is a copy of the part of that rule the gate needs, so
 // this is where the copy can disagree with bash, and what it does about each disagreement.
@@ -180,6 +197,9 @@ function arithmeticEnd(text, firstParen) {
  * and backslash escapes. An unbalanced quote is unreadable rather than a guess.
  */
 function commandsIn(text) {
+  if (text.includes(LITERAL_LESS) || text.includes(LITERAL_GREATER)) {
+    throw new Unreadable('the command holds a character reserved from text');
+  }
   const commands = [];
   let tokens = [];
   let token = '';
@@ -203,6 +223,14 @@ function commandsIn(text) {
     word = '';
     open = false;
   };
+  // An unquoted `<` or `>` ends the word before it, unless that is the descriptor it redirects.
+  // `word` is kept, because it also says where a here-document may open, and that rule stays narrow.
+  // Inside a substitution the operator belongs to another command, and the token is left whole.
+  const beginRedirection = () => {
+    if (!open || suspended.length || DESCRIPTOR.test(word)) return;
+    tokens.push(token);
+    token = '';
+  };
   const endCommand = () => {
     endToken();
     if (tokens.length) commands.push(tokens);
@@ -217,13 +245,13 @@ function commandsIn(text) {
     // not shell text in either place. The command form only begins where a command may.
     if ((quote === null || quote === '"') && text.startsWith('$((', i)) {
       const end = arithmeticEnd(text, i + 1);
-      add(text.slice(i, end + 1));
+      add(asText(text.slice(i, end + 1)));
       i = end;
       continue;
     }
     if (quote === null && word === '' && text.startsWith('((', i)) {
       const end = arithmeticEnd(text, i);
-      add(text.slice(i, end + 1));
+      add(asText(text.slice(i, end + 1)));
       i = end;
       continue;
     }
@@ -240,7 +268,7 @@ function commandsIn(text) {
     if (quote === null && ch === '`') {
       const close = text.indexOf('`', i + 1);
       if (close === -1) throw new Unreadable('the command has an unclosed backtick substitution');
-      add(text.slice(i, close + 1));
+      add(asText(text.slice(i, close + 1)));
       i = close;
       continue;
     }
@@ -257,12 +285,17 @@ function commandsIn(text) {
       continue;
     }
 
+    // Bash removes a backslash and the line feed after it, except inside single quotes.
+    if (ch === '\\' && text[i + 1] === '\n' && quote !== "'") {
+      i++;
+      continue;
+    }
     if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < text.length) add(text[++i]);
+      if (ch === '\\' && quote === '"' && i + 1 < text.length) add(asText(text[++i]));
       else if (ch === quote) {
         quote = null;
         open = true;
-      } else add(ch);
+      } else add(asText(ch));
       continue;
     }
 
@@ -280,14 +313,21 @@ function commandsIn(text) {
       continue;
     }
     if (ch === '\\' && i + 1 < text.length) {
-      add(text[++i]);
+      // The backslash marks the word as quoted, as a quote does above.
+      word += ch;
+      add(asText(text[++i]));
+      continue;
+    }
+    // A process substitution, `<(…)` or `>(…)`, stands for a file's name and is part of a word.
+    if ((ch === '<' || ch === '>') && text[i + 1] === '(') {
+      add(asText(ch));
       continue;
     }
     // `<&`, `>&` and `>|` are single redirection operators to bash, so the `&` or `|` in one is no
     // control operator and divides no commands. Read here, before the operator list below can
     // split `2>&1` into `2>` and `1`, or `>| out` into `>` and `out`, and leave the program of
-    // `2>&1 git push --force` in a command of its own behind a bare descriptor. The operators
-    // written out of operator characters entirely — `<<`, `>>`, `<>` — never had the problem.
+    // `2>&1 git push --force` in a command of its own behind a bare descriptor. `>>` and `<>` hold no
+    // control operator, and are read here so that the second character begins no redirection.
     //
     // This narrows what counts as an operator, so text that was two commands becomes one and the
     // words of the second become trailing words of the first. That can hide nothing: a command's
@@ -297,6 +337,7 @@ function commandsIn(text) {
     // from a here-document this gate honours into one it cannot place and refuses. That is the
     // direction that skips no text.
     if (REDIRECTION_OPERATOR.has(text.slice(i, i + 2))) {
+      beginRedirection();
       add(text.slice(i, i + 2));
       i++;
       continue;
@@ -304,6 +345,7 @@ function commandsIn(text) {
     if (ch === '<' && text[i + 1] === '<') {
       // A here-string carries its data on this line, so it opens no body and skips nothing.
       if (text[i + 2] === '<') {
+        beginRedirection();
         add('<<<');
         i += 2;
         continue;
@@ -354,6 +396,7 @@ function commandsIn(text) {
       continue;
     }
 
+    if (ch === '<' || ch === '>') beginRedirection();
     add(ch);
   }
 
@@ -430,10 +473,7 @@ const VALUE_OPTIONS = {
 };
 
 const isCluster = (token) => /^-[A-Za-z]+$/.test(token);
-
-// No git option's name holds `<` or `>`, and bash ends a word at either, so a redirection written
-// straight after an option (`--force>out`) is no part of its name.
-const longName = (token) => token.split(/[=<>]/)[0];
+const longName = (token) => token.split('=')[0];
 
 /**
  * Whether a written option is this long one. Git resolves an unambiguous prefix of a long option to
@@ -478,17 +518,15 @@ function walkArguments(words, subcommand, onOption, onOperand) {
       continue;
     }
 
-    // Bash ends the word at a `<` or `>`, so what follows one is a file's name and no option.
-    const letters = word.slice(1).split(/[<>]/)[0];
+    const letters = word.slice(1);
     for (let n = 0; n < letters.length; n++) {
       onOption(`-${letters[n]}`, word);
       if (values.attached?.has(letters[n])) break;
       if (!values.short.has(letters[n])) continue;
       // Everything after an option that takes a value is that value rather than more flags.
       // `-m"a message"` lexes to one token, and the letters of the message are not options.
-      // Where the option ends the word, the value is the word after it instead. A `<` or `>` after
-      // the option may have been quoted, and so its value, so the next word is still read.
-      if (n === word.length - 2) i++;
+      // Where the option is the last letter, the value is the word after it instead.
+      if (n === letters.length - 1) i++;
       break;
     }
   }
@@ -530,10 +568,7 @@ const PUSH_RESERVED_OPERAND = (word) =>
       ? 'deleting a remote branch (the :branch form)'
       : null;
 
-/**
- * The words that are no redirection, for a rule that reads words by position or by count. A quoted
- * word that begins with `<` or `>` lexes the same way and is lost with them.
- */
+/** The words the program receives: bash takes each redirection, and its target, out of them. */
 function withoutRedirections(given) {
   const words = [];
   for (let i = 0; i < given.length; i++) {
@@ -571,7 +606,7 @@ function configObjection(given) {
     'config',
     (option) => options.push(option),
     // Git reads section names and keys without regard to case.
-    (operand) => operands.push(operand.split(/[<>]/)[0].toLowerCase()),
+    (operand) => operands.push(operand.toLowerCase()),
   );
   const acts = (action) =>
     subcommand ? subcommand === action : options.some((option) => spells(option, `--${action}`));
@@ -865,6 +900,15 @@ function objectionTo(given, depth, cwd) {
   const words = programWords(given);
   if (!words.length) return null;
 
+  // Read the words the program receives as well as the words as written. The first reading reaches
+  // an option or a subcommand behind a redirection. The second is kept because this lexer models no
+  // `${x:-a > b}`, where the `>` is text and the word after it is no redirection's target.
+  const received = withoutRedirections(words);
+  if (received.length < words.length) {
+    const objection = objectionTo(received, depth, cwd);
+    if (objection) return objection;
+  }
+
   // A shell asked to run a command string is that command string; look inside it once.
   const program = basename(words[0]);
   if (SHELLS.has(program) && depth < 2) {
@@ -872,7 +916,7 @@ function objectionTo(given, depth, cwd) {
     const flag = words.findIndex((word) => word === '-c' || (isCluster(word) && word.includes('c')));
     const script = flag === -1 ? undefined : words[flag + 1];
     if (script !== undefined) {
-      for (const inner of commandsIn(script)) {
+      for (const inner of commandsIn(asWritten(script))) {
         const objection = objectionTo(inner, depth + 1);
         if (objection) return objection;
       }
@@ -883,7 +927,7 @@ function objectionTo(given, depth, cwd) {
   // `eval` joins its arguments with a blank and runs the result as shell text, so no one word is
   // the command it runs and the text is re-read the way a shell's `-c` argument is.
   if (program === 'eval' && depth < 2) {
-    for (const inner of commandsIn(words.slice(1).join(' '))) {
+    for (const inner of commandsIn(asWritten(words.slice(1).join(' ')))) {
       const objection = objectionTo(inner, depth + 1);
       if (objection) return objection;
     }
@@ -898,7 +942,7 @@ function objectionTo(given, depth, cwd) {
   // also ordinary prefixes and `env -u FOO git push --force` is reached by the scan.
   for (const option of COMMANDS_CARRIED_IN_A_WORD.get(program) ?? []) {
     for (const text of commandsCarriedInAWord(words, option)) {
-      for (const inner of commandsIn(text)) {
+      for (const inner of commandsIn(asWritten(text))) {
         const objection = objectionTo(inner, depth);
         if (objection) return objection;
       }
@@ -968,13 +1012,8 @@ function objectionTo(given, depth, cwd) {
   );
   // `update-ref <ref> <new> [<old>]` deletes the ref where the new value is the null object id. A
   // null old value only asserts that the ref does not exist yet.
-  if (subcommand === 'update-ref') {
-    // Digits before a `<` or `>` are a file descriptor to bash, unless they were quoted. The lexer
-    // drops the quoting, so a null id written straight before one is read as the id.
-    const values = operands.map((operand) => operand.replace(/^(0{40,})[<>].*$/, '$1'));
-    if (/^0{40,}$/.test(withoutRedirections(values)[1])) {
-      objection ??= 'deleting a ref (update-ref to the null object id)';
-    }
+  if (subcommand === 'update-ref' && /^0{40,}$/.test(operands[1])) {
+    objection ??= 'deleting a ref (update-ref to the null object id)';
   }
   if (!objection && subcommand === 'push' && literalCwd) {
     objection = literalDefaultPush(words.slice(i), literalCwd);
@@ -997,19 +1036,23 @@ function main() {
     refuse('This hook could not find the command to rule on, so it refused.');
   }
 
-  let commands;
-  try {
-    commands = commandsIn(command);
-  } catch (error) {
-    refuse(`This hook could not read the command (${error.message}), so it refused.`);
-  }
+  // Bash and zsh read `&>` as one redirection, and dash reads it as `&` and then `>`. The lexer reads
+  // it as dash does, so the command is ruled on again with each one written as a plain `>`.
+  for (const reading of new Set([command, command.replaceAll('&>', '>')])) {
+    let commands;
+    try {
+      commands = commandsIn(reading);
+    } catch (error) {
+      refuse(`This hook could not read the command (${error.message}), so it refused.`);
+    }
 
-  for (const words of commands) {
-    const objection = objectionTo(words, 0, commands.length === 1 ? payload.cwd : null);
-    if (objection) {
-      refuse(
-        `AGENTS.md reserves this to the owner: ${objection}. Ask, rather than working around it.`,
-      );
+    for (const words of commands) {
+      const objection = objectionTo(words, 0, commands.length === 1 ? payload.cwd : null);
+      if (objection) {
+        refuse(
+          `AGENTS.md reserves this to the owner: ${objection}. Ask, rather than working around it.`,
+        );
+      }
     }
   }
 
