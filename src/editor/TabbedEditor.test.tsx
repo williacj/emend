@@ -22,6 +22,7 @@ import { getAppStatus } from "../stores/appStatus";
 import { revealAtCursorEnabledField } from "./structuralDecorations";
 import { serializeDocumentState } from "./document";
 import { beginEditorDictation, commitEditorDictationFinal, showEditorDictationPartial } from "./dictationGhost";
+import { waitForActiveEditorView } from "./waitForActiveEditorView";
 
 function activeTextboxView(): EditorView {
   const textbox = screen.getByRole("textbox");
@@ -298,6 +299,7 @@ describe("editor/TabbedEditor — opening + switching", () => {
     await screen.findByRole("textbox");
     rerender(<TabbedEditor request={request("/project", "b.md")} />);
     await screen.findByRole("tab", { name: /b\.md/ });
+    await waitForActiveEditorView();
     fireEvent.click(screen.getByRole("tab", { name: /a\.md/ }));
     await waitFor(() => expect(screen.getByRole("tab", { name: /a\.md/ })).toHaveAttribute("aria-selected", "true"));
     const original = activeTextboxView();
@@ -1443,7 +1445,7 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
     const { rerender, container } = render(
       <TabbedEditor request={request("/project", "a.md")} />,
     );
-    await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "a.md"));
+    await waitForActiveEditorView();
 
     rerender(
       <TabbedEditor
@@ -1463,7 +1465,7 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
     const { rerender, container } = render(
       <TabbedEditor request={request("/project", "a.md")} />,
     );
-    await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "a.md"));
+    await waitForActiveEditorView();
 
     rerender(
       <TabbedEditor
@@ -1491,9 +1493,10 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
   it("applies each distinct delivery exactly once even across unrelated re-renders", async () => {
     // Two tabs: a.md receives the deliveries, b.md only ever receives the barrier.
     const { rerender, container } = render(<TabbedEditor request={request("/project", "a.md")} />);
-    await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "a.md"));
+    await waitForActiveEditorView();
     rerender(<TabbedEditor request={request("/project", "b.md")} />);
     await waitFor(() => expect(screen.getByRole("tab", { name: /b\.md/ })).toBeInTheDocument());
+    await waitForActiveEditorView();
     const req = request("/project", "b.md");
 
     const first = delivery("a.md", "# a.md {++once++}\n");
@@ -1529,7 +1532,7 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
   it("delivers to a background tab without switching away from the active one", async () => {
     // UX Principle 2: a delivery to a doc the user is not looking at must not yank them to it.
     const { rerender, container } = render(<TabbedEditor request={request("/project", "a.md")} />);
-    await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "a.md"));
+    await waitForActiveEditorView();
     rerender(<TabbedEditor request={request("/project", "b.md")} />);
     await waitFor(() => expect(screen.getByRole("tab", { name: /b\.md/ })).toBeInTheDocument());
 
