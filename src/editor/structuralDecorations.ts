@@ -2,7 +2,7 @@
 // ABOUTME: blockquotes as CM6 range decorations over a `@lezer/markdown` (GFM) parse, plus the
 // ABOUTME: collapsed/expandable frontmatter projection and P2a-4 reveal-at-cursor polish. Every
 // ABOUTME: view operation is effect/decorations only and never mutates the source document (P1).
-import { syntaxHighlighting, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import {
   EditorSelection,
   EditorState,
@@ -59,19 +59,23 @@ const LIST_LINE_START =
 /** The list markers in such a start; joined by spaces they are the line's stand-in. */
 const LIST_MARKERS = /[-*+]|\d{1,9}[.)]/g;
 
-/** The longest stand-in, `1999.`, that the editor's own margins hold at every width. */
-const FITTING_STANDIN_CHARS = 5;
-
-/** Publishes the length of the document's longest stand-in when the margins cannot hold it, so CSS
- * can move the whole text column over. Every line moves alike, which keeps the positions vertical
- * cursor motion reads; the whole document is read so scrolling moves nothing. A list-shaped line in
- * frontmatter or a code block counts too, and only costs some room. */
-const listMarkerRoom = EditorView.contentAttributes.compute(["doc"], (state): Record<string, string> => {
+/** Publishes the length of the document's longest stand-in, so CSS can move the whole text column
+ * right by whatever the margin cannot hold. The column keeps its width, so lines wrap where they did,
+ * and every line moves alike, which keeps the positions vertical cursor motion reads; the whole
+ * document is read so scrolling moves nothing. The parser rules out what only looks like a list,
+ * such as a paragraph line opening `255.`; a line it cannot reach in time counts, and only costs
+ * some room. */
+const listMarkerRoom = EditorView.editorAttributes.compute(["doc"], (state): Record<string, string> => {
   let chars = 0;
   for (const match of state.doc.toString().matchAll(LIST_LINE_START)) {
-    chars = Math.max(chars, match[0].match(LIST_MARKERS)!.join(" ").length);
+    const length = match[0].match(LIST_MARKERS)!.join(" ").length;
+    if (length <= chars) continue;
+    const tree = ensureSyntaxTree(state, match.index + match[0].length, 20);
+    const marker = match.index + match[0].search(/[-*+\d]/);
+    if (tree && tree.resolveInner(marker, 1).name !== "ListMark") continue;
+    chars = length;
   }
-  return chars > FITTING_STANDIN_CHARS ? { style: `--list-marker-chars: ${chars}` } : {};
+  return chars > 0 ? { style: `--list-marker-chars: ${chars}` } : {};
 });
 
 /**

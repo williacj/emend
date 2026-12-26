@@ -249,7 +249,7 @@ describe("editor/structuralDecorations — visible list bullets and numbers (#29
 
   it("publishes the length of the longest stand-in anywhere in the document", () => {
     const view = mount(`- dash\n\n7. seven\n\n> - 123456789. joined${NEUTRAL_LINE}`);
-    const room = () => view.contentDOM.style.getPropertyValue("--list-marker-chars");
+    const room = () => view.dom.style.getPropertyValue("--list-marker-chars");
 
     // `- 123456789.`, drawn as `• 123456789.`; the quote marker is not part of the stand-in.
     expect(room()).toBe("12");
@@ -266,9 +266,13 @@ describe("editor/structuralDecorations — visible list bullets and numbers (#29
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "* * * * *\n> - - - - -" } });
     expect(room()).toBe("");
 
-    // Four digits already fit the margins, so they move no text.
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "1999. year" } });
+    // Prose that only looks like a list: a number other than 1 cannot interrupt a paragraph.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "> up to\n> 255. If you" } });
     expect(room()).toBe("");
+
+    // Short stand-ins are published too: whether they fit depends on the width, which CSS knows.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "- dash" } });
+    expect(room()).toBe("1");
   });
 
   it("moves the quote bar aside on every line of a quote that a list marker would cross", () => {

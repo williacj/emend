@@ -4404,6 +4404,15 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
         const clip = element.closest(".cm-scroller").getBoundingClientRect().left;
         return element.getBoundingClientRect().left - reach >= clip;
       })).toBe(true);
+      // The stand-in moves the text without narrowing it, so lines wrap as before: the buffer
+      // inside its own 20px of padding on each side.
+      expect(await editor.evaluate((content) => {
+        const scroller = content.closest(".cm-scroller");
+        // The scroller's own left padding is only its reach back for the stand-in.
+        const reach = Number.parseFloat(getComputedStyle(scroller).paddingLeft);
+        return content.querySelector(".cm-line").getBoundingClientRect().width
+          - (scroller.clientWidth - reach - 40);
+      })).toBeCloseTo(0, 0);
     }
   });
 
@@ -4461,6 +4470,53 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
         + "above k8s0\n\n- |tem k8s0\n\nbelow k8s0\n\n"
         + "above k8s1\n\n- i|em k8s1\n\nbelow k8s1\n",
     );
+
+    // A wrapped item must wrap where its text does as a paragraph, which is where it wrapped before
+    // the marker was drawn. Comparing the two keeps the offsets free of any one platform's fonts.
+    const words = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi "
+      + "omicron pi rho sigma tau upsilon";
+    const positions = async (prefix, markerCount) => {
+      await editor.evaluate((content, text) => {
+        const view = content.cmTile.root.view;
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+        view.focus();
+      }, `${prefix}${words}\n\nplain\n`);
+      await expect(editor.locator(".cm-listMarker")).toHaveCount(markerCount);
+      // Before markers were drawn a line was as wide as the canvas inside its padding, whatever
+      // the document held. The paragraph twin cannot see room taken from every document.
+      expect(await editor.evaluate((content) => {
+        const host = content.closest(".editor-shell__host");
+        const { paddingLeft, paddingRight } = getComputedStyle(host);
+        return content.querySelector(".cm-line").getBoundingClientRect().width
+          - (host.clientWidth - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight));
+      }), `line width with ${prefix || "no prefix"}`).toBeCloseTo(0, 0);
+      const seen = [];
+      for (const [start, ...pressed] of [
+        [0, "End"],
+        [prefix.length, "End"],
+        [prefix.length, "ArrowDown", "End", "Home", "ArrowUp"],
+      ]) {
+        await editor.evaluate((content, anchor) => {
+          content.cmTile.root.view.dispatch({ selection: { anchor }, scrollIntoView: true });
+        }, start);
+        for (const key of pressed) {
+          await page.keyboard.press(key);
+          const head = await editor.evaluate(
+            (content) => content.cmTile.root.view.state.selection.main.head,
+          );
+          // Home may stop before a hidden marker, which is the paragraph's offset 0.
+          seen.push(Math.max(0, head - prefix.length));
+        }
+      }
+      return seen;
+    };
+    for (const width of [760, 820, 940, 1400]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const [plain, marked] of [["", "- "], ["", "10. "], ["", "1999. "], ["> ", "> - "]]) {
+        const expected = await positions(plain, 0);
+        expect(await positions(marked, 1), `${marked}at ${width}px`).toEqual(expected);
+      }
+    }
   });
 
   test("Markdown headings use plain body typography at every level (#2397)", async ({ page }) => {
