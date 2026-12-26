@@ -1482,9 +1482,9 @@ fn menu_requests_use_the_shared_rust_event_names_and_do_not_block_each_other() {
     let (_, initial_body) = post(addr, "/events", r#"{"cursor":0,"waitMs":0}"#);
     let initial: serde_json::Value = serde_json::from_str(&initial_body).unwrap();
     let epoch = initial["epoch"].as_str().unwrap();
-    // Put the wait request into the accept backlog before the producer connects. If `/events`
-    // runs inline on the serial command loop, the producer cannot be accepted until the full
-    // second expires; the elapsed assertion below is therefore the deadlock discriminator.
+    // Send the wait request before the producer connects. If `/events` runs inline on the serial
+    // command lane, the producer cannot be served until the full second expires; the elapsed
+    // assertion below is therefore the deadlock discriminator.
     let body = serde_json::json!({ "cursor": 0, "epoch": epoch, "waitMs": 1000 }).to_string();
     let mut waiting = TcpStream::connect(addr).unwrap();
     waiting.write_all(format!(
@@ -2500,7 +2500,7 @@ fn trace_records(path: &std::path::Path, count: usize) -> Vec<serde_json::Value>
 /// #72: hosted Windows e2e runs lose a document action with no driver-side evidence at all. With
 /// `EMEND_TEST_DRIVER_TRACE` set, the driver records every connection it accepts: when it was
 /// accepted, what it asked for, how long reading and answering took, and what status went back —
-/// including a connection that never sent a request, the case the serial lane bounds at 2 s.
+/// including a connection that never sent a request, the case the driver bounds at 2 s.
 #[test]
 fn the_connection_trace_records_each_request_and_a_silent_connection_with_timings() {
     let dir = TempDir::new().unwrap();
