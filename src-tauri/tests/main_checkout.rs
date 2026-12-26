@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use emend_lib::agent::project::OpenProject;
 use emend_lib::gitops::main_checkout::{
-    Checkpoint, CheckpointError, CommitIdentity, Deferral, MainCheckout, Reflog, Step,
+    Checkpoint, CheckpointError, CommitIdentity, Deferral, MainCheckout, NameRules, Reflog, Step,
 };
 use fs4::{FileExt, TryLockError};
 use tempfile::TempDir;
@@ -1161,4 +1161,191 @@ fn a_decomposed_accented_name_is_one_document() {
         assert_eq!(repo.changed().into_values().collect::<Vec<_>>(), [status]);
         assert_eq!(repo.git(&["status", "--porcelain"]), "");
     }
+}
+
+/// macOS: one name whatever its Unicode form.
+const COMPOSING: NameRules = NameRules {
+    composes: true,
+    ignores_case: false,
+};
+/// Windows, and macOS too: one name whatever its letter case.
+const CASELESS: NameRules = NameRules {
+    composes: false,
+    ignores_case: true,
+};
+
+impl Repo {
+    /// A repository where Git records and prints every name exactly as it is given.
+    fn with_literal_names() -> Repo {
+        let repo = Repo::new();
+        repo.git(&["config", "core.precomposeunicode", "false"]);
+        repo.git(&["config", "core.quotepath", "false"]);
+        repo
+    }
+
+    /// Stages `path` holding `content` without touching the disk, which may hold another spelling.
+    fn stage_only(&self, path: &str, content: &str) {
+        self.write("blob.tmp", content);
+        let blob = self.git(&["hash-object", "-w", "blob.tmp"]);
+        fs::remove_file(self.file("blob.tmp")).unwrap();
+        let entry = format!("100644,{blob},{path}");
+        self.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    }
+
+    /// Checkpoints the project at `project` under `rules` rather than this platform's own.
+    fn checkpoint_under(&self, rules: NameRules, project: &str) -> Checkpoint {
+        MainCheckout::with_name_rules(&self.file(project), rules)
+            .checkpoint(&identity(), when())
+            .unwrap()
+    }
+
+    fn assert_defers_under(&self, rules: NameRules, project: &str, reason: Deferral) {
+        let (refs, index) = (self.refs(), self.index_bytes());
+        assert_eq!(
+            self.checkpoint_under(rules, project),
+            Checkpoint::Deferred(reason),
+            "{rules:?} {project:?}"
+        );
+        assert_eq!((self.refs(), self.index_bytes()), (refs, index));
+        assert_eq!(self.leftovers(), Vec::<String>::new());
+    }
+}
+
+/// Git holds a folder as `held`, the disk holds it as `on_disk`, and `rules` make them one folder.
+/// Checks a project opened on it, and one opened on the whole checkout.
+fn assert_the_held_folder_is_the_projects(rules: NameRules, held: &str, on_disk: &str) {
+    for project in [on_disk, ""] {
+        let repo = Repo::with_literal_names();
+        for (file, content) in [
+            ("a.md", "one\n"),
+            ("gone.md", "gone\n"),
+            ("code.rs", "code\n"),
+            (".emend/.gitignore", "tab-session.json\n"),
+        ] {
+            // The rules belong to the project, so they are in its own folder.
+            let folder = if project.is_empty() && file.starts_with(".emend") {
+                String::new()
+            } else {
+                format!("{held}/")
+            };
+            repo.write(&format!("{folder}{file}"), content);
+        }
+        repo.commit_all("held");
+        repo.write(&format!("{held}/a.md"), "staged\n");
+        repo.git(&["add", "-A"]);
+        fs::rename(repo.file(held), repo.file(on_disk)).unwrap();
+        repo.write(&format!("{on_disk}/a.md"), "edited\n");
+        repo.assert_defers_under(rules, project, Deferral::Staged);
+
+        repo.git(&["reset", "--quiet"]);
+        fs::remove_file(repo.file(&format!("{on_disk}/gone.md"))).unwrap();
+        repo.write(&format!("{on_disk}/new.md"), "new\n");
+        let sidecars = repo.file(project).join(".emend");
+        fs::remove_file(sidecars.join(".gitignore")).unwrap();
+        fs::write(sidecars.join("tab-session.json"), "{}\n").unwrap();
+
+        assert_committed(repo.checkpoint_under(rules, project));
+
+        let rules_file = if project.is_empty() {
+            ".emend/.gitignore".to_string()
+        } else {
+            format!("{held}/.emend/.gitignore")
+        };
+        let expected: BTreeMap<String, String> = [
+            (rules_file, "D"),
+            (format!("{held}/a.md"), "M"),
+            (format!("{held}/gone.md"), "D"),
+            (format!("{held}/new.md"), "A"),
+        ]
+        .map(|(path, status)| (path, status.to_string()))
+        .into();
+        assert_eq!(repo.changed(), expected, "project {project:?}");
+    }
+}
+
+#[test]
+fn a_project_folder_git_holds_decomposed_keeps_that_name() {
+    assert_the_held_folder_is_the_projects(COMPOSING, "re\u{301}s", "re\u{301}s");
+}
+
+#[test]
+fn a_project_folder_git_holds_in_another_case_keeps_that_name() {
+    assert_the_held_folder_is_the_projects(CASELESS, "Docs", "docs");
+}
+
+#[test]
+fn each_part_of_a_path_is_spelled_on_its_own() {
+    let repo = Repo::with_literal_names();
+    // The first name must not be composed and the second one is, which the whole path cannot say.
+    repo.write("\u{fa19}/cafe\u{301}.md", "one\n");
+    repo.commit_all("names");
+
+    assert_eq!(repo.checkpoint_under(COMPOSING, ""), Checkpoint::Unchanged);
+}
+
+#[test]
+fn a_name_git_holds_in_two_spellings_defers() {
+    let (composed, decomposed) = ("r\u{e9}s", "re\u{301}s");
+    for (rules, spellings) in [
+        (COMPOSING, [composed, decomposed]),
+        (CASELESS, ["Docs", "docs"]),
+    ] {
+        for on_disk in spellings {
+            let repo = Repo::with_literal_names();
+            for held in spellings {
+                repo.stage_only(&format!("{held}/a.md"), "theirs\n");
+            }
+            repo.git(&["commit", "--quiet", "-m", "two folders"]);
+            repo.write(&format!("{on_disk}/a.md"), "edited\n");
+            for project in [on_disk, ""] {
+                repo.assert_defers_under(rules, project, Deferral::AmbiguousSpelling);
+            }
+
+            let repo = Repo::with_literal_names();
+            for held in spellings {
+                repo.stage_only(&format!("{held}.md"), "theirs\n");
+            }
+            repo.git(&["commit", "--quiet", "-m", "two documents"]);
+            repo.write(&format!("{on_disk}.md"), "edited\n");
+            repo.assert_defers_under(rules, "", Deferral::AmbiguousSpelling);
+        }
+    }
+}
+
+#[test]
+fn folders_that_differ_in_case_are_two_folders_where_case_counts() {
+    let repo = Repo::with_literal_names();
+    repo.stage_only("Docs/a.md", "theirs\n");
+    repo.git(&["commit", "--quiet", "-m", "theirs"]);
+    repo.stage_only("Docs/a.md", "staged\n");
+    repo.write("docs/new.md", "new\n");
+
+    assert_committed(repo.checkpoint_under(NameRules::default(), "docs"));
+
+    assert_eq!(repo.changed_paths(), ["docs/new.md"]);
+    assert_eq!(repo.git(&["show", "main:Docs/a.md"]), "theirs");
+    assert_eq!(repo.git(&["show", ":Docs/a.md"]), "staged");
+}
+
+#[test]
+fn a_document_collides_with_an_entry_in_another_case() {
+    for (gone, document) in [("Data", "data/x.md"), ("Notes.md/x.rs", "notes.md")] {
+        let repo = Repo::with_literal_names();
+        repo.stage_only(gone, "theirs\n");
+        repo.git(&["commit", "--quiet", "-m", "theirs"]);
+        repo.write(document, "words\n");
+
+        repo.assert_defers_under(CASELESS, "", Deferral::PathCollision);
+    }
+}
+
+#[test]
+fn a_document_left_off_disk_by_a_sparse_checkout_is_not_given_a_second_spelling() {
+    let repo = Repo::with_literal_names();
+    repo.stage_only("Notes.md", "theirs\n");
+    repo.git(&["commit", "--quiet", "-m", "theirs"]);
+    repo.git(&["update-index", "--skip-worktree", "Notes.md"]);
+    repo.write("notes.md", "words\n");
+
+    repo.assert_defers_under(CASELESS, "", Deferral::PathCollision);
 }

@@ -6,7 +6,7 @@ mod scope;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -21,6 +21,8 @@ use sha2::{Digest, Sha256};
 #[doc(hidden)]
 pub use locks::Reflog;
 use locks::{Branch, Checkout, Journal, ReflogLength, BRANCH};
+#[doc(hidden)]
+pub use scope::NameRules;
 use scope::Scope;
 
 const REGULAR: u32 = 0o100644;
@@ -71,6 +73,9 @@ pub enum Deferral {
     /// A file in scope has taken the place of a folder holding something the checkpoint may not
     /// remove, or the reverse.
     PathCollision,
+    /// Git holds two spellings of a name that this disk cannot tell apart, so nothing says which one
+    /// a file on it is.
+    AmbiguousSpelling,
     /// `main` is itself a symbolic ref, which publishing a checkpoint would replace.
     SymbolicBranch,
     LinksUnsupported,
@@ -158,12 +163,23 @@ impl Observer<'_> {
 /// operation, so a folder the author versions after opening it is picked up.
 pub struct MainCheckout {
     project_root: PathBuf,
+    /// Overrides the checkout's own rules, so a test can run one platform's rules on another.
+    name_rules: Option<NameRules>,
 }
 
 impl MainCheckout {
     pub fn new(project_root: &Path) -> MainCheckout {
         MainCheckout {
             project_root: project_root.to_path_buf(),
+            name_rules: None,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn with_name_rules(project_root: &Path, name_rules: NameRules) -> MainCheckout {
+        MainCheckout {
+            name_rules: Some(name_rules),
+            ..MainCheckout::new(project_root)
         }
     }
 
@@ -222,8 +238,12 @@ impl MainCheckout {
         let workdir = repo
             .workdir()
             .ok_or_else(|| io::Error::other("a bare repository has no checkout"))?;
+        let name_rules = match self.name_rules {
+            Some(name_rules) => name_rules,
+            None => name_rules_of(&repo)?,
+        };
         let transaction = Transaction {
-            scope: Scope::new(workdir, &self.project_root, composes_names(&repo)?)?,
+            scope: Scope::new(workdir, &self.project_root, name_rules)?,
             repo: &repo,
             checkout,
             signature: Signature::new(&identity.name, &identity.email, &when)?,
@@ -238,14 +258,14 @@ impl MainCheckout {
     }
 }
 
-/// Whether Git records this checkout's file names composed whatever form the disk holds, which it
-/// does only on macOS.
-fn composes_names(repo: &Repository) -> Result<bool, git2::Error> {
-    Ok(cfg!(target_os = "macos")
-        && repo
-            .config()?
-            .get_bool("core.precomposeunicode")
-            .unwrap_or(false))
+/// The name rules `git init` recorded for this checkout's disk. Git reads the first only on macOS.
+fn name_rules_of(repo: &Repository) -> Result<NameRules, git2::Error> {
+    let config = repo.config()?;
+    let is_set = |key| config.get_bool(key).unwrap_or(false);
+    Ok(NameRules {
+        composes: cfg!(target_os = "macos") && is_set("core.precomposeunicode"),
+        ignores_case: is_set("core.ignorecase"),
+    })
 }
 
 fn checkout_of(repo: &Repository) -> Checkout {
@@ -302,7 +322,7 @@ impl Transaction<'_> {
         if changes.is_empty() {
             return Ok(Checkpoint::Unchanged);
         }
-        if displaces_another(&index, &changes) {
+        if displaces_another(&index, &changes, self.scope.rules()) {
             return Err(Stop::Defer(Deferral::PathCollision));
         }
         let tree_id = self.write_tree(&parent_tree, &changes)?;
@@ -444,14 +464,16 @@ impl Transaction<'_> {
         let sidecar_rules = self.sidecar_rules(parent)?;
         let mut changes = BTreeMap::new();
 
-        // A name committed in another spelling, by Git on another system, keeps it.
-        let committed_as: BTreeMap<_, &String> = parent
-            .keys()
-            .map(|path| (self.scope.git_spelling(path), path))
-            .collect();
+        let staged: Vec<IndexEntry> = index.iter().collect();
+        let held = staged
+            .iter()
+            .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
+            .chain(parent.keys().map(String::as_str));
+        let files = walk
+            .files_as_recorded(held)
+            .ok_or(Stop::Defer(Deferral::AmbiguousSpelling))?;
 
-        for (read, (path, file)) in walk.files.iter().enumerate() {
-            let path = committed_as.get(path.as_str()).copied().unwrap_or(path);
+        for (read, (path, &file)) in files.iter().enumerate() {
             let committed = parent.get(path);
             if skipped(path) {
                 continue;
@@ -482,12 +504,11 @@ impl Transaction<'_> {
         }
 
         for (path, blob) in parent {
-            let spelling = self.scope.git_spelling(path);
             let is_file = blob.mode == REGULAR || blob.mode == EXECUTABLE;
             if is_file
                 && self.scope.contains(path)
-                && !walk.files.contains_key(spelling.as_ref())
-                && !walk.is_unknown(&spelling)
+                && !files.contains_key(path)
+                && !walk.is_unknown(path)
                 && !skipped(path)
             {
                 changes.insert(path.clone(), None);
@@ -500,12 +521,13 @@ impl Transaction<'_> {
     /// edit or a deletion that no commit holds yet must not let a file the committed rules ignore
     /// into this commit (TD-12).
     fn sidecar_rules(&self, parent: &BTreeMap<String, Blob>) -> Result<Option<SidecarRules>, Stop> {
-        let (on_disk, in_tree) = self.scope.emend_gitignore();
         let mut sources = Vec::new();
-        if let Some(blob) = parent.get(&in_tree) {
-            sources.push(self.repo.find_blob(blob.id)?.content().to_vec());
+        for (path, blob) in parent {
+            if self.scope.is_emend_gitignore(path) {
+                sources.push(self.repo.find_blob(blob.id)?.content().to_vec());
+            }
         }
-        sources.extend(read_if_present(&on_disk)?);
+        sources.extend(read_if_present(&self.scope.emend_gitignore())?);
         if sources.is_empty() {
             return Ok(None);
         }
@@ -520,7 +542,7 @@ impl Transaction<'_> {
     ) -> Result<Oid, Stop> {
         let mut index = Index::new()?;
         index.read_tree(parent)?;
-        if displaces_another(&index, changes) {
+        if displaces_another(&index, changes, self.scope.rules()) {
             return Err(Stop::Defer(Deferral::PathCollision));
         }
         apply(&mut index, changes)?;
@@ -814,23 +836,35 @@ fn files_of(tree: &Tree<'_>) -> Result<BTreeMap<String, Blob>, git2::Error> {
 }
 
 /// Whether adding a changed path would push out an entry that `changes` does not delete: a file
-/// where the path needs a folder, or files under the path itself. libgit2 drops these silently.
-fn displaces_another(index: &Index, changes: &BTreeMap<String, Option<Blob>>) -> bool {
+/// where the path needs a folder, files under the path itself, or the path in another spelling. libgit2 drops these silently, or
+/// under `rules` keeps two entries that cannot both be on this disk.
+fn displaces_another(
+    index: &Index,
+    changes: &BTreeMap<String, Option<Blob>>,
+    rules: NameRules,
+) -> bool {
     let deleted = |path: &[u8]| {
         std::str::from_utf8(path).is_ok_and(|path| matches!(changes.get(path), Some(None)))
     };
-    let kept: BTreeSet<Vec<u8>> = index
+    let kept: BTreeMap<Vec<u8>, Vec<u8>> = index
         .iter()
         .map(|entry| entry.path)
         .filter(|path| !deleted(path))
+        .map(|path| match std::str::from_utf8(&path) {
+            Ok(name) => (rules.identity(name).into_owned().into_bytes(), path),
+            Err(_) => (path.clone(), path),
+        })
         .collect();
     let added = changes.iter().filter(|(_, blob)| blob.is_some());
-    added.map(|(path, _)| path).any(|path| {
+    added.map(|(path, _)| path).any(|added| {
+        let path = rules.identity(added);
         let folder = format!("{path}/").into_bytes();
         let inside = kept.range(folder.clone()..).next();
+        let respelled = kept.get(path.as_bytes());
         path.match_indices('/')
-            .any(|(end, _)| kept.contains(&path.as_bytes()[..end]))
-            || inside.is_some_and(|entry| entry.starts_with(&folder))
+            .any(|(end, _)| kept.contains_key(&path.as_bytes()[..end]))
+            || inside.is_some_and(|(entry, _)| entry.starts_with(&folder))
+            || respelled.is_some_and(|entry| entry != added.as_bytes())
     })
 }
 

@@ -1,14 +1,14 @@
 // ABOUTME: Pure tests of the checkpoint's commit scope. The repository tests live in
 // ABOUTME: `tests/main_checkout.rs`, apart from the lib's OS-lock tests.
 
-use super::scope::Scope;
+use super::scope::{NameRules, Scope};
 
 #[test]
 fn the_scope_is_the_projects_documents_and_portable_sidecars() {
     let workdir = tempfile::tempdir().unwrap();
     let project = workdir.path().join("book");
     std::fs::create_dir(&project).unwrap();
-    let scope = Scope::new(workdir.path(), &project, false).unwrap();
+    let scope = Scope::new(workdir.path(), &project, NameRules::default()).unwrap();
 
     for inside in [
         "book/a.md",
@@ -61,8 +61,17 @@ fn names_are_composed_only_where_git_composes_them() {
             ],
         ),
     ] {
-        let scope = Scope::new(workdir.path(), &project, composes).unwrap();
-        let files = scope.walk().unwrap().files;
+        let scope = Scope::new(
+            workdir.path(),
+            &project,
+            NameRules {
+                composes,
+                ignores_case: false,
+            },
+        )
+        .unwrap();
+        let walk = scope.walk().unwrap();
+        let files = walk.files_as_recorded(std::iter::empty()).unwrap();
         assert_eq!(files.keys().collect::<Vec<_>>(), expected.each_ref());
         // The file is still opened under the name the disk holds.
         for (path, contents) in files.values().zip([decomposed, compatibility]) {

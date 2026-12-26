@@ -3,8 +3,9 @@
 #![cfg(target_os = "linux")]
 
 // This binary defines `fsync` and `linkat` itself, so it sees the calls that both libgit2 and std
-// make and passes them on to the kernel. It holds no other test: libgit2's fsync option is
-// process-wide, and the first checkpoint of a process is the one that can miss it.
+// make and passes them on to the kernel. libgit2's fsync option is process-wide, and the first
+// checkpoint of a process is the one that can miss it, so only one test here may get as far as
+// writing objects: the other two defer before that.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
