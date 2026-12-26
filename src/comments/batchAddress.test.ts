@@ -145,7 +145,7 @@ describe("selectBatchTargets", () => {
   // it never compared. An unreadable floor selects nothing, so the run can only under-target.
   it("selects nothing when the applied severity floor is itself unrankable", () => {
     const threads = [thread("a", { severity: "low" }), thread("b", { severity: "high" })];
-    const targets = selectBatchTargets(threads, { ...NO_BATCH_FILTER, severityAtLeast: "critical" }, [], []);
+    const targets = selectBatchTargets(threads, { ...NO_BATCH_FILTER, severityAtLeast: "spicy" }, [], []);
     expect(targets).toEqual([]);
   });
 
@@ -172,6 +172,24 @@ describe("selectBatchTargets", () => {
     }, [], []);
     expect(targets.map((t) => t.id)).toEqual(["a"]);
   });
+});
+
+describe("Critical findings and the severity floor", () => {
+  function expectCriticalKept(severityAtLeast: string) {
+    const threads = [
+      thread("long", { severity: "critical" }),
+      thread("short", { severity: "c" }),
+      thread("cased", { severity: " Critical " }),
+      thread("none", { severity: null }),
+      thread("unknown", { severity: "cosmetic" }),
+    ];
+    const targets = selectBatchTargets(threads, { ...NO_BATCH_FILTER, severityAtLeast }, [], []);
+    expect(targets.map((t) => t.id)).toEqual(["long", "short", "cased"]);
+  }
+
+  it("keeps critical and c findings at the low floor", () => expectCriticalKept("low"));
+  it("keeps critical and c findings at the medium floor", () => expectCriticalKept("medium"));
+  it("keeps critical and c findings at the high floor", () => expectCriticalKept("high"));
 });
 
 describe("filter option discovery", () => {
@@ -204,6 +222,11 @@ describe("severityRank", () => {
     expect(severityRank("Medium")).toBeLessThan(severityRank("high") as number);
     expect(severityRank("L")).toBe(severityRank("low"));
     expect(severityRank("h")).toBe(severityRank("HIGH"));
+  });
+
+  it("ranks critical and its short spelling above high", () => {
+    expect(severityRank("critical")).toBeGreaterThan(severityRank("high") as number);
+    expect(severityRank("C")).toBe(severityRank("critical"));
   });
 
   it("is null for an absent or unrecognized severity", () => {

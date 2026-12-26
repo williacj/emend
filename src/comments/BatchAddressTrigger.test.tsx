@@ -176,6 +176,21 @@ describe("BatchAddressTrigger — the filter set (FR-CMT-5, J4-Q1)", () => {
     expect(onAddressAll).toHaveBeenCalledWith(["b", "c"], []);
   });
 
+  function expectCriticalAddressed(floor: string) {
+    const onAddressAll = vi.fn();
+    render(<BatchAddressTrigger onAddressAll={onAddressAll}
+      threads={[thread("long", { severity: "critical" }), thread("short", { severity: "c" }), thread("plain")]} />);
+    fireEvent.click(screen.getByRole("button", TRIGGER));
+    fireEvent.change(screen.getByLabelText("Severity at least"), { target: { value: floor } });
+    expect(screen.getByText("Address all · 2 open comments")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Address 2 comments/ }));
+    expect(onAddressAll).toHaveBeenCalledWith(["long", "short"], []);
+  }
+
+  it("counts and addresses Critical findings at the low floor", () => expectCriticalAddressed("low"));
+  it("counts and addresses Critical findings at the medium floor", () => expectCriticalAddressed("medium"));
+  it("counts and addresses Critical findings at the high floor", () => expectCriticalAddressed("high"));
+
   it("narrows the target set by review pass", () => {
     const onAddressAll = openPanel();
     fireEvent.change(screen.getByLabelText("Review pass"), { target: { value: "run-1" } });
