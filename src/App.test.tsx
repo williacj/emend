@@ -1597,6 +1597,9 @@ describe("App", () => {
       fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
       const column = screen.getByRole("region", { name: "Comments" });
       fireEvent.click(await within(column).findByRole("button", { name: "1 hidden threads" }));
+      // The column can list the thread before the editor mounts, and a reveal then looks nothing up.
+      await waitFor(() => expect(document.querySelector(".editor-shell .cm-content"))
+        .toHaveTextContent("hello world"));
       fireEvent.click(within(column).getByRole("button", { name: "→ Go to passage" }));
       await waitFor(() => expect(finishResolve).toBeTypeOf("function"));
       await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "b.md"); });

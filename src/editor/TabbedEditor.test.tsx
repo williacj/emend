@@ -1959,7 +1959,8 @@ describe("editor/TabbedEditor — reciprocal comment reveal (#2537)", () => {
     const ref = createRef<TabbedEditorHandle>();
     const { rerender } = render(<TabbedEditor ref={ref} request={request("/project", "a.md")} />);
     await waitFor(() => expect(screen.getByRole("tab", { name: /a\.md/ })).toBeInTheDocument());
-    await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "a.md"));
+    // A reveal made before the editor mounts resolves `false` without looking anything up.
+    await waitFor(() => expectActiveTextbox(contentFor("a.md")));
     const withdrawn = thread("withdrawn-a", { anchor: QUOTE_ANCHOR, withdrawn_at: 1 });
     const pending = ref.current!.revealCommentThread(withdrawn);
     await waitFor(() => expect(finishResolve).toBeTypeOf("function"));
