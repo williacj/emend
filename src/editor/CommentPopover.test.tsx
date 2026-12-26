@@ -68,6 +68,7 @@ const THREAD: CommentThread = {
   pending_guidance: null,
   concluded_run: null,
   linked_changes: [],
+  changes_after_resolve: 0,
 };
 
 function addressResult(threads: CommentThread[] = [{ ...THREAD, pending_run: "run-1", pending_run_started: true }]) {

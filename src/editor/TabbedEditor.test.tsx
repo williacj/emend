@@ -1593,6 +1593,7 @@ describe("editor/TabbedEditor — comment-thread wiring to the active tab (#411)
     pending_guidance: null,
     concluded_run: null,
     linked_changes: [],
+    changes_after_resolve: 0,
   };
 
   beforeEach(() => {

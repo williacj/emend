@@ -255,6 +255,8 @@ pub struct ThreadWire {
     /// clearing rule.
     pub concluded_run: Option<ConcludedRunWire>,
     pub linked_changes: Vec<LinkedChangeWire>,
+    /// Changes delivered over a manual resolve taken mid-run; `0` when there are none.
+    pub changes_after_resolve: usize,
 }
 
 /// Confines `path` under `root`, reads its current text, and resolves (get-or-mints) this
@@ -330,6 +332,7 @@ fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
         pending_run_started: thread.pending_run_started,
         pending_guidance: thread.pending_guidance,
         concluded_run: thread.concluded_run.map(ConcludedRunWire::from),
+        changes_after_resolve: thread.changes_after_resolve,
         linked_changes: thread
             .linked_changes
             .into_iter()

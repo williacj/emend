@@ -3936,6 +3936,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
     pending_guidance: null,
     concluded_run: null,
     linked_changes: [],
+    changes_after_resolve: 0,
   };
 
   beforeEach(() => {

@@ -245,6 +245,20 @@ describe("timeline/CommentCard", () => {
     expect(await screen.findByText("Resolved")).toBeTruthy();
   });
 
+  it("says the thread was resolved mid-run when changes arrived afterwards (FR-CMT-21)", () => {
+    const card = createCommentCard("/project", "doc.md", {
+      ...THREAD,
+      linked_changes: [linkedChange("chg-1"), linkedChange("chg-2")],
+      changes_after_resolve: 2,
+    }, { id: "card-1" });
+
+    render(<CommentCard card={card} author="alice" />);
+
+    expect(
+      screen.getByText("You resolved this while the agent was working — 2 changes arrived after."),
+    ).toBeTruthy();
+  });
+
   it("hands a decision to the document when an editor can enact it, and records nothing itself", () => {
     const withLinks = { ...THREAD, linked_changes: [linkedChange("chg-1"), linkedChange("chg-2")] };
     const card = createCommentCard("/project", "doc.md", withLinks, { id: "card-1" });

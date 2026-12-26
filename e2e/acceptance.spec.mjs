@@ -6,11 +6,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realp
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  addressWithAi,
   armBatchAddressFault,
   createComment,
   linkChanges,
   loadCommentThreads,
   replyToComment,
+  resolveComment,
 } from "./support/commentsDriver.mjs";
 import { createCorpusFixtureProject } from "./support/corpusFixture.mjs";
 import { proposeChanges } from "./support/deliveryDriver.mjs";
@@ -4758,6 +4760,37 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     const reopened = await openCommentThread(page, "Hello");
     await expect(reopened).toContainText("Addressed — pending review.");
     await expect(reopened).toContainText("2 linked changes");
+  });
+
+  test("a delivery into a thread resolved mid-run returns it to pending review and says so (FR-CMT-21)", async ({
+    page,
+  }) => {
+    const content = "Hello brave world.\n";
+    project = createFixtureProject(content);
+    await createComment(project.root, project.path, "reviewer", "Prefer a stronger adjective.", null, 0);
+    const [{ id }] = await loadCommentThreads(project.root, project.path);
+    await addressWithAi(project.root, project.path, id, "you", 10, "run-mid");
+    await resolveComment(project.root, project.path, id, "you", 20);
+    await proposeChanges(
+      project.root,
+      project.path,
+      content,
+      [{ range: { offset: content.indexOf("brave"), length: 5 }, replacement: "bold" }],
+      "Stronger adjective.",
+      undefined,
+      "run-mid",
+    );
+
+    await openDoc(page);
+    const card = page
+      .locator('[data-card-kind="comment"]')
+      .filter({ hasText: "Prefer a stronger adjective." });
+    await expect(card).toContainText("Addressed — pending review.");
+    await expect(card).toContainText("You resolved this while the agent was working — 1 change arrived after.");
+
+    await card.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(card).toContainText("Resolved");
+    await expect(card).not.toContainText("arrived after");
   });
 
   test("decisions made in the document and on the revision card reach the linked comment (FR-CMT-3/7)", async ({

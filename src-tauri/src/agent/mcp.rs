@@ -880,5 +880,15 @@ mod tests {
         assert!(!thread.resolved);
         assert!(!thread.reopened);
         assert_eq!(thread.linked_changes.len(), 2);
+        assert_eq!(thread.changes_after_resolve, 2);
+    }
+
+    #[test]
+    fn a_delivery_into_a_thread_no_one_resolved_reports_no_changes_after_a_resolve() {
+        let (_dir, root, _) = addressed_project(&["Reword this."]);
+
+        deliver_as_run(&root, "run-1");
+
+        assert_eq!(reload(&root)[0].changes_after_resolve, 0);
     }
 }
