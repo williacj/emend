@@ -28850,3 +28850,8 @@
 {"ts":"2026-12-27T01:27:22.451Z","run":"be04949f-8a29-406c-a4ef-8859dc84ad79","layer":"L3","event":"slot.release","card":294}
 {"ts":"2026-12-27T01:27:22.451Z","run":"be04949f-8a29-406c-a4ef-8859dc84ad79","layer":"L3","event":"trigger","trigger":"pull"}
 {"ts":"2026-12-27T01:27:22.742Z","run":"be04949f-8a29-406c-a4ef-8859dc84ad79","layer":"L0","event":"call.end","system":"forge","side":"read","ms":290.4166390001774,"outcome":"failed"}
+{"ts":"2026-12-27T01:27:25.454Z","run":"be04949f-8a29-406c-a4ef-8859dc84ad79","layer":"L5","event":"push.end","dispatch":null,"ref":"refs/rigger/events","outcome":"pushed","ms":2706,"bytes":6605624,"parent":"0a191de48ebfa7aef9b2cfa4528196942dea900a","commit":"ba092dfcaf0f47f48f4557caf4841ef6df526f75"}
+{"ts":"2026-12-27T01:32:26.876Z","run":"d9405b3b-9373-4ac4-8e9e-863b020e67b9","layer":"L0","event":"call.end","system":"git","operation":"check-ref-format","ms":1.3766239999999925,"outcome":"ok"}
+{"ts":"2026-12-27T01:32:26.882Z","run":"d9405b3b-9373-4ac4-8e9e-863b020e67b9","layer":"L3","event":"run.start","concurrency":2}
+{"ts":"2026-12-27T01:32:26.935Z","run":"d9405b3b-9373-4ac4-8e9e-863b020e67b9","layer":"L3","event":"trigger","trigger":"pull"}
+{"ts":"2026-12-27T01:32:27.212Z","run":"d9405b3b-9373-4ac4-8e9e-863b020e67b9","layer":"L0","event":"call.end","system":"forge","side":"read","ms":276.14868900000005,"outcome":"failed"}
