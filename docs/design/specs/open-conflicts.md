@@ -17,7 +17,25 @@ CJ reviewed this list on 2026-12-26. **Accepted as drawn:** UXR-Q30.1 (with the 
 | 21-1 | Full contents and shortcuts of File, Edit and Help | As drawn in `21b`, now with no shortcut on Keyboard Shortcuts (Ctrl+/ toggles a comment in the editor). |
 | 22-3 | How does a sighted reader see the rest of a clipped status line? | A tip on hover, and the clipped text in the Tab order with the same tip on focus (`22a.rest`); the line still never wraps. |
 | 23-2 | Empty Recent list copy | As drawn in `23a`. |
-| 37-1 | Saving an edited comment uses ⌘⏎ / Ctrl+Enter (`comments.md`). Should it follow Enter, as message composers now do? | Keep it. A comment body is multi-line text, saving an edit is not sending a message, and Enter must keep starting a new line there. |
+
+## Questions for the owner (38)
+
+Turn 16 against the approved requirements. The first nine are already in `../../ux-design.md` as UXR-Q26; the last three are new, because neither J2 nor UXR-Q26 covers them.
+
+| # | Question | Recommendation |
+|---|---|---|
+| UXR-Q26.1 | Naming, renaming and deleting a Workshop conversation | *New conversation* until the first reply, then a title from the first message; rename in place; Delete with a confirmation, never on **Previous project conversation** (`16a.4`, `16l.5`). |
+| UXR-Q26.2 | Conversations without their document | One group at the foot of the Workshop list, now *Document not available*, for missing, recovered, unsupported and discarded documents; relink offers only missing ones and can be undone (`16l`). |
+| UXR-Q26.3 | When the migration notice is settled | On dismissal (`16g.1`). |
+| UXR-Q26.4 | Handing off earlier chat | Whole exchanges, told before preparing that they go to the agent, reviewed in the composer; preparing takes the one run slot (`16j`). |
+| UXR-Q26.5 | A summary that can't fit in a new session | *Shorten the summary…*, then *Start without it*; the marker says what was given (`16g.7`, `16g.11`, `16g.16`). Both send the new session something other than the exact accepted text, so **FR-CONV-9 needs a sentence allowing it when the author chooses it**. |
+| UXR-Q26.6 | Per-conversation memory | Filter, scroll position and unsent text (`16c`). |
+| UXR-Q26.7 | The menu item | *Open Workshop*, in View on macOS and in File on Windows, no shortcut (`16b`). |
+| UXR-Q26.8 | Attention across conversations, and the composer lines | All four as drawn (`16d`, `16c.5`, `16a`, `16k`). One thing to fix if accepted: the unseen dot looks like the unsaved dot and differs only by side of the name, so it needs its own shape. |
+| UXR-Q26.9 | How the author shares history | A choice in the existing Share menu, linked from the status popover. Not drawn. |
+| 38-1 | What an empty Workshop shows | A ready message box; the first Send creates the conversation (`16a.5`). |
+| 38-2 | Does the header say *Continuing*? | No. §2 says nothing extra is shown, so only the popover carries the word (`16g.3`, `16g.4`). |
+| 38-3 | Does a summary the author removed come back? | *Add it back* until Send, then no (`16e.6`). |
 
 ## Consolidated review (2026-08-28)
 
@@ -25,13 +43,15 @@ CJ reviewed this list on 2026-12-26. **Accepted as drawn:** UXR-Q30.1 (with the 
 
 > **All seven were ratified by CJ on 2026-08-28 and are applied.** This file is retained as the record of what was escalated, the code evidence behind it, and how each was disposed.
 
-> **Current status (30).** CJ’s rulings 4–6 (2026-10-15) close Decision 2 timing, the two-computer conflict, the merge design and status detection. Still open: Decision 1 (access line), `16l` Rename/Delete, naming, the menu and keyboard route, F10/F15, and the J13 footer and queued deltas.
+> **Status (30), superseded for turn 16 by *Questions for the owner (38)*.** CJ’s rulings 4–6 (2026-10-15) close Decision 2 timing, the two-computer conflict, the merge design and status detection. Still open: Decision 1 (access line), `16l` Rename/Delete, naming, the menu and keyboard route, F10/F15, and the J13 footer and queued deltas.
 
 > **Status (29).** CJ’s visual brief (2026-10-15) settles Decision 2’s routes (no preview step) and rules out privacy language and Git words. New J# deltas from (29): the Workshop composer footer is a **new element** (§J13-5); queued turns state their captured destination (§J13-6); naming `New conversation` until the first reply; View › Workshop and keyboard routes flagged for CJ; `16l` draws relink (CONV-7) and proposals for F10, F14, F15 (§J2-4a). Status words are the brief’s four; the Architect still confirms detection.
 
 > **Status (28).** Turn 16 raises **three J# conflicts** and carries **three open decisions** from PR #2692, plus four new J# gaps (F18–F21) and three Architect confirmations. Everything earlier remains disposed.
 
-## Open (28)–(29) — agent conversations (PR #2692, #2690)
+## Closed in (38), kept as the record — agent conversations (PR #2692, #2690)
+
+Items 1 and 2 are resolved by J2 as amended. The rest is resolved or carried by UXR-Q26, listed above.
 
 0. **(29) from the brief.** (a) Workshop composer footer is new, not J13 reuse — §J13-5. (b) Menu placement and keyboard route — `16b.2–3` tagged, CJ’s. (c) F10/F14/F15 and relink — `16l`, §J2-4a; the brief says delete/archive/export is unspecified, so `16l.5` is a proposal only. (d) Summary timing — **ruled (30)**: supplied when the document is created, or never.
 

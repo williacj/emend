@@ -12,9 +12,13 @@ Read `specs/` for the implementable detail. Each spec file covers one surface an
 
 Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md` wins. Where they disagree on **appearance**, the hi-fi mocks win. Where they disagree about the *same* thing, or a mock implies behavior `ux-design.md` does not record, **raise it with CJ** — neither document is amended by the reader (`CLAUDE.md`, "Reading `docs/design/`").
 
-## Current status (37)
+## Current status (38)
 
-**Refresh (37) is current: Part B of the owner's brief of 2026-12-26.** `Ask agent` is present on an untitled document and saves it first as `Untitled.md` (`9g`); Save As is no longer described as the only way in. The status bar names all four display modes. Composer hints say Enter sends. Four faults in (36) are fixed. See `CHANGELOG.md` (37).
+**Refresh (38) is current: Part C of the owner's brief of 2026-12-26.** Turn 16 (agent conversations) is redrawn against the approved requirements and is **buildable except where a frame is tagged PROPOSED**; `specs/agent-conversations.md` opens with the split. New: empty and long Workshop lists, the Windows menu route, two-line history status, the summary-can't-fit error, preparing and failed states for earlier chat, and recovered and unsupported documents. Four corrections to (37), and the active row in the Windows rails of turns 17–23. Questions are in `open-conflicts.md` *Questions for the owner (38)*. Part D follows. See `CHANGELOG.md` (38).
+
+## Status (37)
+
+**Refresh (37): Part B of the owner's brief of 2026-12-26.** `Ask agent` is present on an untitled document and saves it first as `Untitled.md` (`9g`); Save As is no longer described as the only way in. The status bar names all four display modes. Composer hints say Enter sends. Four faults in (36) are fixed. See `CHANGELOG.md` (37).
 
 ## Status (36)
 
@@ -149,7 +153,7 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/project-open-status.md` | **Project-open progress and outcomes (#1752 / J9 / FR-X-11)**: the shared status region on welcome, authoring and workshop; the band **adopted, not replaced**; welcome placement, hierarchy and action order; control states, announcements and clipping. **§11: all eight J9 dispositions ratified into the repo on 2026-09-14; item 1 reversed by CJ 2026-10-01, with its repo prose pending at export and applied by issue #2531.** |
 | `amendments/j9-project-open-status-prose.md` | History of the #1752 prose alignment. §1 and §6’s facet rule are in the repo; **§3 is superseded** by `2026-10-01-pending-prose.md` §A. |
 | `amendments/2026-10-01-pending-prose.md` | **(20) Exact J9 replacements and site-by-site untitled-comment edits** for the two repo alignments pending at export and applied by issue #2531. |
-| `specs/agent-conversations.md` | **(30) Proposed** — Workshop entry and list, per-document Timeline header, Elsewhere row, summary handoff, cross-document links, history status and migration notices (`16a`–`16i`). Not implementable until PR #2692's amendments land. |
+| `specs/agent-conversations.md` | **(38)** Workshop entry and list, per-document Timeline header, runs elsewhere, summary handoff, cross-document links, history status and errors, migration, documents and their conversations (`16a`–`16l`). Buildable except the parts it marks Proposed. |
 | `amendments/j2-j13-agent-conversations.md` | **(30) Proposed J2 / J13 (and consequential J7) prose** for CJ, not applied. |
 | `specs/voice.md` | **(22) Voice surfaces**, and **(24) `14g`** retryable-error hover, pressed and focus cues (§1a) — the shared mic chip (light + dark), collapsed-host fit at 900/1000px, Voice Settings, comment-composer and Timeline provisional text, editor multiline ghost, error routes, the 55% freeze, shipped copy and the parity list against `docs/alignment-voice/`. |
 | `specs/formatted-view.md` | **(36)** Rich text code, task lists, tables, images and links (`17a`–`17f`). |
@@ -166,7 +170,7 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 
 ## Fidelity
 
-- `mocks/Emend Authoring Shell.dc.html` (options `3a`–`3d`, `4a`–`4g`, `5a`–`5d`, `6a`, `6b`, `6c`, `9a`–`9h`, `10a`–`10c`, `11a`–`11c`, `12a`–`12f`, `13a`–`13h`, `14a`–`14g`, `15a`–`15d`, `16a`–`16k`, `17a`–`23d`) — **high fidelity** (turn 16 is a proposal; its run cards are illustrative). Colors, type, spacing, radii and shadows are final; recreate pixel-accurately.
+- `mocks/Emend Authoring Shell.dc.html` (options `3a`–`3d`, `4a`–`4g`, `5a`–`5d`, `6a`, `6b`, `6c`, `9a`–`9h`, `10a`–`10c`, `11a`–`11c`, `12a`–`12f`, `13a`–`13h`, `14a`–`14g`, `15a`–`15d`, `16a`–`16l`, `17a`–`23d`) — **high fidelity** (frames tagged PROPOSED wait on the owner; turn 16’s run cards are illustrative). Colors, type, spacing, radii and shadows are final; recreate pixel-accurately.
 - `mocks/Emend Wireframes.dc.html` (options `1a`–`1n`) — **low fidelity.** Layout, hierarchy and flow only; style from the hi-fi specs. `1n` frame 4 is the **only** drawing of the FR-ED-7 Compare destination, and stays a recorded gap at hi-fi.
 
 Each mock option carries a visible id badge (`3a`, `4b`, …). Use those ids when discussing screens.
@@ -280,7 +284,7 @@ Their behavior is **J10 — "Correct your own comment (revise or withdraw)"** (e
 
 - **J10 child-first Delete** (`5d`, `specs/comments.md`). A live descendant keeps `Delete comment` present but inert with `Delete replies first.` — no link, no confirmation, no owner moderation. The cascade confirmation and “replies will remain” are gone; a placeholder with a live reply is now only the late-offline-reply convergence state.
 - **Collapsed Timeline** (`4c`–`4g`). The 400px column keeps its width; refresh (17) used `Comments are available after Save As` for untitled documents, **superseded by refresh (20)**, which uses `No comments in this document` after a successful empty load for either document kind; collapse persists per window; the composer, provider switcher and mic live only in expanded Timeline; a comment-card run gets `Show the run` plus `Unsaved text sent with this run` only when text was sent; a run started elsewhere expands Timeline, keeps a facet that shows it or else selects `All`, and focuses its owning card. Permission attention stays a badge.
-- **Pathless selection** (`9g`). **(36)** `Comment` · `Quote to chat` · `Ask agent`, before and after the document is in the project. `Ask agent` saves an untitled document first as `Untitled.md`, with no dialog (D40, J12 Phase G); Save As is no longer the only way in. An untitled document with comments: `9g.7`/`9g.8`.
+- **Pathless selection** (`9g`). **(37)** `Comment` · `Quote to chat` · `Ask agent`, before and after the document is in the project. `Ask agent` saves an untitled document first as `Untitled.md`, with no dialog (D40, J12 Phase G); Save As is no longer the only way in. An untitled document with comments: `9g.7`/`9g.8`.
 - **Editor mic** (`3c`, `3d`). Fixed 28×26 chip, state carried by fill, glyph and accessible name; measured overflow keeps one row.
 - **D27 recovery** (`9h`). Former path in the italic label and title bar, a neutral explanatory notice, no active rail row — distinct from the clean refusal and the omission-only session.
 

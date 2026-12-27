@@ -16,11 +16,11 @@ Options: `9a` (Windows, over-cap, annotated, full window), `9b` (macOS peer, wit
 |---|---|
 | A tab, named for the path it was displaced from, carrying an `UNTITLED` qualifier | A backing file, a project path, or a rail row (while it is active, **no rail row is marked active**) |
 | An **editable** buffer (in the over-cap state, an empty one) | Autosave, a dirty state, a save path, or a status-bar saved-state slot on either platform |
-| `[Save As…]`, which **adopts** the buffer at a chosen path; **(36)** or an ask — a post naming an agent, or `Ask agent` on a selection — which saves it at the project root as `Untitled.md` first (D40, FR-ED-10, J12 Phase G). Comments can be created before adoption | `Share ▾`, or any other control that needs a path (`Ask agent` is present: it saves the document first) |
+| `[Save As…]`, which **adopts** the buffer at a chosen path; **(37)** or an ask — a post naming an agent, or `Ask agent` on a selection — which saves it at the project root as `Untitled.md` first (D40, FR-ED-10, J12 Phase G). Comments can be created before adoption | `Share ▾`, or any other control that needs a path (`Ask agent` is present: it saves the document first) |
 | **The ordinary editor toolbar**, in the pathless composition (`authoring-shell.md`) — mode switch, format group, redline group at ≥1 change, **comment group at ≥1 comment (20)**, mic, `Timeline ››` | A dirty state or a dirty dot — **giving it a real editor is exactly when someone would wire dirty tracking in; there is nowhere to put it** |
 | Durable persistence with the session across quit and relaunch | Any state in which a save clears the over-cap notice — there is no path to save to while it is untitled |
 
-It is **not saved anywhere until `[Save As…]` succeeds**, and no part of this surface may imply otherwise.
+It is **not saved anywhere until a save into the project succeeds**: `[Save As…]`, at a path the author chooses, or an ask (a post naming an agent, or `Ask agent` on a selection), which saves it at the project root as `Untitled.md` first (D40, FR-ED-10, J12 Phase G). No part of this surface may imply otherwise. *(Corrected (38), #323: this line still named Save As as the only way.)*
 
 ## Anatomy, top to bottom
 
@@ -56,7 +56,7 @@ Where the pane is too narrow for the provenance sentence, the reason line opens 
 
 > This work is here, but Emend can't keep it in your session.
 >
-> It's larger than the 2 MiB Emend can hold per tab, so it won't be there after you quit. Nothing has been lost — the text is in front of you. Saving it into the project is the only way to keep it: use `Save As…`, or ask the agent about it, which saves it as `Untitled.md`. *(Revised (36): Save As is no longer the only route in.)*
+> It's larger than the 2 MiB Emend can hold per tab, so it won't be there after you quit. Nothing has been lost — the text is in front of you. Saving it into the project is the only way to keep it: use `Save As…`, or ask the agent about it, which saves it as `Untitled.md`. *(Revised (37): Save As is no longer the only route in.)*
 
 The one action is `Save As…`. **There is no `[Hide message]` on this state** — it is a live risk the author can still act on, not a fact about the past.
 
@@ -390,7 +390,7 @@ Appearance binds here. Behavior binds in `../ux-design.md` — J2's correlated-m
 ### The mic (`9a`/`9b`, `3c.10`)
 Present on the pathless pane before and after adoption (UXR-Q14.1). Under finalization it is frozen with the rest of the toolbar and an uncommitted partial is discarded — see `authoring-shell.md` *Dictation mic*.
 
-### Pathless selection popover (`9g`) — corrected (36)
+### Pathless selection popover (`9g`) — corrected (37)
 `Comment` · `Quote to chat` · `Ask agent`, the ordinary three items (UXR-Q14.4 as amended 2026-12-25, D40). `Ask agent` saves the document as `Untitled.md` first, with no dialog, then runs (J12 Phase G). After any successful save, by Save As or by an ask, the popover keeps its items on the same selection, with no editor re-creation (J12 Phase F).
 
 ### Second entry route — legacy unsupported tab with retained text (`9h`, D27 / #2515)
