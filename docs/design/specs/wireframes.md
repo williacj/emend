@@ -9,9 +9,9 @@ File: `mocks/Emend Wireframes.dc.html`, options `1a`–`1n`. Built from `docs/ux
 | `1a` | Welcome / first launch | J8; `src/onboarding/WelcomeScreen.tsx`, `WritingPartnersPanel.tsx`, `ProviderChip.tsx` |
 | `1b` | Workshop mode | J2 Phase A; §2 "Project rail states" (as amended for #1720 — the rail shows `DOCUMENTS` + `SKILLS`; hi-fi treatment in `6a`/`6b`/`6c`) |
 | `1c` | **Authoring shell** | §4 — **superseded by the hi-fi specs**; its rail carries the same two sections, with `Updating documents…` on the Documents group; see `authoring-shell.md`, `comments.md`, `timeline-rail.md` |
-| `1d` | Agent working / queued / permission-waiting | §2 "Agent states", "Agent concurrency", J7; `src/timeline/AgentWorkingCard.tsx` |
-| `1e` | 1-by-1 triage + changes-as-list | J1 Phase C; `src/editor/RedlineToolbar.tsx`, `RedlinePopover.tsx`, `RedlineReview.tsx` |
-| `1f` | Change-set card states | §2 UXR-Q5; `src/timeline/ChangeSetCard.tsx` |
+| `1d` | Agent working / queued / permission-waiting | §2 "Agent states", "Agent concurrency", J7; `src/timeline/AgentWorkingCard.tsx` **Hi-fi in turn 28 (41)** |
+| `1e` | 1-by-1 triage + changes-as-list | J1 Phase C; `src/editor/RedlineToolbar.tsx`, `RedlinePopover.tsx`, `RedlineReview.tsx` **Hi-fi in `29a`–`29c`, `29e` (41)** |
+| `1f` | Change-set card states | §2 UXR-Q5; `src/timeline/ChangeSetCard.tsx` **Hi-fi in `29d`, turn 30 (41)** |
 | `1g` | Workflow run + findings | J3; `src/comments/severity.ts` **Hi-fi in turn 25 (39)** |
 | `1h` | Comment addressing | J4; `src/comments/CommentThreadCard.tsx`, `BatchAddressTrigger.tsx` |
 | `1i` | Start review sheet | J5 **Hi-fi in `26a` (39)** |
@@ -21,4 +21,4 @@ File: `mocks/Emend Wireframes.dc.html`, options `1a`–`1n`. Built from `docs/ux
 | `1m` | Settings | §4 "Settings (inventory only)" |
 | `1n` | **FR-ED-7 changed on disk** — five frames: detection, blocked Save, Reload + the honest gap after it, Compare, Reload failure; plus the Missing-on-disk distinction | FR-ED-7; §"Document integrity & lifecycle moments"; `src/editor/ExternalChangeBanner.tsx`, `ExternalChangeCompare.tsx`. **Hi-fi in `11a`–`11c` / `document-integrity.md`** — except frame 4 (Compare), which stays the only drawing of that destination |
 
-`1c` and `1n` have hi-fi counterparts (`1n` except its Compare frame). The obvious next candidates are `1d` (agent states inside the shell) and `1e` (triage), since both live in the shell that is now specified.
+**(41)** `1d`, `1e` and `1f` now have hi-fi counterparts too, as `1c` and `1n` do (`1n` except its Compare frame).

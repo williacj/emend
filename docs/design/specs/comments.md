@@ -65,10 +65,10 @@ Padding 13px, gap 9px, white. Windows: 1px `#E3DFD6`, radius 8px, `0 1px 2px rgb
 
 Rows in order:
 
-1. **Header** (gap 9px) — 26px avatar circle · author 12.5px/500 · relative time 11px `#A39E92` · right-aligned action cluster (`margin-left:auto`, gap 10px, 13px, `#6B665C`): `⋯` menu · `✎` edit · `✓` resolve. Drawn always-visible in the mocks; they may reveal on hover/focus but must stay keyboard-reachable.
+1. **Header** (gap 9px) — 26px avatar circle · author 12.5px/500 · relative time 11px `#A39E92` · right-aligned action cluster (`margin-left:auto`, gap 10px, 13px, `#6B665C`): `⋯` menu · `✎` edit · `✓` resolve. **On another person's comment `✎` is absent, and so is *Delete comment* in the menu (J10; corrected in every frame, (42)).** Drawn always-visible in the mocks; they may reveal on hover/focus but must stay keyboard-reachable.
 2. **Body** — 13px/1.6, `#33302A`.
 3. **Collapse row** — **only when the thread has 2+ replies**: `▸ 2 more replies`, 12px `#4F46E5`, 500. The newest reply always stays visible below it; the middle replies are what collapse. A thread with one reply renders it inline with no collapse row. Expansion is per-thread and not persisted.
-4. **Reply block** — `padding-left:11px; border-left:2px solid #EDEAE2`, gap 6px. 20px avatar · name 12px/500 · time 11px `#A39E92` right · small `⋯ ✎` cluster 12px `#8C8779`. Body 13px/1.6.
+4. **Reply block** — `padding-left:11px; border-left:2px solid #EDEAE2`, gap 6px. 20px avatar · name 12px/500 · time 11px `#A39E92` right · small `⋯ ✎` cluster 12px `#8C8779` (`✎` on your own replies only). Body 13px/1.6.
 5. **Reply affordance** — collapsed one-line field: padding 9px 11px, radius 7px (Win) / 8px (mac), bg `#FCFBF8` (Win) / `#FAF8F3` (mac), hairline border, placeholder `Reply…` 12.5px `#A39E92`. Expands to a textarea on focus.
 
 ## Overflow menu
@@ -302,9 +302,9 @@ The 340px popover composer carries the shared 28×26 mic. **Placement:** the lef
 - **The box (`19b`).** Opens at the top of the column, above every card, with focus in it. A *¶ Whole document* chip names its target instead of a quote (11px 500, toolbar fill, 1px edge, radius 10px). The field takes the accent edge and the `.18` focus halo. *Comment* is disabled until there is text. Esc and *Cancel* close it and return focus to the header button.
 - **The card (`19c`).** An ordinary thread card with the chip in place of the quote. No gutter icon and no highlight in the text: it has no anchor (§2, the fourth carrier binds only where a live anchor exists).
 - **Order (accepted, CJ 2026-12-26).** Position order already puts document-level threads in the unpositioned tail (UXR-Q13). A quiet divider, *ABOUT THE WHOLE DOCUMENT* (10.5px 500, `.08em`, with a 1px rule), separates them from anchored threads. Recency shows no divider.
-- **Empty column (`19d`, Proposed copy).** *No comments in this document* (500 12.5px) and *Select text to comment on it, or use Comment on document above.* (12px secondary). The header button stays.
+- **Empty column (`19d`, accepted, 19-3).** *No comments in this document* (500 12.5px) and *Select text to comment on it, or use Comment on document above.* (12px secondary). The header button stays.
 - **App menu (`19e`).** Edit › *Comment on Document*, after Select All, on both platforms. No shortcut.
-- **When the comments column is hidden (Proposed, question 19-1).** The Timeline keeps the rail. The box opens as the editor's comment popover (340px, popover shadow), pinned to the top right of the document pane. After *Comment* it does not vanish: it becomes a confirmation, *Comment added to the whole document.* / *It's in the comments column, which the Timeline is covering.*, with *Show comments* (switches the rail to the comments column and selects the new thread) and *Done* (focused). The toolbar's comment count steps up and takes a brief accent tint; under reduced motion the tint simply appears and clears. No timer closes the confirmation.
+- **When the comments column is hidden (accepted, 19-1).** The Timeline keeps the rail. The box opens as the editor's comment popover (340px, popover shadow), pinned to the top right of the document pane. After *Comment* it does not vanish: it becomes a confirmation, *Comment added to the whole document.* / *It's in the comments column, which the Timeline is covering.*, with *Show comments* (switches the rail to the comments column and selects the new thread) and *Done* (focused). The toolbar's comment count steps up and takes a brief accent tint; under reduced motion the tint simply appears and clears. No timer closes the confirmation.
 
 ---
 
@@ -341,5 +341,5 @@ Behaviour: `../../ux-design.md` J4 (*The `@` autocomplete*, *One post, one run*)
 - `Address with AI` sits under the replies and above the reply box; while a run holds the thread the status box takes its place and the reply box stays (`24d`, `24e`).
 - `also queued behind another agent run` is a second status box 5px under the first (`24e.4`).
 - Each delivery is its own box, `↳ 2 changes from Agent · 26m ago`, with `Go to →`, `Accept both`, `Reject` (`24f`). While any change is undecided, `✓` is inert with the reason in the status box, counting **all** undecided changes.
-- On another person's comment `✎` is **absent** (J10). Older frames (`4a`, `5a`) still draw it; turns 24 and 25 are right.
+- On another person's comment `✎` is **absent** (J10).
 - **Untitled document (`24g`):** while it is saved, the status box reads `Saving this document before the agent starts — you can’t edit or delete this comment yet.` After a failed or cancelled save, the line from §2, and a `Save As…` button under it (accepted, CJ 2026-12-26, 39-1). `docs/mention-dispatch-visual-refresh-brief.md` predates D40 on this point; §2 wins.

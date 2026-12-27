@@ -14,7 +14,7 @@ Mocks: turn 26 (`26a`–`26h`), refresh (39); finishes wireframes `1i`, `1j`, `1
 - With more than one review the name is a switcher, `Launch brief ▾ 1 of 3`.
 - The name clips first. Below 1000px the faces become `2 reviewers`. The sync words never clip.
 
-**The card (`26c`).** `REVIEW` while it gets ready (`Getting the review ready…`), `REVIEW LIVE`, `REVIEW COMPLETED`, `REVIEW ENDED`. The live card lists each reviewer and what they are doing (`invited`, `viewing now`, `invited 3d ago` with `Resend`), then `View comments`, `Complete…`, `Cancel review`, `GitHub ↗`. Couldn't start (accepted, 39-5): `Couldn’t start the review`, the reason, that no one was invited and no document changed, `Try again` · `Edit…`, which reopens the sheet as it was.
+**The card (`26c`).** `REVIEW` while it gets ready (`Getting the review ready…`), `REVIEW LIVE`, `REVIEW COMPLETED`, `REVIEW ENDED`. The live card lists each reviewer and what they are doing (`invited`, `viewing now`, `invited 3d ago` with `Resend`; nothing for someone who has joined and isn’t looking), then `View comments`, `Complete…`, `Cancel review`, `GitHub ↗`. Couldn't start (accepted, 39-5): `Couldn’t start the review`, the reason, that no one was invited and no document changed, `Try again` · `Edit…`, which reopens the sheet as it was.
 
 **Completing (`26d`).** Undecided changes stop it: they are listed per document, `Review them now` leads and `Complete review` is unavailable. Open comments are a sentence, not a stop.
 
@@ -24,7 +24,7 @@ Mocks: turn 26 (`26a`–`26h`), refresh (39); finishes wireframes `1i`, `1j`, `1
 
 Absent, not greyed out: rail, tabs, agent, formatting, Accept, Reject, Resolve, Dismiss, Reopen, and any *finish review*.
 
-- **Arriving (`26e`):** one button, `Sign in with GitHub`; then the code (Plex Mono 600 28px) with `Open GitHub` and `Copy code`; then `REVIEWS WAITING FOR YOU`; then the reviewer's window at once, saying `Opening review…`.
+- **Arriving (`26e`):** one button, `Sign in with GitHub`; then the code (Plex Mono 600 28px) with `Open GitHub` and `Copy code`; then `REVIEWS WAITING FOR YOU`, with `Signed in to GitHub as …` and `Sign out` under the list (FR-X-9, §2 *Reviews waiting*); then the reviewer's window at once, saying `Opening review…`.
 - **Window (`26f`):** a 44px top bar: the review's name with `Documents: 3 ▾`, `from CJ`, what just happened, `Back to reviews`. The page, and a 372px REVIEW column.
 - **Selecting text** offers `Comment` and `Suggest`. *Suggest* starts from the words on screen and shows the old and new wording under `CJ will see`.
 - **Tracked changes** show in the ordinary redline and can't be decided.

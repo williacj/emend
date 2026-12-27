@@ -2,6 +2,42 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (44) — CJ's answers to (43)
+
+1. **43-1 to 43-5 accepted.** `20f`, `21e` and `31b` say so.
+   - **`20f` is redrawn.** It offered Dismiss only. It now says *Nothing was deleted.* and has *Try again*, as accepted in 43-4.
+2. **`amendments/2026-12-26-conversations-and-part-a-prose.md`** now carries all five.
+3. **Still open:** 20-2, which waits on the Architect, and UXR-Q12.
+
+## 2026-12-26 (43) — The remaining answers, sharing conversations, and the unseen mark
+
+1. **Accepted by CJ:** UXR-Q26.1 to .9, 38-1, 38-3, 17-4, 19-1, 19-3, 20-3, 20-4, 21-1, 22-3, 23-2. Frames that said PROPOSED for these say ACCEPTED.
+2. **Turn 31, `31a`–`31c`: sharing conversations** (UXR-Q26.9). In the Share menu and linked from the status popover (`16g.4` has the link too). `agent-conversations.md` §7b.
+3. **`31d`: the unseen mark** (UXR-Q26.8). The 6px dot is now the word *New* or *Failed*, in every turn 16 frame that had it. `agent-conversations.md` §4. No new colours.
+4. **New `amendments/2026-12-26-conversations-and-part-a-prose.md`.** It includes the FR-CONV-9 sentence that UXR-Q26.5 needs.
+5. **Found while closing the list:** `20f` and `21e` were marked Proposed in (36) but never put to CJ. They are 43-4 and 43-5.
+6. **Proposed:** 43-1 to 43-3, on sharing.
+
+## 2026-12-26 (42) — CJ's answers to (41), and three corrections
+
+1. **41-1 to 41-8 accepted.** Turns 28–30 say so. The `ux-design.md` edits are in the new `amendments/2026-12-26-run-and-changes-prose.md`.
+2. ***last seen 2h ago* removed** from the review card (`26c.3`). It had no source.
+3. ***Sign out* kept** on the reviewer's list (`26e.3`, `26e.4`). Its source is FR-X-9 and §2 *Reviews waiting*, now noted beside it.
+4. **No edit pencil on other people's comments**, in `4a`–`4f`, `5a`, `5b`, `5d`, `13h`, `16c` and `16d`. `4a` and `4b` also offered *Delete comment* on someone else's comment; that is gone too (J10).
+5. **`state.md`'s current status** was brought up to date in (41) and says (42) now.
+
+## 2026-12-26 (41) — The run card, deciding changes, and what *Address all* delivers
+
+Sources: `../ux-design.md` §2, J1, J4, J7, J13 (main @ `55e3d6c`), `docs/decision-read-visual-refresh-brief.md`, and the shipped cards. Turns 28–30 are new; no earlier turn changes.
+
+1. **Turn 28, the run card.** Every state of an ordinary run, the permission block with all its answers, and the endings. New spec `agent-run-card.md`. Finishes `1d`.
+2. ***Checking decisions*.** One ordinary feed line per document, in running, finished, stopped and failed runs. Answers the decision-read brief.
+3. **Turn 29, deciding changes.** The window on a change, the toolbar group with *Bulk* and its overflow, one-by-one review, every state of the delivery card, and changes as a list (P2). New spec `deciding-changes.md`. Finishes `1e` and `1f`.
+4. **Turn 30, what comes back from *Address all*.** Grouped by comment, with defended comments kept apart, and an interrupted run.
+5. **Corrected in `timeline-rail.md`:** the delivery card says `Agent`, not `Claude`, and no longer lists `no files added`. `3a` still shows both.
+6. **Two new values:** the hover tints of Accept `#DDEBE1` and Reject `#F1E1DD`, in `tokens.md`.
+7. **Proposed:** 41-1 to 41-8, each with a recommendation, in `open-conflicts.md`.
+
 ## 2026-12-26 (40) — CJ's answers to (39)
 
 CJ accepted all eight recommendations, 39-1 to 39-8. No drawing changes shape.

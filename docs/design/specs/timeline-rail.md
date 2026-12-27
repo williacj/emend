@@ -56,13 +56,15 @@ Never `refs: 0`, never "no files read", never an empty row holding the space. An
 
 ### Change-set (revision) card
 
+**(41)** Its states are in `deciding-changes.md` (`29d`), and the same card grouped by comment in `30a`. The run card is `agent-run-card.md`. The name on the card is `Agent`, as CJ ruled for #1817; `Claude` below was a leftover. `no files added` is dropped: §2 gives the metrics as changes and sections.
+
 White, emphasized — Win: 1px `#C6BFAE` + `0 2px 8px rgba(31,29,26,.07)`, radius 8px. mac: `0 3px 12px rgba(31,29,26,.1), 0 0 0 1px #D8D2C4`, radius 10px. Padding 12px, gap 9px.
 
 Contents in order:
 
-1. **Header** — `REVISION` badge (IBM Plex Mono 10px/500, white on `#1F1D1A`, padding 2px 7px, radius 4px (Win) / 5px (mac)) · `Claude` 11.5px `#4A463E` · relative time right `#A39E92`.
+1. **Header** — `REVISION` badge (IBM Plex Mono 10px/500, white on `#1F1D1A`, padding 2px 7px, radius 4px (Win) / 5px (mac)) · `Agent` 11.5px `#4A463E` · relative time right `#A39E92`.
 2. **Summary** — 13px/1.6 `#33302A`. One sentence describing the edit in the author's terms.
-3. **Metrics** — 11.5px `#6B665C`: `14 changes · 2 sections · no files added`.
+3. **Metrics** — 11.5px `#6B665C`: `14 changes · 2 sections`.
 4. **Section list** — collapsible rows, 12px `#3A362F`, gap 4px: 9px `▸` chevron `#A39E92` + `§1 Promise` + count `(9)` in `#8C8779`.
 5. **Action row** — `display:flex; flex-wrap:wrap; gap:6px`, 12px: `Review 1-by-1` (solid `#4F46E5`, white, 500) · `Accept all` · `Reject all` · `⋯` (padding 6px 9px). Radius 6px (Win) / 7px (mac), padding 6px 11px.
 

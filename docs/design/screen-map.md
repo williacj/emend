@@ -47,3 +47,7 @@ Which repo files each mock option was built from.
 | 25a–25d An agent’s review: progress, report, findings (hi-fi, (39)) | ux-design.md J3, §2 *Severity encoding rule*, D7, D25; src/comments/severity.ts; wireframe 1g; 18a for the margin |
 | 26a–26h Reviewing with other people (hi-fi, (39)) | ux-design.md J5, J6, §2 *Review states* and *Review workspace states*; wireframes 1i, 1j, 1k |
 | 27a–27b Clone from GitHub while it runs (hi-fi, (39)) | ux-design.md J8 Screen 1, J9; project-open-status.md; 13a, 23b |
+| 28a–28d The agent’s run card (hi-fi, (41)) | ux-design.md §2 *Agent states*, *Reading the author’s decisions*, J1 Phase A, J7, J13; docs/decision-read-visual-refresh-brief.md; src/timeline/AgentWorkingCard.tsx, src/comments/BatchAddressStatus.tsx; wireframe 1d; 4g, 22c |
+| 29a–29e Deciding changes (hi-fi, (41)) | ux-design.md J1 Phase C, §2 *Tracked-change states*, *Change-set decision provenance*; src/editor/RedlinePopover.tsx, RedlineToolbar.tsx; src/timeline/ChangeSetCard.tsx; wireframes 1e, 1f; 3a, 18b |
+| 30a–30c What comes back from *Address all* (hi-fi, (41)) | ux-design.md J4 *Batch*; src/timeline/ChangeSetCard.tsx; 15a, 25a |
+| 31a–31d Sharing conversations, and marks for unseen work (hi-fi, (43)) | ux-design.md J2 *Where history is*, §2 *Conversation states*, UXR-Q26.8, .9; functional-spec.md FR-CONV-8, D14; 16c, 16g, 26a |

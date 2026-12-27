@@ -1,10 +1,46 @@
 # Open conflicts
 
-## Questions for the owner (36)
+## Questions (43): all accepted
+
+**CJ accepted all five on 2026-12-26.** The edits are in `../amendments/2026-12-26-conversations-and-part-a-prose.md`.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 43-1 | Is sharing one act, or does it keep going? | One act. Later turns stay on this computer until the author shares again. FR-CONV-8 says Emend shares nothing silently (`31b`). |
+| 43-2 | Which conversations does the dialog list and tick? | Every one with turns not shared yet, Workshop included; only the one it was opened from is ticked (`31b.1`). |
+| 43-3 | The project isn't on GitHub yet | `Set up…` runs the same set-up steps as *Start review*, then returns to the dialog (`31b.6`). |
+| 43-4 | The system bin refuses a document | Say it failed and why, that nothing was deleted, and offer another try (`20f`, redrawn in (44)). It was marked Proposed in (36) but never listed here. |
+| 43-5 | What gives way in a narrow Windows title bar? | The document name clips first; the icon, menus and window buttons never move (`21e`). Also never listed. |
+
+**Still open from before:** 20-2 (waits on the Architect) and UXR-Q12 (`25c.4`).
+
+## Two unmarked items in turn 26 (42)
+
+| Item | Outcome |
+|---|---|
+| *Sign out* on the reviewer's list (`26e.3`, `26e.4`) | **Stays; it has a source.** FR-X-9 requires in-app GitHub sign-in **and sign-out** with status display, and `../../ux-design.md` §2 (*Reviews waiting*) puts GitHub-account status on that list. |
+| *last seen 2h ago* on the review card (`26c.3`) | **Removed.** Nothing asks for it, and it would report when a reviewer was last active. The card uses J5's words: `invited`, `invited 3d ago`, `viewing now`; someone who has joined and isn't looking has no status. |
+
+## Questions (41): all accepted
+
+**CJ accepted every recommendation below on 2026-12-26.** They bind as drawn. The matching `../../ux-design.md` edits are in `../amendments/2026-12-26-run-and-changes-prose.md`.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 41-1 | How much of a long feed does a running card show? | The last six lines, with *Show 14 earlier* above them (`28a.3`). |
+| 41-2 | How does a second permission request say it isn't live yet? | Its heading reads *NEXT: WANTS TO RUN* and its buttons are unavailable (`28b.4`). |
+| 41-3 | Does the window on a change say that accepting resolves a comment? | Yes, before you accept, with *Show comment* (`29a.5`). |
+| 41-4 | In a one-by-one review, which count does the toolbar show? | The review's own, so the page never shows two different numbers (`29c`). |
+| 41-5 | What happens after the last change if you stepped past some? | It goes back to those. When none are left it closes and focus returns to the card (`29c`). |
+| 41-6 | Where does *Changes as a list* open? | Over the page area, from *Bulk*, with the Timeline still beside it. It is P2, so this can wait (`29e`). |
+| 41-7 | One change answers two comments. What does the second row say? | *same change*, so the counts still add up (`30a.4`). |
+| 41-8 | Every change is decided but a defense is open. Does the card collapse? | Not until you answer the defense (`30a.7`). |
+
+## Questions (36): all accepted except 20-2
 
 Refresh (36) draws Part A of the owner's brief of 2026-12-26. Its proposals fill gaps the brief and `../ux-design.md` leave; none changes a ratified behaviour.
 
-CJ reviewed this list on 2026-12-26. **Accepted as drawn:** UXR-Q30.1 (with the clipped-line fix below), 17-1, 17-2, 17-3, 18-1, 19-2, 22-1, 22-2, 23-1. **Already decided in #321:** F2 renames on both platforms (was 20-1), and where links open (item 17, was 17-5). **Still open, redrawn after review:**
+CJ reviewed this list on 2026-12-26. **Accepted as drawn:** UXR-Q30.1 (with the clipped-line fix below), 17-1, 17-2, 17-3, 18-1, 19-2, 22-1, 22-2, 23-1. **Already decided in #321:** F2 renames on both platforms (was 20-1), and where links open (item 17, was 17-5). **Accepted by CJ on 2026-12-26, in (43), except 20-2:**
 
 | # | Question | Recommendation |
 |---|---|---|
@@ -33,7 +69,9 @@ CJ reviewed this list on 2026-12-26. **Accepted as drawn:** UXR-Q30.1 (with the 
 | 39-7 | Clone from GitHub while it runs: words, *Cancel*, the amount so far, and a failure | As drawn in turn 27. *Cancel* removes what was fetched. |
 | 39-8 | `../../ux-design.md` §2 says turn 16's wording and placement "are not ratified"; this folder calls everything not marked Proposed buildable | Accept turn 16 as drawn, except what is marked Proposed, and change §2's sentence to say so. |
 
-## Questions for the owner (38)
+## Questions (38): all accepted
+
+**CJ accepted all eleven on 2026-12-26 (43).** The edits are in `../amendments/2026-12-26-conversations-and-part-a-prose.md`.
 
 Turn 16 against the approved requirements. The first nine are already in `../../ux-design.md` as UXR-Q26; 38-1 and 38-3 are new, because neither J2 nor UXR-Q26 covers them.
 
@@ -46,8 +84,8 @@ Turn 16 against the approved requirements. The first nine are already in `../../
 | UXR-Q26.5 | A summary that can't fit in a new session | *Shorten the summary…*, then *Start without it*; the marker says what was given (`16g.7`, `16g.11`, `16g.16`). Both send the new session something other than the exact accepted text, so **FR-CONV-9 needs a sentence allowing it when the author chooses it**. |
 | UXR-Q26.6 | Per-conversation memory | Filter, scroll position and unsent text (`16c`). |
 | UXR-Q26.7 | The menu item | *Open Workshop*, in View on macOS and in File on Windows, no shortcut (`16b`). |
-| UXR-Q26.8 | Attention across conversations, and the composer lines | All four as drawn (`16d`, `16c.5`, `16a`, `16k`). One thing to fix if accepted: the unseen dot looks like the unsaved dot and differs only by side of the name, so it needs its own shape. |
-| UXR-Q26.9 | How the author shares history | A choice in the existing Share menu, linked from the status popover. Not drawn. |
+| UXR-Q26.8 | Attention across conversations, and the composer lines | All four as drawn (`16d`, `16c.5`, `16a`, `16k`). One thing to fix if accepted: the unseen dot looks like the unsaved dot and differs only by side of the name, so it needs its own shape. *(Done in (43): `31d`.)* |
+| UXR-Q26.9 | How the author shares history | A choice in the existing Share menu, linked from the status popover. *(Drawn in (43): `31a`–`31c`.)* |
 | 38-1 | What an empty Workshop shows | A ready message box; the first Send creates the conversation (`16a.5`). |
 | 38-3 | Does a summary the author removed come back? | *Add it back* until Send, then no (`16e.6`). |
 

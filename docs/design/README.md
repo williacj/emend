@@ -12,7 +12,29 @@ Read `specs/` for the implementable detail. Each spec file covers one surface an
 
 Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md` wins. Where they disagree on **appearance**, the hi-fi mocks win. Where they disagree about the *same* thing, or a mock implies behavior `ux-design.md` does not record, **raise it with CJ** — neither document is amended by the reader (`CLAUDE.md`, "Reading `docs/design/`").
 
-## Current status (40)
+## Current status (44)
+
+**Refresh (44): CJ accepted 43-1 to 43-5.** `20f` gains *Try again*; the tags and specs say accepted, and the amendment file includes them. Open: 20-2 (the Architect) and UXR-Q12.
+
+## Status (43)
+
+**Refresh (43): CJ accepted every recommendation that was still open.** That settles turn 16 (UXR-Q26, 38-1, 38-3) and turns 17 to 23 (17-4, 19-1, 19-3, 20-3, 20-4, 21-1, 22-3, 23-2). New turn `31` draws *Share conversations…* and replaces the unseen dot with the words *New* and *Failed*, redrawn through turn 16. Edits for `ux-design.md` and FR-CONV-9 are in `amendments/2026-12-26-conversations-and-part-a-prose.md`. 43-1 to 43-5 were accepted in (44).
+
+## Status (42)
+
+**Refresh (42): CJ accepted 41-1 to 41-8, and three corrections.** The review card no longer says *last seen*; *Sign out* stays, with its source recorded; no frame shows an edit pencil or *Delete* on another person's comment. The `ux-design.md` edits are in `amendments/2026-12-26-run-and-changes-prose.md`.
+
+## Status (41)
+
+**Refresh (41): the agent's run card, deciding changes, and what *Address all* delivers.** New turns, on Windows and macOS, light and dark:
+
+- `28` the run card: working, waiting, permission, *Checking decisions*, and every ending (`agent-run-card.md`).
+- `29` deciding changes: the window on a change, the toolbar group, one by one, the delivery card's states, changes as a list (`deciding-changes.md`).
+- `30` what comes back from *Address all*, grouped by comment, and an interrupted run (`deciding-changes.md`).
+
+CJ accepted all eight proposals in (42).
+
+## Status (40)
 
 **Refresh (40) is current: CJ accepted every (39) recommendation on 2026-12-26.** Turn 27 is no longer Proposed, turn 16 is ratified except what `specs/agent-conversations.md` marks Proposed, and the notes in turns 24–27 say ACCEPTED. Nothing is redrawn. The matching edits to `ux-design.md` are written out in `amendments/2026-12-26-part-d-prose.md` and still have to be applied in the repository. Still open: UXR-Q26, 38-1, 38-3, and the (36) questions listed in `open-conflicts.md`.
 
@@ -167,6 +189,8 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/render-failure-fallback.md` | **The render-failure fallback (#2130 / J15)** — one terminal whole-window state: outer platform frame only, the four copy rows, focus and the single announcement, the one `[Reload window]` control and its pending / failed treatments, **native close (§5a)**, and the ruled absences. |
 | `specs/project-open-status.md` | **Project-open progress and outcomes (#1752 / J9 / FR-X-11)**: the shared status region on welcome, authoring and workshop; the band **adopted, not replaced**; welcome placement, hierarchy and action order; control states, announcements and clipping. **§11: all eight J9 dispositions ratified into the repo on 2026-09-14; item 1 reversed by CJ 2026-10-01, with its repo prose pending at export and applied by issue #2531.** |
 | `amendments/j9-project-open-status-prose.md` | History of the #1752 prose alignment. §1 and §6’s facet rule are in the repo; **§3 is superseded** by `2026-10-01-pending-prose.md` §A. |
+| `amendments/2026-12-26-conversations-and-part-a-prose.md` | **(43) To apply:** `ux-design.md` edits for UXR-Q26, (38) and (36), and the FR-CONV-9 change, which needs its own spec card. |
+| `amendments/2026-12-26-run-and-changes-prose.md` | **(42) To apply:** `ux-design.md` edits for 41-1 to 41-8. |
 | `amendments/2026-12-26-part-d-prose.md` | **(40) To apply:** exact `ux-design.md` edits for the accepted answers 39-1 to 39-8. |
 | `amendments/2026-10-01-pending-prose.md` | **(20) Exact J9 replacements and site-by-site untitled-comment edits** for the two repo alignments pending at export and applied by issue #2531. |
 | `specs/agent-conversations.md` | **(38)** Workshop entry and list, per-document Timeline header, runs elsewhere, summary handoff, cross-document links, history status and errors, migration, documents and their conversations (`16a`–`16l`). Buildable except the parts it marks Proposed. |
@@ -179,6 +203,8 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/welcome-recent.md` | **(36)** The welcome Recent list (`23a`–`23d`). |
 | `specs/agent-review.md` | **(39)** An agent’s review: progress and report cards, severity, findings (`25a`–`25d`). |
 | `specs/review-with-others.md` | **(39)** Start review, the review bar and card, completing and ending, the reviewer’s window (`26a`–`26h`). |
+| `specs/agent-run-card.md` | **(41)** The ordinary run card: feed, permission, endings (`28a`–`28d`). |
+| `specs/deciding-changes.md` | **(41)** The window on a change, toolbar group, one by one, delivery cards, *Address all* results (`29a`–`30c`). |
 | `specs/state.md` | State variables and open questions. |
 | `mocks/` | The `.dc.html` design files + `support.js` runtime. Open any `.dc.html` in a browser. **(31)** `Emend App Icon.dc.html` shows the icon masters at size. |
 | `icons/` | **(31)** The Emend app icon: `emend-macos-1024.svg`/`.png` (a, macOS master, grid and mask drawn in), `emend-glyph.svg` + `emend-glyph-32.png` (b, unpadded), `emend-glyph-16.svg`/`.png` (b, pixel-snapped). The repo builds `src-tauri/icons/` from these. |

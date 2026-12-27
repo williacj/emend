@@ -10,7 +10,7 @@ Words, rules, rank and clearing are `../ux-design.md` §2 *Automatic history sta
 - **Rank within the line:** *Your documents still save as usual.* in body ink (`#33302A`), then the reason sentence in secondary ink (`#6B665C`, 5.23:1 on the band). The tail ellipsis reaches the reason first, so the saving sentence is the last to go (`22a` 900px frames).
 - No icon, no colour, no severity. Dismiss (✕, 24px) is the only control; its focus ring is the 2px accent ring at 1px offset.
 - A quieter treatment was considered and rejected: one region with two looks would make its single-message rank harder to read.
-- **Reading a clipped line (Proposed, `22a.rest`).** The line never wraps (§2, UXR-Q15). Hovering a clipped line shows the whole line in a 460px tip, wrapped (tip tokens as `formatted-view.md` links). While the line is clipped, its text joins the Tab order and shows the same tip on focus. An unclipped line adds nothing. Screen readers already get the full text.
+- **Reading a clipped line (accepted, 22-3, `22a.rest`).** The line never wraps (§2, UXR-Q15). Hovering a clipped line shows the whole line in a 460px tip, wrapped (tip tokens as `formatted-view.md` links). While the line is clipped, its text joins the Tab order and shows the same tip on focus. An unclipped line adds nothing. Screen readers already get the full text.
 - Never on the welcome screen or in reviewer mode.
 
 ## Comments or changes from an older version (`22b`, accepted CJ 2026-12-26)

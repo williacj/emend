@@ -1,6 +1,6 @@
 # Formatted view (Rich text) — code, task lists, tables, images, links
 
-Mocks: `17a`–`17f` (refresh (36)). Read `tokens.md` and `platform-variants.md` first. Behaviour is the owner's acceptance of 2026-12-26; items marked **Proposed** are in `open-conflicts.md` → *Questions for the owner (36)*.
+Mocks: `17a`–`17f` (refresh (36)). Read `tokens.md` and `platform-variants.md` first. Behaviour is the owner's acceptance of 2026-12-26; every question it raised was accepted by CJ on 2026-12-26.
 
 Everything here applies in **Rich text**. In Markdown view the source shows as it is.
 
@@ -50,7 +50,7 @@ Wording accepted (CJ, 2026-12-26). There is no button to load a web image.
 - **A plain click places the cursor.** Ctrl+click (⌘-click) opens.
 - **How it is learned:** hovering for 500ms shows a dark tip, **Ctrl+click to open** / **⌘-click to open**, and the address, clipped. Tip: `#1F1D1A` with `#FCFBF8` text (16.25:1); dark `#E6E7EA` with `#1E1F22` (13.33:1); 11.5px, radius 6px.
 - With the modifier held over a link, the pointer becomes a hand and the underline thickens to 2px.
-- **Keyboard (Proposed, question 17-4):** when the cursor enters a link, the same tip shows **Ctrl+Enter to open** (**⌘+Return**). This is a **deliberate override**: the editor's default keys bind Ctrl+Enter / ⌘+Return to *insert blank line*, and that binding stays everywhere except while the cursor is inside a link. The editor's context menu (menu key or Shift+F10) also gains **Open Link** and **Copy Link Address**, so the override is never the only keyboard route.
+- **Keyboard (accepted, 17-4):** when the cursor enters a link, the same tip shows **Ctrl+Enter to open** (**⌘+Return**). This is a **deliberate override**: the editor's default keys bind Ctrl+Enter / ⌘+Return to *insert blank line*, and that binding stays everywhere except while the cursor is inside a link. The editor's context menu (menu key or Shift+F10) also gains **Open Link** and **Copy Link Address**, so the override is never the only keyboard route.
 - **Where it opens (decided in #321, item 17):** web addresses in the system browser; links to another document in the project in a tab.
 
 ## 900px

@@ -5,6 +5,14 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#377: design refresh (44) import
+
+- Imported refresh (44) wholesale over (40). It holds refreshes (41) to (44): turns `28` to `31` draw the agent's run card, deciding changes, what *Address all* delivers, and sharing conversations. It records the owner's acceptance of 41-1 to 41-8, 43-1 to 43-5, UXR-Q26, 38-1, 38-3 and the refresh (36) questions except 20-2. A recursive comparison with the owner's handoff folder shows no difference. The 11 contrast figures recomputed from `specs/agent-conversations.md` and `specs/deciding-changes.md` all matched.
+- It repairs the three faults in the generated files that the #374 entry below lists.
+- 20-2, what deleting a document does to its comments and conversation (#365), and UXR-Q12, how a dismissed comment looks (`25c.4`), stay open.
+- **Deferred Fixes: a fault in the generated files, for the owner's design project.** The folder is never edited by hand. `specs/platform-variants.md` calls *Open Workshop* accepted, then says `21b`'s drawings "do not carry it until the owner rules". The owner has ruled, and `21b` still draws the Windows File menu without it.
+- **Deferred Fixes: `docs/ux-design.md` and `docs/functional-spec.md` do not yet say what these answers decided.** The two amendment files dated 2026-12-26 that this refresh adds write out the edits. FR-CONV-9 needs its edit before *Shorten the summary…* or *Start without it* is built.
+
 # 2026-12-26 — williacj/emend#374: design refresh (40) import
 
 - Imported refresh (40) wholesale over (38): Part D, the last part of the owner's brief, and the owner's acceptance of its questions 39-1 to 39-8. Refresh (39) was replaced before it was imported, and (40) holds all of it. Turns `24` to `27` draw asking an agent by name, an agent's review, reviewing with other people, and a clone while it runs. A recursive comparison with the owner's handoff folder shows no difference.
