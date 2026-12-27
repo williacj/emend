@@ -107,7 +107,7 @@ The same row, reduced by what a document with no project path can honestly offer
 | `Share ▾` | **Absent** | Versioning on a document at no project path. **Absence, not disablement** |
 | `Timeline ››` | **Present**, unchanged | Window-level chrome |
 
-**Adoption changes the toolbar's contents, not its existence.** A successful `[Save As…]` adds `Share ▾` **within the existing row**; the comment group remains present only at ≥1 comment, before and after adoption. Adoption also removes the pane's notice, strip and footer. The row itself, the mode switch and the format group are untouched, and the buffer is not re-created (`9c`.7). **Do not implement this as a remount.**
+**Adoption changes the toolbar's contents, not its existence.** A successful save — `[Save As…]`, or the automatic save an ask makes (J12 Phase G) — adds `Share ▾` **within the existing row**; the comment group remains present only at ≥1 comment, before and after adoption. Adoption also removes the pane's notice, strip and footer. The row itself, the mode switch and the format group are untouched, and the buffer is not re-created (`9c`.7). **Do not implement this as a remount.**
 
 ## The document-notice slot
 
@@ -139,7 +139,7 @@ Appears on text selection. `display:inline-flex`, padding 4px, gap 2px, IBM Plex
 Windows: white fill, 1px `#D5D0C4`, radius 8px, `0 6px 18px rgba(31,29,26,.14)`.
 macOS: `rgba(252,251,248,.92)`, radius 9px, `0 8px 22px rgba(31,29,26,.18), 0 0 0 1px rgba(31,29,26,.08)`.
 
-**(19) On a pathless buffer** (`9g`, UXR-Q14.4 as corrected): `Comment` · `Quote to chat`. Only `Ask agent` is **absent** — no disabled item — until Save As. After a successful Save As an open popover re-renders in place with the full set; selection and editor are preserved and focus stays on its item.
+**(36) On a pathless buffer** (`9g`, UXR-Q14.4 as amended 2026-12-25, D40): the same three items, `Comment` · `Quote to chat` · `Ask agent`. Choosing `Ask agent` first saves the document at the project root as `Untitled.md` (or `Untitled N.md`), with no save panel, no name asked and no focus move, then runs on the selection it was chosen on (J12 Phase G). If that save fails the pane says `The agent was not started — Emend couldn't save this document. <reason>` with `[Save As…]`; if a Save As it waited for is cancelled, `The agent was not started.` After any successful save the popover keeps its items; selection and editor are preserved and focus stays on its item. *(19)'s rule that `Ask agent` is absent until Save As is withdrawn.*
 
 Actions: `Comment` inserts a live draft card in the comments column and puts the selected (`+`) icon in the gutter; `Quote to chat` fills the composer quote bar; `Ask agent` starts an agent turn scoped to the selection.
 
@@ -155,7 +155,7 @@ Actions: `Comment` inserts a live draft card in the comments column and puts the
 Padding 8px 16px, 1px top `#E3DFD6`, bg `#F5F3ED` (Win) / `#F1EEE7` (mac), 11.5px `#6B665C`, gap 14px.
 
 - Left, `·`-separated: `Markdown` · `1,208 words` · `14 tracked changes` · `2 open comments`. In comment mode: `Markdown` · `1,208 words` · `6 open comments` · `2 resolved`.
-- Right cluster (`margin-left:auto`, gap 14px): `Display: all markup ▾` (menu: all markup / final / original) · `Saved · 2:14 PM` (Windows only) · `Claude Code · connected`.
+- Right cluster (`margin-left:auto`, gap 14px): `Display: All ▾` (menu: **All / Simple / None / Original**, the four FR-ED-4 modes; corrected (36) from a three-item list) · `Saved · 2:14 PM` (Windows only) · `Claude Code · connected`.
 
 **Items never wrap.** Every span is `white-space:nowrap`; the bar is one row at every width. Where the column is too narrow for the full set, the **right cluster** collapses trailing items into a `⋯` overflow, taking the agent connection first — the same discipline as the toolbar. The left cluster is never overflowed.
 
