@@ -275,6 +275,44 @@ describe("editor/structuralDecorations — visible list bullets and numbers (#29
     expect(room()).toBe("1");
   });
 
+  it("keeps the published length right as list lines are added edited joined and fenced", () => {
+    const view = mount(`- dash\n\nprose${NEUTRAL_LINE}`);
+    const room = () => view.dom.style.getPropertyValue("--list-marker-chars");
+    const replace = (find: string, insert: string) => {
+      const from = view.state.doc.toString().indexOf(find);
+      view.dispatch({ changes: { from, to: from + find.length, insert } });
+    };
+
+    replace("prose", "7. seven\n\n12345. long");
+    expect(room()).toBe("6");
+
+    // Several ranges in one change, two of them on the same line.
+    const at = view.state.doc.toString().indexOf("12345.");
+    view.dispatch({
+      changes: [
+        { from: 0, to: 1, insert: "*" },
+        { from: at, to: at + 1 },
+        { from: at + 2, to: at + 3 },
+      ],
+    });
+    expect(room()).toBe("4");
+
+    // Joined onto the line above, the marker is text.
+    replace("\n\n245.", " 245.");
+    expect(room()).toBe("2");
+
+    // A fence opened above turns the items below into code, and closing it brings them back.
+    view.dispatch({ changes: { from: 0, insert: "```\n" } });
+    expect(room()).toBe("");
+    replace("```\n", "");
+    expect(room()).toBe("2");
+
+    replace("7. seven", "seven");
+    expect(room()).toBe("1");
+    replace("* dash", "dash");
+    expect(room()).toBe("");
+  });
+
   it("moves the quote bar aside on every line of a quote that a list marker would cross", () => {
     const view = mount(
       `- > opened after a marker\n  > goes on\n\n> - holds a list\n\n- item\n\n  > indented under it\n\n> plain${NEUTRAL_LINE}`,

@@ -9,6 +9,8 @@ import {
   Facet,
   type Extension,
   type Range,
+  RangeSet,
+  RangeValue,
   StateEffect,
   StateField,
   type Transaction,
@@ -55,28 +57,80 @@ const listMarker = (text: string) =>
 /** A line's start as far as its list markers go: indentation, list markers and quote marks, which
  * CommonMark lets alternate (`- > 1.`). The lookahead leaves out thematic breaks (`* * *`). */
 const LIST_LINE_START =
-  /^(?![ \t>]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$)[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t][ \t>]*|$))+/gm;
+  /^(?![ \t>]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$)[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t][ \t>]*|$))+/;
 /** The list markers in such a start; joined by spaces they are the line's stand-in. */
 const LIST_MARKERS = /[-*+]|\d{1,9}[.)]/g;
 
+/** Stands at the first marker of a line that reads like a list item. */
+class ListLine extends RangeValue {}
+const LIST_LINE = new ListLine();
+
+/** The lines that read like list items, grouped by the length of their stand-in. */
+type ListLines = ReadonlyMap<number, RangeSet<ListLine>>;
+
+/** `lines` with every line from the one holding `from` to the one holding `to` read afresh. */
+function rescanListLines(lines: ListLines, doc: EditorState["doc"], from: number, to: number): ListLines {
+  const first = doc.lineAt(from);
+  const last = doc.lineAt(to);
+  const found = new Map<number, Range<ListLine>[]>();
+  let lineFrom = first.from;
+  for (const text of doc.iterLines(first.number, last.number + 1)) {
+    const match = LIST_LINE_START.exec(text);
+    if (match) {
+      const length = match[0].match(LIST_MARKERS)!.join(" ").length;
+      const marker = LIST_LINE.range(lineFrom + match[0].search(/[-*+\d]/));
+      const same = found.get(length);
+      if (same) same.push(marker);
+      else found.set(length, [marker]);
+    }
+    lineFrom += text.length + 1;
+  }
+  const next = new Map(lines);
+  for (const length of new Set([...lines.keys(), ...found.keys()])) {
+    const set = (lines.get(length) ?? RangeSet.empty).update({
+      filter: () => false,
+      filterFrom: first.from,
+      filterTo: last.to,
+      add: found.get(length),
+    });
+    if (set.size > 0) next.set(length, set);
+    else next.delete(length);
+  }
+  return next;
+}
+
+/** Reads the whole document once, then only the lines an edit touches. */
+const listLinesField = StateField.define<ListLines>({
+  create: (state) => rescanListLines(new Map(), state.doc, 0, state.doc.length),
+  update(value, tr) {
+    if (!tr.docChanged) return value;
+    let lines: ListLines = new Map(Array.from(value, ([length, set]) => [length, set.map(tr.changes)]));
+    tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+      lines = rescanListLines(lines, tr.newDoc, fromB, toB);
+    });
+    return lines;
+  },
+});
+
 /** Publishes the length of the document's longest stand-in, so CSS can move the whole text column
  * right by whatever the margin cannot hold. The column keeps its width, so lines wrap where they did,
- * and every line moves alike, which keeps the positions vertical cursor motion reads; the whole
- * document is read so scrolling moves nothing. The parser rules out what only looks like a list,
- * such as a paragraph line opening `255.`; a line it cannot reach in time counts, and only costs
- * some room. */
-const listMarkerRoom = EditorView.editorAttributes.compute(["doc"], (state): Record<string, string> => {
-  let chars = 0;
-  for (const match of state.doc.toString().matchAll(LIST_LINE_START)) {
-    const length = match[0].match(LIST_MARKERS)!.join(" ").length;
-    if (length <= chars) continue;
-    const tree = ensureSyntaxTree(state, match.index + match[0].length, 20);
-    const marker = match.index + match[0].search(/[-*+\d]/);
-    if (tree && tree.resolveInner(marker, 1).name !== "ListMark") continue;
-    chars = length;
-  }
-  return chars > 0 ? { style: `--list-marker-chars: ${chars}` } : {};
-});
+ * and every line moves alike, which keeps the positions vertical cursor motion reads; lines off
+ * screen count so scrolling moves nothing. The parser rules out what only looks like a list, such as
+ * a paragraph line opening `255.`; a line it cannot reach in time counts, and only costs some room. */
+const listMarkerRoom = EditorView.editorAttributes.compute(
+  ["doc", listLinesField],
+  (state): Record<string, string> => {
+    const longestFirst = Array.from(state.field(listLinesField)).sort(([a], [b]) => b - a);
+    for (const [length, set] of longestFirst) {
+      for (const line = set.iter(); line.value; line.next()) {
+        const tree = ensureSyntaxTree(state, line.from + 1, 20);
+        if (tree && tree.resolveInner(line.from, 1).name !== "ListMark") continue;
+        return { style: `--list-marker-chars: ${length}` };
+      }
+    }
+    return {};
+  },
+);
 
 /**
  * TD-26's app-global reveal preference. Display mode is an independent projection input: this
@@ -773,6 +827,7 @@ export function structuralMarkdownExtensions(
     revealAtCursorEnabledField,
     ...frontmatterFoldExtensions(platform),
     structuralDecorationsPlugin,
+    listLinesField,
     listMarkerRoom,
     EditorView.outerDecorations.of(
       (view) => view.plugin(structuralDecorationsPlugin)?.markers ?? Decoration.none,
