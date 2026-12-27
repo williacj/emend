@@ -9,5 +9,8 @@ export default defineConfig({
   test: {
     include: ["src/**/*.test.{ts,tsx}", "tests/unit/**/*.test.{ts,tsx}"],
     setupFiles: ["./src/test-setup.ts"],
+    // The default 5s ceiling falls short under ordinary machine load, such as a cold Rust build
+    // beside this suite, for tests that take tens of milliseconds idle. A real hang still fails.
+    testTimeout: 20_000,
   },
 });

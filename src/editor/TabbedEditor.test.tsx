@@ -1451,7 +1451,7 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
     rerender(
       <TabbedEditor
         request={request("/project", "a.md")}
-        delivery={delivery("a.md", "# a.md {++delivered++}\n")}
+        deliveries={[delivery("a.md", "# a.md {++delivered++}\n")]}
       />,
     );
 
@@ -1471,7 +1471,7 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
     rerender(
       <TabbedEditor
         request={request("/project", "a.md")}
-        delivery={delivery("elsewhere.md", "# elsewhere {++x++}\n")}
+        deliveries={[delivery("elsewhere.md", "# elsewhere {++x++}\n")]}
       />,
     );
 
@@ -1481,7 +1481,7 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
     rerender(
       <TabbedEditor
         request={request("/project", "a.md")}
-        delivery={delivery("a.md", "# a.md {++addressed++}\n")}
+        deliveries={[delivery("a.md", "# a.md {++addressed++}\n")]}
       />,
     );
     await waitFor(() =>
@@ -1501,27 +1501,27 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
     const req = request("/project", "b.md");
 
     const first = delivery("a.md", "# a.md {++once++}\n");
-    rerender(<TabbedEditor request={req} delivery={first} />);
+    rerender(<TabbedEditor request={req} deliveries={[first]} />);
     await waitFor(() => expect(container.textContent).toContain("once"));
 
     // A later set supersedes it, so a re-application of `first` is *visible* — reverting the buffer
     // to the older text. (Re-applying the newest set is undetectable in the text: a delivery
     // replaces the whole doc, so it is idempotent. This ordering is what gives the test teeth.)
     const second = { ...delivery("a.md", "# a.md {++twice++}\n"), changeSetId: "cs-second" };
-    rerender(<TabbedEditor request={req} delivery={second} />);
+    rerender(<TabbedEditor request={req} deliveries={[second]} />);
     await waitFor(() => expect(container.textContent).toContain("twice"));
 
     // A re-render carrying an already-applied delivery (even rebuilt as a fresh object) must not
     // re-apply it: the handle reseeds the whole tracked-change snapshot, so a second application
     // would silently undo triage decisions the user had already made against this set.
-    rerender(<TabbedEditor request={req} delivery={{ ...first }} />);
+    rerender(<TabbedEditor request={req} deliveries={[{ ...first }]} />);
 
     // The barrier is a delivery to the *other* tab (test-plan §7: no sleeps). It proves routing has
     // moved past the duplicate without overwriting a.md's buffer — which is the buffer under test,
     // and which a same-tab barrier would clobber, masking exactly the regression this test exists
     // to catch.
     rerender(
-      <TabbedEditor request={req} delivery={delivery("b.md", "# b.md {++barrier++}\n")} />,
+      <TabbedEditor request={req} deliveries={[delivery("b.md", "# b.md {++barrier++}\n")]} />,
     );
     await waitFor(() => expect(container.textContent).toContain("barrier"));
 
@@ -1540,7 +1540,7 @@ describe("editor/TabbedEditor — routing an agent delivery to the right tab (#3
     rerender(
       <TabbedEditor
         request={request("/project", "b.md")}
-        delivery={delivery("a.md", "# a.md {++background++}\n")}
+        deliveries={[delivery("a.md", "# a.md {++background++}\n")]}
       />,
     );
     // It landed — in a.md's pane, which is the hidden one.

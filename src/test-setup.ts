@@ -2,8 +2,12 @@
 // ABOUTME: test (otherwise DOM piles up across tests sharing one jsdom `document`) and extends
 // ABOUTME: `expect` with the jest-dom matchers (`toBeDisabled`, etc.) component tests use.
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vitest";
+
+// `waitFor`/`findBy*` return as soon as their condition holds; the default 1s ceiling is what a
+// loaded machine overruns (see `testTimeout` in vitest.config.ts).
+configure({ asyncUtilTimeout: 5_000 });
 
 // CM6 measures text through Range#getClientRects on a requestAnimationFrame after selection
 // changes that request scrolling. jsdom has no layout engine and omits that method, so the frame

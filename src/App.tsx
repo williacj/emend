@@ -228,9 +228,9 @@ function AuthorWorkspace({
   // Undefined = comment-thread actions stamp their events with the real `Date.now()`; the D23 hook
   // can pin it to a fixed value instead (P2b-11c, test-plan §7 — see `testHarness.setCommentNowMs`).
   const [commentNowMs, setCommentNowMs] = useState<number | undefined>(undefined);
-  // The two halves of the most recent agent delivery (#346, J1 Phase B), fanned out from one
-  // subscription: what the open editor should reseed with, and the card the timeline should raise.
-  const [delivery, setDelivery] = useState<DeliveryTarget | null>(null);
+  // The editor half of this project's agent deliveries (#346, J1 Phase B), fanned out with the
+  // timeline card from one subscription. A list for the reason `incomingCards` below is one.
+  const [deliveries, setDeliveries] = useState<DeliveryTarget[]>([]);
   // Agent-originated cards to append to the timeline (`TimelinePanel.incomingCards`) — fed by
   // *either* the delivery pipe above (a `propose_changes` change-set card) or the document-birth
   // pipe below (#420, a `create_document` card): both are agent tool results with no route back to
@@ -549,6 +549,7 @@ function AuthorWorkspace({
     if (root !== project) {
       pendingProjectFileGenerations.current = [];
       editorTabsReady.current = false;
+      setDeliveries([]);
       setIncomingCards([]);
       setPersistedIncomingCards([]);
       setSettingsOpen(false);
@@ -659,7 +660,7 @@ function AuthorWorkspace({
     void parseChanges(project ? { root: project, path: notice.doc } : null, notice.content)
       .then((changes) => {
         if (isCancelled()) return;
-        setDelivery({
+        setDeliveries((prev) => [...prev, {
           doc: notice.doc,
           content: notice.content,
           changeSetId: notice.changeSetId,
@@ -669,7 +670,7 @@ function AuthorWorkspace({
           // the delivery (and stay mismatched, fail-closed, when a dirty tab suppresses it).
           generation: notice.revision,
           replaced: notice.replaced,
-        });
+        }]);
         setIncomingCards((prev) => [...prev, changeSetCardFor(notice, changes)]);
       })
       .catch(() => {});
@@ -1573,7 +1574,7 @@ function AuthorWorkspace({
               onDecideInDocument={handleDecideInDocument}
               onQuoteSelection={setPendingQuote}
               onTriageTargetChange={setTriageTarget}
-              delivery={delivery ?? undefined}
+              deliveries={deliveries}
               onActivePathChange={handleActivePathChange}
               onActiveUnsupportedRecoveryTitleChange={setActiveUnsupportedRecoveryTitle}
               onActiveCommentOwnerChange={setActiveCommentOwner}

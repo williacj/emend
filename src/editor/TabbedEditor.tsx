@@ -208,13 +208,13 @@ export interface TabbedEditorProps {
    */
   onTriageTargetChange?: (target: TriageTarget | null) => void;
   /**
-   * The most recent agent delivery (#346, J1 Phase B). Each distinct `changeSetId` is applied
+   * The agent deliveries, oldest first (#346, J1 Phase B). Each distinct `changeSetId` is applied
    * exactly once — re-applying a set the user has already started triaging would silently undo
    * their decisions — and only to the tab whose path matches `doc`. A delivery naming a document
    * with no tab open is ignored here: the set is on disk and attributed either way, there is just
    * no buffer to reseed (the timeline card is the owner's concern, not this layer's).
    */
-  delivery?: DeliveryTarget;
+  deliveries?: readonly DeliveryTarget[];
   /**
    * Fires with the active tab's path — or `null` when no *project document* is active: no tab at
    * all (no project open, or the last tab just closed), or an active tab that is at no project
@@ -507,7 +507,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     onDecideInDocument,
     onQuoteSelection,
     onTriageTargetChange,
-    delivery,
+    deliveries,
     onActivePathChange,
     onActiveUnsupportedRecoveryTitleChange,
     onActiveSaveStateChange,
@@ -1323,14 +1323,15 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
   // Deliberately does *not* focus, switch to, or open a tab: a delivery to a background document
   // stays in the background (UX Principle 2 — only the pending-change counter and the card move).
   useEffect(() => {
-    if (!delivery || appliedChangeSetIds.current.has(delivery.changeSetId)) return;
-    const handle = editorHandles.current.get(delivery.doc);
-    // No tab open on the delivered doc: nothing to reseed. Still marked applied, so a later
-    // re-render doesn't retry a delivery whose moment has passed.
-    appliedChangeSetIds.current.add(delivery.changeSetId);
-    if (!handle) return;
-    handle.applyDelivery(delivery.content, delivery.changes, delivery.generation, delivery.replaced);
-  }, [delivery]);
+    for (const delivery of deliveries ?? []) {
+      if (appliedChangeSetIds.current.has(delivery.changeSetId)) continue;
+      // No tab open on the delivered doc: nothing to reseed. Still marked applied, so a later
+      // delivery doesn't retry one whose moment has passed.
+      appliedChangeSetIds.current.add(delivery.changeSetId);
+      editorHandles.current.get(delivery.doc)
+        ?.applyDelivery(delivery.content, delivery.changes, delivery.generation, delivery.replaced);
+    }
+  }, [deliveries]);
 
   // The active tab's triage target (UXR-Q4): its path plus its live parse generation, re-emitted
   // whenever the active tab changes or that tab's generation moves (a delivery reseed, a reload, or
