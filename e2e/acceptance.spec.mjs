@@ -4,7 +4,7 @@
 // ABOUTME: (test-plan §4: "one script per journey ... accrete").
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./support/test.mjs";
 import {
   addressWithAi,
   agentCommentTool,
