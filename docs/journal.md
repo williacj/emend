@@ -12,6 +12,8 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 - **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
   - `specs/recovered-document.md` still says an untitled document is "not saved anywhere until `[Save As…]` succeeds". #323 names this statement.
   - `specs/authoring-shell.md` still calls the pane footer's `[Save As…]` "the only route into the project".
+  - `specs/state.md`, *State inventory*, still gives `displayMode` three values, `'all-markup'`, `'final'` and `'original'`. FR-ED-4 and the refreshed `specs/authoring-shell.md` have four, Simple included.
+  - One menu label in `mocks/Emend Authoring Shell.dc.html`, in `16b.2`, still reads `Display: All markup`.
   - `specs/open-conflicts.md` lists 37-1, whether saving an edited comment should follow Enter, as open. `docs/ux-design.md` J10 Phase A already says `⌘⏎`/`Ctrl+Enter` saves it.
   - Several changes made in (37) are tagged (36) in `README.md` and the specs.
 - **Deferred Fixes: #323 stays open.** Its item on separate conversations is untouched: `README.md` and `specs/agent-conversations.md` still call turn 16 "not implementable".
