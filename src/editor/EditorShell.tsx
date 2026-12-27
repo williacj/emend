@@ -376,7 +376,7 @@ export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
    * `generation` is the delivery's revision (`notice.revision`) — the same token the timeline card
    * carries, seeded into the field on a clean-tab apply so the two correspond (UXR-Q4).
    */
-  applyDelivery(content: string, changes: ParsedChange[], generation: string): void;
+  applyDelivery(content: string, changes: ParsedChange[], generation: string, replaced?: string | null): void;
   /**
    * Selects and scrolls to `anchor`'s range in the live buffer — the timeline quote-bar's
    * deep-link-back (P2b-7 follow-up, #492, UX Principle 6 "everything in the panel deep-links
@@ -798,7 +798,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
         : [],
       changeGeneration: () => (viewRef.current ? changeGeneration(viewRef.current.state) : null),
-      applyDelivery: (content: string, changes: ParsedChange[], generation: string) => {
+      applyDelivery: (content: string, changes: ParsedChange[], generation: string, replaced?: string | null) => {
         // A poll can read a revision, and have it answered, before its first notice arrives; that
         // notice asks nothing new. Any other notice is a new write.
         const answered =
@@ -822,7 +822,8 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         if (
           dirty ||
           recoveryPhaseRef.current !== null ||
-          (captured !== null && captured.diskContent !== content)
+          // A banner raised over the very bytes this delivery rewrote asks nothing of its own.
+          (captured !== null && captured.diskContent !== content && captured.diskContent !== replaced)
         ) {
           // Unless the buffer was opened from these very bytes, which leaves nothing to choose.
           if (content !== diskContentRef.current) {
@@ -1373,6 +1374,18 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // reporting them would raise FR-ED-7 for content that is not there, and settling the
             // Missing episode with them would resume writes over bytes never read.
             if (cancelled || generation !== diskReadGenerationRef.current) return;
+            // A clean tab waits for the agent's own write to arrive as tracked changes (finding
+            // M11). Neither baseline moves, so a save is refused until the tab has read the bytes.
+            if (
+              disk.agentWritePending &&
+              !externalChangeRef.current &&
+              !missingRef.current &&
+              !diskStateUnknownRef.current &&
+              recoveryPhaseRef.current === null &&
+              serializeDocumentState(viewRef.current.state) === savedContentRef.current
+            ) {
+              return;
+            }
             diskRevisionRef.current = disk.revision;
             if (disk.content !== dismissedDiskContentRef.current) {
               dismissedDiskContentRef.current = null;

@@ -310,6 +310,8 @@ export interface DeliveryTarget {
   /** The delivery's revision — seeded into the target tab's tracked-change field as its UXR-Q4
    * parse generation (the same token the timeline change-set card carries) so the two correspond. */
   generation: string;
+  /** The direct write this delivery rewrote on disk, when it came from one. */
+  replaced?: string | null;
 }
 
 /** Which document a change-set card's triage may be routed into, and the parse generation that
@@ -1327,7 +1329,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     // re-render doesn't retry a delivery whose moment has passed.
     appliedChangeSetIds.current.add(delivery.changeSetId);
     if (!handle) return;
-    handle.applyDelivery(delivery.content, delivery.changes, delivery.generation);
+    handle.applyDelivery(delivery.content, delivery.changes, delivery.generation, delivery.replaced);
   }, [delivery]);
 
   // The active tab's triage target (UXR-Q4): its path plus its live parse generation, re-emitted

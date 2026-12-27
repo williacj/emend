@@ -912,6 +912,24 @@ describe("editor/UntitledDocument", () => {
       expect(screen.getByText("This file changed outside the editor")).toBeInTheDocument();
     });
 
+    it("does not treat an agent's unconverted write as an outside change to a clean adopted surface", async () => {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "raw write", revision: "raw", agentWritePending: true });
+      const ref = createRef<EditorShellHandle>();
+      render(
+        <UntitledDocument ref={ref} displacedPath="draft.md" content="draft" root="/project"
+          adoptedPath="notes/draft.md" adoptedBaseline={{ content: "draft", revision: "r1" }}
+          externalChangePollMs={1000} onChange={() => {}} onSaveAs={() => {}} />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+
+      expect(openDocumentMock).toHaveBeenCalled();
+      expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+
+      act(() => ref.current!.applyDelivery(REVISION, [], "r2", "raw write"));
+      expect(ref.current!.getContent()).toBe(REVISION);
+    });
+
     it("applies a repeated delivery to a clean surface after an intervening save", async () => {
       const { ref } = await keptMineThenRestored();
 

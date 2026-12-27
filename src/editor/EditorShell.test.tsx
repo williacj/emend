@@ -1647,6 +1647,53 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
       expect(screen.queryByText("This file changed outside the editor")).toBeNull();
     });
 
+    describe("an agent's direct write", () => {
+      const BEFORE = "# Hi\n";
+      const RAW = "# Hi there\n";
+      const CONVERTED = "# Hi{++ there++}\n";
+
+      it("is not an outside change to a clean tab while the run that wrote it is live", async () => {
+        openDocumentMock.mockResolvedValueOnce({ content: BEFORE, revision: "r1" });
+        openDocumentMock.mockResolvedValue({ content: RAW, revision: "raw", agentWritePending: true });
+        const ref = createRef<EditorShellHandle>();
+
+        render(<EditorShell ref={ref} root="/project" path="a.md" externalChangePollMs={POLL_MS} />);
+        await waitFor(() => expect(openDocumentMock.mock.calls.length).toBeGreaterThanOrEqual(4));
+        expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+        expect(ref.current?.getContent()).toBe(BEFORE);
+
+        act(() => ref.current!.applyDelivery(CONVERTED, [], "r2", RAW));
+        expect(ref.current?.getContent()).toBe(CONVERTED);
+        expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+      });
+
+      it("shows the banner over unsaved typing", async () => {
+        openDocumentMock.mockResolvedValueOnce({ content: BEFORE, revision: "r1" });
+        openDocumentMock.mockResolvedValue({ content: RAW, revision: "raw", agentWritePending: true });
+
+        render(
+          <EditorShell root="/project" path="a.md" initialContent={"# Mine\n"} externalChangePollMs={POLL_MS} />,
+        );
+
+        await waitFor(() => expect(screen.getByText("This file changed outside the editor")).toBeTruthy());
+      });
+
+      it("takes the conversion on a clean tab that had already read the written bytes", async () => {
+        openDocumentMock.mockResolvedValueOnce({ content: BEFORE, revision: "r1" });
+        openDocumentMock.mockResolvedValue({ content: RAW, revision: "raw" });
+        const ref = createRef<EditorShellHandle>();
+
+        render(<EditorShell ref={ref} root="/project" path="a.md" externalChangePollMs={POLL_MS} />);
+        await waitFor(() => expect(screen.getByText("This file changed outside the editor")).toBeTruthy());
+
+        openDocumentMock.mockResolvedValue({ content: CONVERTED, revision: "r2" });
+        act(() => ref.current!.applyDelivery(CONVERTED, [], "r2", RAW));
+
+        expect(ref.current?.getContent()).toBe(CONVERTED);
+        expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+      });
+    });
+
     it("Keep mine is the highlighted default when the tab has unsaved local edits", async () => {
       openDocumentMock.mockResolvedValueOnce({ content: "# Hi\n", revision: "r1" });
       openDocumentMock.mockResolvedValue({ content: "# Hi (edited elsewhere)\n", revision: "r2" });

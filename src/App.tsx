@@ -668,6 +668,7 @@ function AuthorWorkspace({
           // token `changeSetCardFor` puts on the card, so the two correspond once the buffer takes
           // the delivery (and stay mismatched, fail-closed, when a dirty tab suppresses it).
           generation: notice.revision,
+          replaced: notice.replaced,
         });
         setIncomingCards((prev) => [...prev, changeSetCardFor(notice, changes)]);
       })
@@ -1033,8 +1034,8 @@ function AuthorWorkspace({
     }).catch(() => {});
   };
 
-  // A run that wrote a protected document directly has its writes converted and linked as it
-  // ends, with no delivery notice.
+  // A run's replies and comment links are on disk by the time it ends, and a reply raises no
+  // delivery notice.
   useEffect(() => {
     if (terminalRunIds.length > 0) refreshCommentThreadsRef.current();
   }, [terminalRunIds]);

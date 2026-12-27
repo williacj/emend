@@ -15,7 +15,7 @@ use crate::store::comments::LinkedChangeDecision;
 use crate::store::project_identity;
 use crate::store::tab_session::{Session, TabSnapshot, UnsavedDecision, UNSAVED_CONTENT_CAP_BYTES};
 
-use super::document::CommandError;
+use super::document::{open_document_on, CommandError, DocumentPayload};
 use super::path_confine::{confine, identity_relative};
 
 /// Mirrors `store::tab_session::UnsavedDecision`, JS-cased for the IPC boundary.
@@ -604,6 +604,16 @@ pub fn set_open_tabs_on(
     }
     project.watchdog_mut().set_open_tabs(&canonical);
     Ok(())
+}
+
+/// What a tab reads its document through, both to open it and to watch its file.
+#[tauri::command]
+pub fn open_document(
+    session: State<SharedOpenProject>,
+    root: String,
+    path: String,
+) -> Result<DocumentPayload, CommandError> {
+    open_document_on(&session, root, path)
 }
 
 #[tauri::command]
