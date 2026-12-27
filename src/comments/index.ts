@@ -21,6 +21,7 @@ export {
 } from "./batchAddress";
 export {
   commentCounts,
+  keepKnownEntries,
   deriveLadderRung,
   deriveThreadState,
   isHeldByRun,

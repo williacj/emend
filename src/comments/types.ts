@@ -169,6 +169,37 @@ export function withoutTerminalPendingRuns(
   return { ...thread, pending_runs, pending_run, pending_run_started, pending_guidance };
 }
 
+/**
+ * The list to show when a mutation answers with `next`. That answer may predate a comment or reply
+ * already in `shown`, and dropping one would unmount its card and lose a draft (#292), so both stay.
+ * `deletedId` is what the mutation withdrew: the backend omits a withdrawn root nothing else needs.
+ * Only for two lists of the same document. A later read replaces the list outright.
+ */
+export function keepKnownEntries(
+  shown: readonly CommentThread[],
+  next: CommentThread[],
+  deletedId?: string,
+): CommentThread[] {
+  const answered = new Map(next.map((thread) => [thread.id, thread]));
+  let kept = false;
+  for (const thread of shown) {
+    const answer = answered.get(thread.id);
+    if (!answer) {
+      if (thread.id === deletedId || thread.replies.some((reply) => reply.id === deletedId)) continue;
+      answered.set(thread.id, thread);
+      kept = true;
+      continue;
+    }
+    const replyIds = new Set(answer.replies.map((reply) => reply.id));
+    const missing = thread.replies.filter((reply) => !replyIds.has(reply.id));
+    if (missing.length === 0) continue;
+    answered.set(thread.id, { ...answer, replies: [...answer.replies, ...missing] });
+    kept = true;
+  }
+  // The backend answers in id order.
+  return kept ? [...answered.values()].sort((a, b) => a.id.localeCompare(b.id)) : next;
+}
+
 /** J10's working-document status excludes every withdrawn root, including a visible placeholder. */
 export function commentCounts(threads: readonly CommentThread[]): { open: number; resolved: number } {
   let open = 0;

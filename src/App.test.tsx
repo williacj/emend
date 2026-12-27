@@ -10,6 +10,7 @@ import { EditorView } from "@codemirror/view";
 import type { SelectionSnapshot } from "./editor/selectionWatcher";
 import { rangeOf } from "./editor/testRanges";
 import { waitForActiveEditorView } from "./editor/waitForActiveEditorView";
+import { commentAnchorsField } from "./editor/commentHighlights";
 import { sizeContainer } from "./timeline/virtualListTestUtils";
 
 const openDocumentMock = vi.fn();
@@ -99,8 +100,13 @@ vi.mock("./timeline/permission", async (importActual) => {
 const listenForDeliveriesMock = vi.fn();
 vi.mock("./stores/delivery", async (importActual) => {
   const actual = await importActual<typeof import("./stores/delivery")>();
-  return { ...actual, listenForDeliveries: (...args: unknown[]) => listenForDeliveriesMock(...args) };
+  return {
+    ...actual,
+    listenForDeliveries: (...args: unknown[]) => listenForDeliveriesMock(...args),
+    listenForCommentNotices: (...args: unknown[]) => listenForCommentNoticesMock(...args),
+  };
 });
+const listenForCommentNoticesMock = vi.fn().mockResolvedValue(() => {});
 
 const listenForDocumentBirthsMock = vi.fn();
 vi.mock("./stores/documentBirth", async (importActual) => {
@@ -193,7 +199,9 @@ const createCommentMock = vi.fn();
 // Named (not an anonymous `vi.fn()`) so the #1777 suite below can assert the *negative* that
 // matters: a rejected `start_run` must reach the user without any pending event being recorded.
 const addressWithAIMock = vi.fn();
+const withdrawCommentMock = vi.fn();
 vi.mock("./comments/ipc", () => ({
+  withdrawComment: (...args: unknown[]) => withdrawCommentMock(...args),
   loadCommentThreads: (...args: unknown[]) => loadCommentThreadsMock(...args),
   resolveComment: (...args: unknown[]) => resolveCommentMock(...args),
   reviseComment: (...args: unknown[]) => reviseCommentMock(...args),
@@ -274,10 +282,8 @@ function noDeviceVoiceStatus() {
   };
 }
 
-describe("App", () => {
-  // jsdom has no layout engine and no `matchMedia` — `useTheme`'s "system" branch reads it on
-  // mount regardless of which test exercises the tree, so every test needs a stub.
-  beforeEach(() => {
+/** Gives every module-scope mock a benign, complete default; suites outside `App` share it. */
+function resetAppMocks() {
     resetSettingsStoreForTests();
     beginAppStatusRequest();
     beginTabSessionMock.mockReset().mockImplementation((root: string) => loadTabSessionMock(root));
@@ -415,7 +421,12 @@ describe("App", () => {
       { provider: "claude_code", state: "not_installed" },
       { provider: "copilot", state: "not_installed" },
     ]);
-  });
+}
+
+describe("App", () => {
+  // jsdom has no layout engine and no `matchMedia` — `useTheme`'s "system" branch reads it on
+  // mount regardless of which test exercises the tree, so every test needs a stub.
+  beforeEach(resetAppMocks);
 
   it("shows the J8 welcome screen before any project is opened", async () => {
     render(<App />);
@@ -4958,6 +4969,301 @@ describe("App — a birth notice and a delivery notice landing in the same task 
     // (#1718), so it is never itself persisted and the count excludes it. The property under test
     // is still that neither of *this* test's two cards is dropped by the collapse.
     await waitFor(() => expect(appendTranscriptEventMock).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("App — agent comments appear as they arrive (#292, FR-REVIEW-2/FR-AGENT-5/FR-CMT-4)", () => {
+  // An em dash and an accent ahead of the passage: the sidecar counts bytes, the editor UTF-16.
+  const CONTENT = "Café — hello world\n";
+
+  function anchorFor(passage: string) {
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    return {
+      offset: bytes(CONTENT.slice(0, CONTENT.indexOf(passage))),
+      length: bytes(passage),
+      text_snapshot: passage,
+      context_before: "",
+      context_after: "",
+      base_revision: "r1",
+    };
+  }
+
+  let stored: Record<string, ReturnType<typeof thread>[]>;
+  let announce: (doc: string) => Promise<void>;
+
+  beforeEach(() => {
+    resetAppMocks();
+    stored = {};
+    // An open document absent from the project's files counts as deleted, and takes no delivery.
+    refreshProjectFilesMock.mockResolvedValue({
+      generation: 1,
+      moves: [],
+      entries: ["a.md", "b.md"].map((path) => ({ path, name: path, kind: "file", children: [], warning: null })),
+    });
+    openDocumentMock.mockResolvedValue({ content: CONTENT, revision: "r1" });
+    saveDocumentMock.mockResolvedValue("r2");
+    loadCommentThreadsMock.mockReset().mockImplementation(async (_root: string, path: string) => stored[path] ?? []);
+    listenForCommentNoticesMock.mockReset().mockImplementation((handler: (n: { doc: string }) => void) => {
+      announce = (doc) => act(async () => handler({ doc }));
+      return Promise.resolve(() => {});
+    });
+  });
+
+  async function openedColumn() {
+    render(<App />);
+    await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "a.md"); });
+    await waitForActiveEditorView();
+    fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
+    const column = screen.getByRole("region", { name: "Comments" });
+    await within(column).findByText("No comments in this document");
+    return column;
+  }
+
+  const highlighted = () =>
+    [...document.querySelectorAll(".editor-shell [data-comment-thread]")].map((mark) => mark.textContent);
+
+  it("shows an anchored comment then a document comment then a defense with no document switch", async () => {
+    const column = await openedColumn();
+
+    stored["a.md"] = [thread("anchored", { anchor: anchorFor("world"), body: "Which world?" })];
+    await announce("a.md");
+    expect(await within(column).findByText("Which world?")).toBeInTheDocument();
+    await waitFor(() => expect(highlighted()).toEqual(["world"]));
+
+    stored["a.md"] = [...stored["a.md"], thread("whole", { body: "About the whole document." })];
+    await announce("a.md");
+    expect(await within(column).findByText("About the whole document.")).toBeInTheDocument();
+
+    stored["a.md"] = [
+      thread("anchored", {
+        anchor: anchorFor("world"),
+        body: "Which world?",
+        replies: [{ id: "r", parent_id: "anchored", author: "agent", body: "I kept it on purpose.", defense: true, published: false, edited_at: null, withdrawn_at: null }],
+      }),
+      stored["a.md"][1],
+    ];
+    await announce("a.md");
+    expect(await within(column).findByText("I kept it on purpose.")).toBeInTheDocument();
+  });
+
+  it("keeps a half-typed reply and keyboard focus and editor scroll when a comment arrives", async () => {
+    const column = await openedColumn();
+    stored["a.md"] = [thread("first", { author: "cj", body: "My question" })];
+    await announce("a.md");
+    const reply = await within(column).findByRole("textbox", { name: "Reply to cj's comment" });
+    reply.focus();
+    fireEvent.change(reply, { target: { value: "half typed" } });
+    const scroller = document.querySelector<HTMLElement>(".editor-shell .cm-scroller")!;
+    scroller.scrollTop = 40;
+
+    stored["a.md"] = [thread("aaa-newer", { body: "Agent finding", last_activity_at: 99 }), ...stored["a.md"]];
+    await announce("a.md");
+
+    await within(column).findByText("Agent finding");
+    expect(within(column).getByRole("textbox", { name: "Reply to cj's comment" })).toHaveValue("half typed");
+    expect(document.activeElement).toBe(reply);
+    expect(scroller.scrollTop).toBe(40);
+  });
+
+  it("keeps focus on a reply when an arrival reorders the Recency column", async () => {
+    const column = await openedColumn();
+    stored["a.md"] = [
+      thread("top", { author: "cj", body: "Top", last_activity_at: 20 }),
+      thread("bottom", { author: "bo", body: "Bottom", last_activity_at: 10 }),
+    ];
+    await announce("a.md");
+    fireEvent.click(await within(column).findByRole("button", { name: "Position" }));
+    fireEvent.click(within(column).getByRole("menuitem", { name: "Recency" }));
+    const reply = within(column).getByRole("textbox", { name: "Reply to cj's comment" });
+    reply.focus();
+
+    stored["a.md"] = [stored["a.md"][0], { ...stored["a.md"][1], last_activity_at: 30 }];
+    await announce("a.md");
+
+    expect([...column.querySelectorAll(".comments-column__body [data-card-kind='comment']")]
+      .map((card) => card.getAttribute("data-card-id"))).toEqual(["bottom", "top"]);
+    expect(document.activeElement).toBe(reply);
+  });
+
+  it("draws no highlight for a comment arriving over unsaved typing", async () => {
+    const column = await openedColumn();
+    const view = EditorView.findFromDOM(document.querySelector(".editor-shell .cm-editor") as HTMLElement)!;
+    act(() => view.dispatch({ changes: { from: 0, insert: "New. " } }));
+
+    stored["a.md"] = [thread("anchored", { anchor: anchorFor("world"), body: "Which world?" })];
+    await announce("a.md");
+
+    await within(column).findByText("Which world?");
+    expect(highlighted()).toEqual([]);
+  });
+
+  it("highlights a comment on delivered text that arrives before the delivery reaches the buffer", () =>
+    commentOnDeliveredText("before"));
+
+  it("highlights a comment on delivered text that arrives after the delivery reaches the buffer", () =>
+    commentOnDeliveredText("after"));
+
+  async function commentOnDeliveredText(order: "before" | "after") {
+      // The delivery shifts the text by as far as the two "world"s are apart, so the new anchor's
+      // offset holds the second one in the older buffer.
+      const delivered = "Café — {++x++}world  world\n";
+      openDocumentMock.mockResolvedValue({ content: "Café — world  world\n", revision: "r1" });
+      let deliver!: (notice: ReturnType<typeof deliveryNotice>) => void;
+      listenForDeliveriesMock.mockImplementation((handler: typeof deliver) => {
+        deliver = handler;
+        return Promise.resolve(() => {});
+      });
+      const column = await openedColumn();
+      const bytes = (text: string) => new TextEncoder().encode(text).length;
+      stored["a.md"] = [thread("late", {
+        anchor: { ...anchorFor("world"), offset: bytes(delivered.slice(0, delivered.indexOf("world"))), base_revision: "r2" },
+        body: "On the new text",
+      })];
+      const arrive = async () => {
+        await announce("a.md");
+        await within(column).findByText("On the new text");
+      };
+      const land = () => act(async () => deliver({ ...deliveryNotice(), doc: "a.md", content: delivered, revision: "r2" }));
+
+      if (order === "before") {
+        await arrive();
+        expect(highlighted()).toEqual([]);
+        await land();
+      } else {
+        await land();
+        await arrive();
+      }
+
+      await waitFor(() => expect(highlighted()).toEqual(["world"]));
+      const view = EditorView.findFromDOM(document.querySelector(".editor-shell .cm-editor") as HTMLElement)!;
+      expect(view.state.field(commentAnchorsField).map((anchor) => anchor.from))
+        .toEqual([delivered.indexOf("world")]);
+  }
+
+  it("never shows one document's arrival on another and shows it on switching to its tab", async () => {
+    const column = await openedColumn();
+    await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "b.md"); });
+    await within(column).findByText("No comments in this document");
+
+    stored["a.md"] = [thread("for-a", { body: "Only for A" })];
+    await announce("a.md");
+    expect(within(column).queryByText("Only for A")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /a\.md/ }));
+    expect(await within(column).findByText("Only for A")).toBeInTheDocument();
+  });
+
+  it("re-reads when the user's own change answers with a list older than an arrival", async () => {
+    const column = await openedColumn();
+    stored["a.md"] = [thread("mine", { author: "cj", body: "My question" })];
+    await announce("a.md");
+    let answer!: (threads: ReturnType<typeof thread>[]) => void;
+    resolveCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.click(await within(column).findByRole("button", { name: "Resolve" }));
+    const before = stored["a.md"];
+    stored["a.md"] = [...before, thread("late", { author: "agent", body: "Arrived meanwhile" })];
+    await announce("a.md");
+    const reply = () => within(column.querySelector<HTMLElement>('[data-card-id="late"]')!)
+      .getByRole<HTMLInputElement>("textbox");
+    await within(column).findByText("Arrived meanwhile");
+    const field = reply();
+    fireEvent.change(field, { target: { value: "draft on the arriving thread" } });
+    field.focus();
+    // A second arrival whose read has not answered when the older response lands.
+    const reads: ((threads: ReturnType<typeof thread>[]) => void)[] = [];
+    loadCommentThreadsMock.mockImplementation(() => new Promise((resolve) => { reads.push(resolve); }));
+    stored["a.md"] = [...stored["a.md"], thread("next", { author: "agent", body: "A second arrival" })];
+    await announce("a.md");
+    const kept = () => {
+      expect(reply()).toBe(field);
+      expect(field.value).toBe("draft on the arriving thread");
+      expect(document.activeElement).toBe(field);
+    };
+
+    await act(async () => answer(before));
+    kept();
+    await act(async () => reads[reads.length - 1](stored["a.md"]));
+
+    expect(await within(column).findByText("A second arrival")).toBeInTheDocument();
+    kept();
+  });
+
+  it("keeps a change that answers after a tab switch off the other document's column", async () => {
+    const column = await openedColumn();
+    await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "b.md"); });
+    stored["b.md"] = [thread("on-b", { author: "agent", body: "Question on B" })];
+    stored["a.md"] = [thread("on-a", { author: "cj", body: "Question on A" })];
+    fireEvent.click(screen.getByRole("tab", { name: /a\.md/ }));
+    let answer!: (threads: ReturnType<typeof thread>[]) => void;
+    resolveCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.click(await within(column).findByRole("button", { name: "Resolve" }));
+    fireEvent.click(screen.getByRole("tab", { name: /b\.md/ }));
+    await within(column).findByText("Question on B");
+    const field = within(column).getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "draft on B" } });
+    field.focus();
+
+    await act(async () => answer([...stored["a.md"], thread("late", { author: "agent", body: "Finding on A" })]));
+
+    expect(within(column).queryByText("Question on A")).not.toBeInTheDocument();
+    expect(within(column).queryByText("Finding on A")).not.toBeInTheDocument();
+    expect(within(column).getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("draft on B");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("keeps the other document's held Recency order when an edit answers after a tab switch", async () => {
+    const column = await openedColumn();
+    await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "b.md"); });
+    const first = thread("first", { author: "you", body: "First on B", last_activity_at: 30 });
+    const second = thread("second", { author: "you", body: "Second on B", last_activity_at: 20 });
+    stored["b.md"] = [first, second];
+    stored["a.md"] = [thread("on-a", { author: "you", body: "Question on A" })];
+    const answers: ((threads: ReturnType<typeof thread>[]) => void)[] = [];
+    reviseCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    const chooseRecency = async () => {
+      fireEvent.click(await within(column).findByRole("button", { name: "Position" }));
+      fireEvent.click(within(column).getByRole("menuitem", { name: "Recency" }));
+    };
+    const edit = (id: string) => {
+      const card = within(column.querySelector<HTMLElement>(`[data-card-id="${id}"]`)!);
+      fireEvent.click(card.getByRole("button", { name: "Edit comment" }));
+      fireEvent.change(card.getByRole("textbox", { name: "Edit comment body" }), { target: { value: "updated" } });
+      fireEvent.click(card.getByRole("button", { name: "Save" }));
+    };
+    const order = () => [...column.querySelectorAll(".comments-column__body [data-card-kind='comment']")]
+      .map((card) => card.getAttribute("data-card-id"));
+
+    fireEvent.click(screen.getByRole("tab", { name: /a\.md/ }));
+    await within(column).findByText("Question on A");
+    await chooseRecency();
+    edit("on-a");
+    fireEvent.click(screen.getByRole("tab", { name: /b\.md/ }));
+    await within(column).findByText("Second on B");
+    await chooseRecency();
+    edit("second");
+    stored["b.md"] = [first, { ...second, body: "updated", edited_at: 40, last_activity_at: 40 }];
+    await act(async () => answers[1](stored["b.md"]));
+    expect(order()).toEqual(["first", "second"]);
+
+    await act(async () => answers[0]([{ ...stored["a.md"][0], body: "updated", edited_at: 50 }]));
+
+    expect(order()).toEqual(["first", "second"]);
+  });
+
+  it("removes a comment the user deletes without waiting for a re-read", async () => {
+    const column = await openedColumn();
+    stored["a.md"] = [thread("mine", { author: "you", body: "Delete me" })];
+    await announce("a.md");
+    await within(column).findByText("Delete me");
+    loadCommentThreadsMock.mockImplementation(() => new Promise(() => {}));
+    withdrawCommentMock.mockReset().mockResolvedValue([]);
+
+    fireEvent.click(within(column).getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(within(column).getByRole("button", { name: "Delete comment" }));
+    await act(async () => { fireEvent.click(within(column).getByRole("button", { name: "Delete" })); });
+
+    expect(within(column).queryByText("Delete me")).not.toBeInTheDocument();
   });
 });
 

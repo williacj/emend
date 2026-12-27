@@ -110,7 +110,7 @@ export interface UntitledDocumentProps {
   /** Backend-minted identity; comment persistence stays structurally absent until it is durable. */
   docId?: string;
   root?: string;
-  onCommentThreadsChanged?: (threads: CommentThread[]) => void;
+  onCommentThreadsChanged?: (threads: CommentThread[], deletedId?: string) => void;
   /** Standalone panes load comments after identity checkpoint; App-owned panes use the active owner loader. */
   loadCommentsOnMount?: boolean;
   commentNow?: () => number;
@@ -247,6 +247,17 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   const externalChangeRef = useRef<{ diskContent: string; diskRevision: string } | null>(null);
   const savedContentRef = useRef("");
   const diskContentRef = useRef("");
+  // An adopted file has comments resolved against its disk text, so highlights are seeded from the
+  // text and revision last saved or delivered, never from the list or the live buffer.
+  const commentSourceRef = useRef(adoptedPath && adoptedBaseline
+    ? { sourceText: adoptedBaseline.diskContent ?? adoptedBaseline.content, revision: adoptedBaseline.revision }
+    : null);
+  const commentProjectionRef = useRef(commentProjection);
+  commentProjectionRef.current = commentProjection;
+  const seedProjection = () => {
+    const projection = commentProjectionRef.current;
+    return projection && { ...projection, sourceText: content, ...commentSourceRef.current };
+  };
   const normalizeLineEndingsRef = useRef(true);
   const saveRunnerRef = useRef<SaveRunner | null>(null);
   const autosaveSchedulerRef = useRef<AutosaveScheduler | null>(null);
@@ -390,9 +401,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
         if (thread) setCommentPopover({ kind: "view", thread });
         onCommentThreadSelectedRef.current?.(threadId);
       },
-      commentProjection: commentProjection
-        ? { ...commentProjection, sourceText: content }
-        : undefined,
+      commentProjection: seedProjection(),
       onParseError: (error) => onErrorRef.current?.(error),
     });
     return () => surfaceRef.current?.destroy();
@@ -627,6 +636,9 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
         onAdoptedSavedRef.current?.(next, next, generation);
       }
       applyAgentDelivery(view, next, { changes, generation });
+      // Comments that arrived ahead of this delivery can be drawn now.
+      commentSourceRef.current = { sourceText: next, revision: generation };
+      surfaceRef.current?.projectComments(seedProjection());
     },
     focusAnchor: (anchor) => focusAnchorInEditor(viewRef.current, anchor),
     revealCommentThread: (thread, isCurrent) => revealCommentThreadInEditor(viewRef.current, thread, isCurrent),
@@ -659,9 +671,26 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   }, [adoptedPath, missing]);
 
   useEffect(() => {
-    if (!commentProjection) return;
-    surfaceRef.current?.projectComments({ ...commentProjection, sourceText: content });
-  }, [commentProjection, content]);
+    if (!adoptedPath || !adoptedBaseline) return;
+    const previous = commentSourceRef.current;
+    if (previous?.revision === adoptedBaseline.revision) return;
+    commentSourceRef.current = {
+      sourceText: adoptedBaseline.diskContent ?? adoptedBaseline.content,
+      revision: adoptedBaseline.revision,
+    };
+    // The list in hand was resolved against the older file.
+    if (!previous || !root || commentThreadsRef.current.length === 0) return;
+    void loadCommentThreads(root, { kind: "path", path: adoptedPath }, adoptedBaseline.content)
+      .then((threads) => onCommentThreadsChanged?.(threads))
+      .catch(() => {});
+    // Only a new revision is a reason to re-read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adoptedPath, adoptedBaseline?.revision]);
+
+  useEffect(() => {
+    surfaceRef.current?.projectComments(seedProjection());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commentProjection, content, adoptedBaseline?.revision]);
 
   const toggleCollapsed = () => onRecoveryNoticeCollapsedChange?.(!lossNoticeCollapsed);
   const closeCommentPopover = () => {
@@ -950,7 +979,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
               target={commentPopover}
               style={commentPopoverStyle(view, commentPopover, selection)}
               now={commentNow}
-              onThreadsChanged={(threads) => onCommentThreadsChanged?.(threads)}
+              onThreadsChanged={(threads, deletedId) => onCommentThreadsChanged?.(threads, deletedId)}
               onFocusChange={(changeId) => focusTrackedChange(view, changeId)}
               onFocusAnchor={(anchor) => {
                 void focusAnchorInEditor(viewRef.current, anchor).then((focused) => {

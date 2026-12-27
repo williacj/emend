@@ -82,7 +82,7 @@ import { DocumentSurface, type DocumentSurfaceHandle } from "./DocumentSurface";
 import { errorDetail } from "../backend";
 import { DEFAULT_SETTINGS, getSettings, type AutosaveSettings } from "../settings";
 import { loadCommentThreads } from "../comments/ipc";
-import { commentCounts, type Anchor, type CommentThread } from "../comments/types";
+import { commentCounts, keepKnownEntries, type Anchor, type CommentThread } from "../comments/types";
 import type { OpenDocumentsSnapshot } from "../timeline/referenceData";
 import type { ProviderStatuses } from "../onboarding/types";
 import { agentConnectionStatusItem } from "./DocumentStatusItems";
@@ -262,7 +262,7 @@ export interface EditorShellProps {
    * its own state through, mirroring `onChangesDecided`'s "every entry point reports here"
    * convention.
    */
-  onCommentThreadsChanged?: (threads: CommentThread[]) => void;
+  onCommentThreadsChanged?: (threads: CommentThread[], deletedId?: string) => void;
   /** See `CommentPopover`'s own prop — threaded straight through, unchanged, to the owner that has
    * a surface to render it on (#1777). This shell adds nothing of its own to it and deliberately
    * raises no error presentation for it here. */
@@ -848,6 +848,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         // to the delivery's revision in lockstep with the reseed — the card carrying that same
         // revision now corresponds, and every other card does not.
         applyAgentDelivery(viewRef.current, content, { changes, generation });
+        // The buffer is now the delivered revision; comments that arrived ahead of it can be drawn.
+        documentRevisionRef.current = generation;
+        seedCommentHighlights();
       },
       focusAnchor: (anchor: Anchor) => focusAnchorInEditor(viewRef.current, anchor),
       revealCommentThread: (thread, isCurrent) => revealCommentThreadInEditor(viewRef.current, thread, isCurrent),
@@ -887,18 +890,25 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   // one position. `diskContentRef` is the last-known actual disk text those offsets describe. The
   // shared seed preparer verifies that the bytes are either its CM6-position text or its exact
   // serialization, then projects raw ranges through its line map; true divergence still refuses.
-  useEffect(() => {
-    if (!viewRef.current || documentRevisionRef.current === null) return;
+  // A seed that passes is therefore also proof the buffer is the revision last loaded, saved or
+  // delivered, so that revision is declared with it.
+  const seedCommentHighlights = () => {
+    const view = viewRef.current;
+    const revision = documentRevisionRef.current;
+    if (!view || revision === null) return;
     const seed = commentThreadSeedFromDisk(
-      viewRef.current.state,
+      view.state,
       diskContentRef.current,
-      commentThreadsState,
-      documentRevisionRef.current,
+      commentThreadsRef.current,
+      revision,
     );
     if (!seed) return;
-    viewRef.current.dispatch({
-      effects: setCommentThreads.of(seed),
-    });
+    view.dispatch({ effects: [setDocumentRevision.of(revision), setCommentThreads.of(seed)] });
+  };
+  useEffect(() => {
+    seedCommentHighlights();
+    // Reads live refs; only a new list is a reason to run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commentThreadsState]);
 
   // Opens the comment popover in view mode for the thread anchored where the user clicked
@@ -928,9 +938,11 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   // list to `onCommentThreadsChanged` for the single owner (`App`, #411, TD-15) to reconcile. The
   // post-save re-read below reports through here too, so the freshly re-anchored list the backend
   // returns is the one every surface holds, not a second copy this shell keeps to itself.
-  const applyCommentThreads = (threads: CommentThread[]) => {
-    setCommentThreadsState(threads);
-    onCommentThreadsChangedRef.current?.(threads);
+  const applyCommentThreads = (threads: CommentThread[], deletedId?: string) => {
+    setCommentThreadsState((shown) => keepKnownEntries(shown, threads, deletedId));
+    // The owner gets the answer as it came, so that it knows to re-read.
+    if (deletedId === undefined) onCommentThreadsChangedRef.current?.(threads);
+    else onCommentThreadsChangedRef.current?.(threads, deletedId);
   };
   // Reached from inside the mount effect (built once, so it cannot see a later render's closure) —
   // the same ref idiom the callback props above use.
@@ -1037,6 +1049,8 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         ],
       });
       if (threads) applyCommentThreadsRef.current(threads);
+      // A newer list that landed during the read may have been refused before this write settled.
+      else seedCommentHighlights();
     };
 
     // Single-flight per document: overlapping triggers (manual-save-over-autosave, a debounced save
@@ -1382,6 +1396,12 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // captured C remains the choice until a genuinely different external D arrives.
             const isOwnPublication = disk.content === ownPublication?.content;
             if (isOwnPublication) diskContentRef.current = disk.content;
+            // A write can land without reporting its revision (Recreate), and the comment
+            // highlights are only seeded at a known one.
+            if (disk.content === diskContentRef.current && documentRevisionRef.current !== disk.revision) {
+              documentRevisionRef.current = disk.revision;
+              seedCommentHighlights();
+            }
             // "Keep mine" against exactly these bytes is a decision already taken: not a divergence
             // to raise again, and not a reason to hold a write back either — the same
             // `dismissedDiskContentRef` mechanism, and `handleReload` now sets it identically

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   addressWithAi,
+  agentCommentTool,
   armBatchAddressFault,
   createComment,
   linkChanges,
@@ -269,6 +270,49 @@ async function clickViewportCenterLine(host) {
   await host.click({ position: { x: box.width / 2, y: box.height / 2 } });
   await host.locator(".cm-content").press("Home");
 }
+
+test.describe("#292 agent comments arrive on the open document", () => {
+  let project;
+
+  test.afterEach(async ({ page }) => {
+    await project.cleanup(page);
+  });
+
+  test("a comment is marked on its passage and a reply joins its thread without disturbing a draft", async ({ page }) => {
+    const content = "# Café — notes\n\nHello world.\n";
+    project = createFixtureProject(content);
+    await page.goto("/");
+    await openDocument(page, project);
+    await page.getByRole("button", { name: "Hide Timeline" }).click();
+    const column = page.getByRole("region", { name: "Comments" });
+    await expect(column.getByText("No comments in this document")).toBeVisible();
+
+    const added = await agentCommentTool(project.root, "add_comments", {
+      doc: project.path,
+      comments: [{
+        // Byte offsets, as the agent's tool takes them: the accent and dash are multi-byte.
+        anchor: { offset: Buffer.byteLength(content.slice(0, content.indexOf("world"))), length: 5, text_snapshot: "world" },
+        body: "Which world?",
+      }],
+    });
+
+    await expect(column).toContainText("Which world?");
+    await expect(page.locator(".cm-commentHighlight")).toHaveText("world");
+
+    const reply = column.getByRole("textbox", { name: "Reply to agent's comment" });
+    await reply.click();
+    await page.keyboard.type("half typed");
+    await agentCommentTool(project.root, "reply_to_comment", {
+      comment_id: added.ids[0].id,
+      body: "I kept it on purpose.",
+      kind: "defense",
+    });
+
+    await expect(column).toContainText("I kept it on purpose.");
+    await expect(reply).toHaveValue("half typed");
+    await expect(reply).toBeFocused();
+  });
+});
 
 test.describe("Windows title-bar mark", () => {
   // Four device pixels per CSS pixel, so each sample below lands well inside a stroke or the body.

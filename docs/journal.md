@@ -30,6 +30,14 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 - **Technical Insights: two lookups can outlast the hook.** Claude Code gives the hook 10 seconds. bash and dash read `gh pr edit -F f 5&>log` as naming different pull requests, so the hook makes one lookup and refuses a command that would need a second.
 - **Deferred Fixes: pull request edits the hook still cannot see.** `gh api`, a gh alias, a program named by a variable, and an edit inside a subshell or substitution (#84). `AGENTS.md` still reserves them.
 
+# 2026-12-26 — williacj/emend#292: agent comments reach the open window
+
+- **Technical Insights: comment anchors on the wire count UTF-8 bytes; the editor counts UTF-16.** The disk-to-editor seed used them as they were, so any accent or dash before a passage shifted its highlight, and every test fixture was ASCII. `commentThreadSeedFromDisk` now converts, and draws nothing unless the range holds the anchor's quote.
+- **Technical Insights: React restores focus to a field it moves during a re-render**, so a reordered card needs no focus code of its own.
+- **Failed Approaches: a matching quote does not place an anchor.** A repeated passage holds the quote at another offset in an older buffer. The seed now also requires `anchor.base_revision` to be the buffer's revision, so every path that replaces a buffer has to record one.
+- **Deferred Fixes: one unexplained browser-suite timeout.** A review run saw `page.goto('/')` exceed 30 s in `a short project name stays adjacent to the fixed outcome sentence`, before any product assertion. It did not recur here in full-suite runs or 100 repeats of that test. If it recurs, set `EMEND_E2E_DIAGNOSTICS_DIR` to keep the page's network trace.
+- **Technical Insights: a comment mutation's answer can predate an arrival.** Installing it as the whole list unmounts the arrived card and loses its draft, and a later re-read cannot restore either. `App`, `TimelinePanel` and `EditorShell` each hold a list, so each merges with `keepKnownEntries`. The one legitimate omission is a withdrawn root, so a withdrawal names what it deleted.
+
 # 2026-12-25 — williacj/emend#124: the reserved-git hook covers gh pr merge, close and update-branch
 
 - **Technical Insights: gh does not parse options as git does** (probed with `--help` on gh 2.108). It rejects an abbreviated long option. It accepts a command's options ahead of the command, so `gh --delete-branch=true pr merge 5` parses as a merge. An option ahead of the command takes the next word unless it holds an `=` or is a cluster, so `gh pr -b view merge 5` is a merge. It skips an empty word when it looks for the command, so `gh pr '' merge` is a merge too. `gh pr close` has the same `--delete-branch` as `gh pr merge`, so the hook refuses it there too.

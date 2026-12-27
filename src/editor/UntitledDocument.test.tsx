@@ -13,6 +13,7 @@ import type { CommentThread } from "../comments/types";
 import { linkedChange, thread } from "../comments/threadFixture";
 import { trackedChanges, type ParsedChange } from "./trackedChanges";
 import { revealAtCursorEnabledField } from "./structuralDecorations";
+import { commentAnchorsField } from "./commentHighlights";
 
 const {
   parseChangesMock,
@@ -857,6 +858,69 @@ describe("editor/UntitledDocument", () => {
     );
     expect(notice.querySelector(".untitled-document__loss-separator")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Hide message" })).toBeInTheDocument();
+  });
+
+  describe("comment highlights on an adopted document (#292)", () => {
+    // Delivering the insertion moves the first "world" to where the second one was.
+    const before = "world  world";
+    const delivered = "{++x++}world  world";
+    const listAt = (revision: string) => ({
+      revision,
+      threads: [thread("late", {
+        anchor: { offset: 7, length: 5, text_snapshot: "world", context_before: "", context_after: "", base_revision: revision },
+      })],
+    });
+    const props = {
+      displacedPath: "draft.md",
+      content: before,
+      docId: "4c7be32a-45f8-476f-a175-8fd48cab51d3",
+      root: "/project",
+      adoptedPath: "notes/draft.md",
+      adoptedBaseline: { content: before, revision: "r1" },
+      onChange: () => {},
+      onSaveAs: () => {},
+    };
+    const anchorStarts = (container: HTMLElement) =>
+      EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!
+        .state.field(commentAnchorsField).map((anchor) => anchor.from);
+
+    it("holds a comment on delivered text until the delivery reaches the buffer", () => {
+      const ref = createRef<EditorShellHandle>();
+      const rendered = render(<UntitledDocument {...props} ref={ref} />);
+      rendered.rerender(<UntitledDocument {...props} ref={ref} commentProjection={listAt("r2")} />);
+      expect(anchorStarts(rendered.container)).toEqual([]);
+
+      act(() => ref.current!.applyDelivery(delivered, [], "r2"));
+
+      expect(anchorStarts(rendered.container)).toEqual([delivered.indexOf("world")]);
+    });
+
+    it("draws no highlight over unsaved typing that leaves the quote at the offset", () => {
+      const rendered = render(<UntitledDocument {...props} />);
+      rendered.rerender(
+        <UntitledDocument {...props} content={delivered} commentProjection={listAt("r1")} />,
+      );
+
+      expect(anchorStarts(rendered.container)).toEqual([]);
+    });
+
+    it("re-reads the comments once a save gives the file a new revision", async () => {
+      const onCommentThreadsChanged = vi.fn();
+      const saved = listAt("r2").threads;
+      loadCommentThreadsMock.mockResolvedValue(saved);
+      const rendered = render(<UntitledDocument {...props} commentProjection={listAt("r1")}
+        onCommentThreadsChanged={onCommentThreadsChanged} />);
+      expect(loadCommentThreadsMock).not.toHaveBeenCalled();
+
+      rendered.rerender(<UntitledDocument {...props} content={delivered}
+        adoptedBaseline={{ content: delivered, revision: "r2" }} commentProjection={listAt("r1")}
+        onCommentThreadsChanged={onCommentThreadsChanged} />);
+
+      await vi.waitFor(() => expect(onCommentThreadsChanged).toHaveBeenCalledWith(saved));
+      expect(loadCommentThreadsMock).toHaveBeenCalledWith(
+        "/project", { kind: "path", path: "notes/draft.md" }, delivered,
+      );
+    });
   });
 
   // #288: an adopted document is file-backed, so an agent's revision of it can land on disk.

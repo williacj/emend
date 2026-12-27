@@ -2570,6 +2570,26 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
       expect(screen.queryByText("This file changed outside the editor")).toBeNull();
     });
 
+    it("marks a comment that arrives on the recreated file once a read reports its revision", async () => {
+      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      openDocumentMock.mockResolvedValueOnce({ content: "# Hi\n", revision: "r1" });
+      openDocumentMock.mockResolvedValue({ content: "rescued\n# Hi\n", revision: "r2" });
+      const onMissingResolved = vi.fn();
+      const { container, rerender } = await mountMissing({ onMissingResolved, externalChangePollMs: 10 });
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement);
+      act(() => { view?.dispatch({ changes: { from: 0, insert: "rescued\n" } }); });
+      fireEvent.click(await screen.findByRole("button", { name: "Recreate" }));
+      await waitFor(() => expect(onMissingResolved).toHaveBeenCalled());
+
+      rerender(<EditorShell root="/project" path="notes/a.md" externalChangePollMs={10}
+        commentThreads={[thread("after", { anchor: {
+          offset: 0, length: 7, text_snapshot: "rescued", context_before: "", context_after: "", base_revision: "r2",
+        } })]} />);
+
+      await waitFor(() =>
+        expect(container.querySelector(".cm-commentHighlight")?.textContent).toBe("rescued"));
+    });
+
     it("exits to the FR-ED-7 flow on Reappeared without reading or overwriting the file itself", async () => {
       recreateMock.mockResolvedValue({ status: "reappeared" });
       const onMissingResolved = vi.fn();
@@ -4556,7 +4576,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
       { id: "9", full: { from: 11, to: 19 }, kind: "insertion", text: { from: 14, to: 16 } },
     ]);
     saveDocumentMock.mockResolvedValue("r1");
-    createCommentMock.mockResolvedValueOnce([THREAD]);
+    createCommentMock.mockResolvedValueOnce([{ ...THREAD, anchor: { ...THREAD.anchor!, base_revision: "r1" } }]);
     const ref = createRef<EditorShellHandle>();
     render(
       <EditorShell
@@ -4815,7 +4835,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
     ]);
     saveDocumentMock.mockResolvedValue("r1");
     loadCommentThreadsMock.mockRejectedValue(new Error("sidecar unreadable"));
-    const resolved: CommentThread = { ...THREAD, resolved: true };
+    const resolved: CommentThread = { ...THREAD, resolved: true, anchor: { ...THREAD.anchor!, base_revision: "r1" } };
     resolveCommentMock.mockResolvedValueOnce([resolved]);
     const ref = createRef<EditorShellHandle>();
     const { container } = render(
@@ -4864,5 +4884,35 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("button", { name: "Comment" })).toBeTruthy();
+  });
+});
+
+describe("editor/EditorShell — a late mutation answer keeps arrived comments (#292)", () => {
+  it("keeps the open popover's reply draft when an older answer lacks its thread", async () => {
+    openDocumentMock.mockReset().mockResolvedValue({ content: "hello world\n", revision: "r0" });
+    parseChangesMock.mockReset().mockResolvedValue([]);
+    let answer!: (threads: CommentThread[]) => void;
+    resolveCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const anchored = (id: string, quote: string, offset: number) => thread(id, {
+      author: "agent", body: `About ${quote}`,
+      anchor: { base_revision: "r0", offset, length: quote.length, text_snapshot: quote, context_before: "", context_after: "" },
+    });
+    const first = anchored("c1", "hello", 0);
+    const arrived = anchored("c2", "world", 6);
+    const { rerender } = render(<EditorShell root="/project" path="a.md" commentThreads={[first]} />);
+    fireEvent.mouseDown(await screen.findByText("hello", { selector: ".cm-commentHighlight" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    rerender(<EditorShell root="/project" path="a.md" commentThreads={[first, arrived]} />);
+    fireEvent.mouseDown(await screen.findByText("world", { selector: ".cm-commentHighlight" }));
+    const field = within(screen.getByRole("dialog")).getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "half typed" } });
+    field.focus();
+
+    await act(async () => answer([{ ...first, resolved: true }]));
+
+    expect(within(screen.getByRole("dialog")).getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("half typed");
+    expect(document.activeElement).toBe(field);
   });
 });

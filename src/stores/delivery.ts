@@ -57,6 +57,22 @@ export async function listenForDeliveries(
   return listenForBackendEvent(DELIVERY_EVENT, handler);
 }
 
+/** The event landed agent comments and replies are announced on (`commands::agent::COMMENT_EVENT`). */
+export const COMMENT_EVENT = "emend://agent/comment";
+
+/** Mirrors Rust `agent::delivery::CommentNotice`. */
+export interface CommentNotice {
+  /** The commented document, project-relative. */
+  doc: string;
+}
+
+/** [`listenForDeliveries`]'s sibling for comments and replies, which change no document text. */
+export async function listenForCommentNotices(
+  handler: (notice: CommentNotice) => void,
+): Promise<() => void> {
+  return listenForBackendEvent(COMMENT_EVENT, handler);
+}
+
 export interface ChangeSetCardOptions {
   id?: string;
   timestamp?: string;
