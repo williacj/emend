@@ -5,6 +5,16 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#374: design refresh (40) import
+
+- Imported refresh (40) wholesale over (38): Part D, the last part of the owner's brief, and the owner's acceptance of its questions 39-1 to 39-8. Refresh (39) was replaced before it was imported, and (40) holds all of it. Turns `24` to `27` draw asking an agent by name, an agent's review, reviewing with other people, and a clone while it runs. A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs the three faults in the generated files that the #369 entry below lists. `specs/state.md` now gives `displayMode` FR-ED-4's four values, the last item of #323.
+- **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
+  - `26e.3` draws a `Sign out` control on the reviewer's list, and `26c.3` says a reviewer was `last seen 2h ago`. Neither `docs/ux-design.md` nor `docs/functional-spec.md` records either one, and neither is marked Proposed. Each is new behaviour for the owner to rule on before it is built.
+  - `specs/state.md` still heads its status `Current status (39)`.
+  - `4a` and `5a` still draw `✎` on other people's comments, which J10 forbids. `specs/comments.md` says turns 24 and 25 are right.
+- **Deferred Fixes: `docs/ux-design.md` does not yet say what 39-1 to 39-8 decided.** `docs/design/amendments/2026-12-26-part-d-prose.md` writes out the edits. #372 covers turn 16's status (39-8); the rest needs its own card. Until both merge, the two documents disagree on those points.
+
 # 2026-12-26 — williacj/emend#369: design refresh (38) import
 
 - Imported refresh (38) wholesale over (37): Part C of the owner's brief. Turn 16, agent conversations, is redrawn against FR-CONV-1 to 10 and `docs/ux-design.md` §2 *Conversation states*, and `specs/agent-conversations.md` opens with what is decided and what is Proposed. A recursive comparison with the owner's handoff folder shows no difference.

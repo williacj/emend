@@ -18,23 +18,37 @@ CJ reviewed this list on 2026-12-26. **Accepted as drawn:** UXR-Q30.1 (with the 
 | 22-3 | How does a sighted reader see the rest of a clipped status line? | A tip on hover, and the clipped text in the Tab order with the same tip on focus (`22a.rest`); the line still never wraps. |
 | 23-2 | Empty Recent list copy | As drawn in `23a`. |
 
+## Questions (39): all accepted
+
+**CJ accepted every recommendation below on 2026-12-26.** They bind as drawn. All eight also need `../../ux-design.md` to say so; the exact edits are in `../amendments/2026-12-26-part-d-prose.md`. Until they are made, the two documents differ on those points.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 39-1 | A post on an untitled document couldn't save it. Is *Save As…* also a button on the comment? | Yes, under the line that tells the author to use it (`24g.3`, `24g.4`), as well as in the document's footer. |
+| 39-2 | What do *Address findings* and *Continue to stage 2* do? | *Address findings* opens the *Address all…* chooser set to this review pass. *Continue* posts *Continue to stage 2* as the author's message (`25b`). |
+| 39-3 | J5's own words use *merging* and *merged*, which the rules for this project forbid showing | *End this review without completing it?* and *Review completed* (`26d.4`, `26c.5`). J5 needs the same edit. |
+| 39-4 | Can a review start with no reviewer? | No. *Start review* stays unavailable until there is a document and a reviewer (`26a.1`). |
+| 39-5 | What happens when a review can't be started? | The card says so, says that no one was invited, and offers *Try again* and *Edit…* (`26c.4`). |
+| 39-6 | The reviewer's window: Windows menus, empty list, how long *New* lasts | Edit and Help only; *No reviews waiting*; until it has been on screen for 10 seconds (`26e`, `26f.4`). |
+| 39-7 | Clone from GitHub while it runs: words, *Cancel*, the amount so far, and a failure | As drawn in turn 27. *Cancel* removes what was fetched. |
+| 39-8 | `../../ux-design.md` §2 says turn 16's wording and placement "are not ratified"; this folder calls everything not marked Proposed buildable | Accept turn 16 as drawn, except what is marked Proposed, and change §2's sentence to say so. |
+
 ## Questions for the owner (38)
 
-Turn 16 against the approved requirements. The first nine are already in `../../ux-design.md` as UXR-Q26; the last three are new, because neither J2 nor UXR-Q26 covers them.
+Turn 16 against the approved requirements. The first nine are already in `../../ux-design.md` as UXR-Q26; 38-1 and 38-3 are new, because neither J2 nor UXR-Q26 covers them.
 
 | # | Question | Recommendation |
 |---|---|---|
 | UXR-Q26.1 | Naming, renaming and deleting a Workshop conversation | *New conversation* until the first reply, then a title from the first message; rename in place; Delete with a confirmation, never on **Previous project conversation** (`16a.4`, `16l.5`). |
 | UXR-Q26.2 | Conversations without their document | One group at the foot of the Workshop list, now *Document not available*, for missing, recovered, unsupported and discarded documents; relink offers only missing ones and can be undone (`16l`). |
 | UXR-Q26.3 | When the migration notice is settled | On dismissal (`16g.1`). |
-| UXR-Q26.4 | Handing off earlier chat | Whole exchanges, told before preparing that they go to the agent, reviewed in the composer; preparing takes the one run slot (`16j`). |
+| UXR-Q26.4 | Handing off earlier chat | Whole exchanges, told before preparing that they go to the agent, reviewed in the composer. Preparing is a run and takes the one run slot; sending while it prepares or waits cancels it (`16j.3`, `16j.7`, corrected (39)). |
 | UXR-Q26.5 | A summary that can't fit in a new session | *Shorten the summary…*, then *Start without it*; the marker says what was given (`16g.7`, `16g.11`, `16g.16`). Both send the new session something other than the exact accepted text, so **FR-CONV-9 needs a sentence allowing it when the author chooses it**. |
 | UXR-Q26.6 | Per-conversation memory | Filter, scroll position and unsent text (`16c`). |
 | UXR-Q26.7 | The menu item | *Open Workshop*, in View on macOS and in File on Windows, no shortcut (`16b`). |
 | UXR-Q26.8 | Attention across conversations, and the composer lines | All four as drawn (`16d`, `16c.5`, `16a`, `16k`). One thing to fix if accepted: the unseen dot looks like the unsaved dot and differs only by side of the name, so it needs its own shape. |
 | UXR-Q26.9 | How the author shares history | A choice in the existing Share menu, linked from the status popover. Not drawn. |
 | 38-1 | What an empty Workshop shows | A ready message box; the first Send creates the conversation (`16a.5`). |
-| 38-2 | Does the header say *Continuing*? | No. §2 says nothing extra is shown, so only the popover carries the word (`16g.3`, `16g.4`). |
 | 38-3 | Does a summary the author removed come back? | *Add it back* until Send, then no (`16e.6`). |
 
 ## Consolidated review (2026-08-28)

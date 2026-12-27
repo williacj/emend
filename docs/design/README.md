@@ -12,9 +12,24 @@ Read `specs/` for the implementable detail. Each spec file covers one surface an
 
 Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md` wins. Where they disagree on **appearance**, the hi-fi mocks win. Where they disagree about the *same* thing, or a mock implies behavior `ux-design.md` does not record, **raise it with CJ** — neither document is amended by the reader (`CLAUDE.md`, "Reading `docs/design/`").
 
-## Current status (38)
+## Current status (40)
 
-**Refresh (38) is current: Part C of the owner's brief of 2026-12-26.** Turn 16 (agent conversations) is redrawn against the approved requirements and is **buildable except where a frame is tagged PROPOSED**; `specs/agent-conversations.md` opens with the split. New: empty and long Workshop lists, the Windows menu route, two-line history status, the summary-can't-fit error, preparing and failed states for earlier chat, and recovered and unsupported documents. Four corrections to (37), and the active row in the Windows rails of turns 17–23. Questions are in `open-conflicts.md` *Questions for the owner (38)*. Part D follows. See `CHANGELOG.md` (38).
+**Refresh (40) is current: CJ accepted every (39) recommendation on 2026-12-26.** Turn 27 is no longer Proposed, turn 16 is ratified except what `specs/agent-conversations.md` marks Proposed, and the notes in turns 24–27 say ACCEPTED. Nothing is redrawn. The matching edits to `ux-design.md` are written out in `amendments/2026-12-26-part-d-prose.md` and still have to be applied in the repository. Still open: UXR-Q26, 38-1, 38-3, and the (36) questions listed in `open-conflicts.md`.
+
+## Status (39)
+
+**Refresh (39): Part D, the last part of the owner's brief of 2026-12-26.** New turns, on Windows and macOS, light and dark:
+
+- `24` asking an agent by name in a comment: the `@` list and the line under every post (`comments.md`).
+- `25` an agent's review: progress and report cards, findings in the margin (`agent-review.md`).
+- `26` reviewing with other people: Start review, the review bar, completing, and the reviewer's window (`review-with-others.md`).
+- `27` Clone from GitHub while it runs (`project-open-status.md`).
+
+It also corrects (38): sending while a summary is prepared (`16j.3`), question 38-2, and `displayMode` in `state.md`, the last item of #323. Questions are in `open-conflicts.md` *Questions (39)*. See `CHANGELOG.md` (39).
+
+## Status (38)
+
+**Refresh (38): Part C of the owner's brief of 2026-12-26.** Turn 16 (agent conversations) is redrawn against the approved requirements and is **buildable except where a frame is tagged PROPOSED**; `specs/agent-conversations.md` opens with the split. New: empty and long Workshop lists, the Windows menu route, two-line history status, the summary-can't-fit error, preparing and failed states for earlier chat, and recovered and unsupported documents. Four corrections to (37), and the active row in the Windows rails of turns 17–23. Questions are in `open-conflicts.md` *Questions for the owner (38)*. See `CHANGELOG.md` (38).
 
 ## Status (37)
 
@@ -152,6 +167,7 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/render-failure-fallback.md` | **The render-failure fallback (#2130 / J15)** — one terminal whole-window state: outer platform frame only, the four copy rows, focus and the single announcement, the one `[Reload window]` control and its pending / failed treatments, **native close (§5a)**, and the ruled absences. |
 | `specs/project-open-status.md` | **Project-open progress and outcomes (#1752 / J9 / FR-X-11)**: the shared status region on welcome, authoring and workshop; the band **adopted, not replaced**; welcome placement, hierarchy and action order; control states, announcements and clipping. **§11: all eight J9 dispositions ratified into the repo on 2026-09-14; item 1 reversed by CJ 2026-10-01, with its repo prose pending at export and applied by issue #2531.** |
 | `amendments/j9-project-open-status-prose.md` | History of the #1752 prose alignment. §1 and §6’s facet rule are in the repo; **§3 is superseded** by `2026-10-01-pending-prose.md` §A. |
+| `amendments/2026-12-26-part-d-prose.md` | **(40) To apply:** exact `ux-design.md` edits for the accepted answers 39-1 to 39-8. |
 | `amendments/2026-10-01-pending-prose.md` | **(20) Exact J9 replacements and site-by-site untitled-comment edits** for the two repo alignments pending at export and applied by issue #2531. |
 | `specs/agent-conversations.md` | **(38)** Workshop entry and list, per-document Timeline header, runs elsewhere, summary handoff, cross-document links, history status and errors, migration, documents and their conversations (`16a`–`16l`). Buildable except the parts it marks Proposed. |
 | `amendments/j2-j13-agent-conversations.md` | **(30) Proposed J2 / J13 (and consequential J7) prose** for CJ, not applied. |
@@ -161,6 +177,8 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/document-rename-delete.md` | **(36)** Rename in place and delete to the system bin (`20a`–`20f`). |
 | `specs/status-lines.md` | **(36)** Automatic-history line, older-version line, quiet run card (`22a`–`22c`). |
 | `specs/welcome-recent.md` | **(36)** The welcome Recent list (`23a`–`23d`). |
+| `specs/agent-review.md` | **(39)** An agent’s review: progress and report cards, severity, findings (`25a`–`25d`). |
+| `specs/review-with-others.md` | **(39)** Start review, the review bar and card, completing and ending, the reviewer’s window (`26a`–`26h`). |
 | `specs/state.md` | State variables and open questions. |
 | `mocks/` | The `.dc.html` design files + `support.js` runtime. Open any `.dc.html` in a browser. **(31)** `Emend App Icon.dc.html` shows the icon masters at size. |
 | `icons/` | **(31)** The Emend app icon: `emend-macos-1024.svg`/`.png` (a, macOS master, grid and mask drawn in), `emend-glyph.svg` + `emend-glyph-32.png` (b, unpadded), `emend-glyph-16.svg`/`.png` (b, pixel-snapped). The repo builds `src-tauri/icons/` from these. |
@@ -170,7 +188,7 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 
 ## Fidelity
 
-- `mocks/Emend Authoring Shell.dc.html` (options `3a`–`3d`, `4a`–`4g`, `5a`–`5d`, `6a`, `6b`, `6c`, `9a`–`9h`, `10a`–`10c`, `11a`–`11c`, `12a`–`12f`, `13a`–`13h`, `14a`–`14g`, `15a`–`15d`, `16a`–`16l`, `17a`–`23d`) — **high fidelity** (frames tagged PROPOSED wait on the owner; turn 16’s run cards are illustrative). Colors, type, spacing, radii and shadows are final; recreate pixel-accurately.
+- `mocks/Emend Authoring Shell.dc.html` (options `3a`–`3d`, `4a`–`4g`, `5a`–`5d`, `6a`, `6b`, `6c`, `9a`–`9h`, `10a`–`10c`, `11a`–`11c`, `12a`–`12f`, `13a`–`13h`, `14a`–`14g`, `15a`–`15d`, `16a`–`16l`, `17a`–`27b`) — **high fidelity** (frames tagged PROPOSED wait on the owner; turn 16’s run cards are illustrative). Colors, type, spacing, radii and shadows are final; recreate pixel-accurately.
 - `mocks/Emend Wireframes.dc.html` (options `1a`–`1n`) — **low fidelity.** Layout, hierarchy and flow only; style from the hi-fi specs. `1n` frame 4 is the **only** drawing of the FR-ED-7 Compare destination, and stays a recorded gap at hi-fi.
 
 Each mock option carries a visible id badge (`3a`, `4b`, …). Use those ids when discussing screens.

@@ -251,3 +251,17 @@ So the reader loses the reason before they lose what Emend attempted, and loses 
 | 8 | **Whether to narrow the backend reason taxonomy** instead of broadening the copy — the existing taxonomy was retained. | **Ruled 2026-09-14** | §7b |
 
 **Binding appearance:** the band's adoption and geometry, the 46px one-line height, the welcome and workshop placements, hierarchy and action order, the platform button treatment and all five control states including the retry-pending ring, the polite atomic live region, no-focus-on-appearance, the clipping order, and `[Show the run]`'s reveal geometry, focus target and ring.
+
+---
+
+## Clone from GitHub while it runs (`27a`, `27b`, refresh (39); accepted, CJ 2026-12-26, 39-7)
+
+J9 sends a finished clone through the same outcomes as any other open and gives no words for the wait. The band above is used unchanged: one line, 46px, no spinner, no bar, no colour.
+
+- **Running:** `Getting partner-playbook from GitHub…` in body ink, then `This can take a few minutes. 42 MB so far.` in secondary ink, `Cancel`, `✕`. The amount updates about once a second. It is announced when it starts and when it ends, not in between.
+- **`✕`** hides the line; it returns with the outcome, as it does for an ordinary open. **`Cancel`** stops and removes what was fetched, and the band clears.
+- **Then** the ordinary `Opening partner-playbook…`.
+- **Failed:** `Emend couldn’t get partner-playbook from GitHub.` then the reason in secondary ink, `Try again`.
+- *Clone* stays in the menu item and the welcome button only.
+- From a window that has a project, work goes on underneath and the project opens in its own window (FR-X-10).
+- Not drawn: choosing what to clone and where to put it.

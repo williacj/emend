@@ -4,7 +4,7 @@ Mocks: turn 16: `16a`–`16g` (surfaces), `16j` (handing off earlier chat), `16k
 
 **Requirements:** `../../functional-spec.md` FR-CONV-1 to 10, D4, D15, D30, D34 and D35 as amended; `../../ux-design.md` J2 and §2 *Conversation states*. They replace the draft this turn was first drawn against and its CONV numbers; the numbers match.
 
-> **Status (38): approved requirements, buildable except where marked.** The owner ruled the behaviour 2026-10-15 and 2026-11-12 (williacj/emend#22). This spec settles its appearance. What still waits on the owner is **Proposed** and does not bind:
+> **Status (38): approved requirements, buildable except where marked.** The owner ruled the behaviour 2026-10-15 and 2026-11-12 (williacj/emend#22). This spec settles its appearance. What still waits on the owner is **Proposed** and does not bind. Its wording and placement were ratified by CJ on 2026-12-26 (39-8), except what is marked Proposed.
 
 | Decided: build it | Proposed: wait for the ruling |
 |---|---|
@@ -14,7 +14,7 @@ Mocks: turn 16: `16a`–`16g` (surfaces), `16j` (handing off earlier chat), `16k
 | Runs, permission and Stop stay in the origin; other conversations' runs are discoverable (§4) | What the Pause badge does across conversations, the unseen dots, the Workshop footer line, the access line (UXR-Q26.8) |
 | The preloaded summary, its record, and runs started without the composer (§5) | A removed summary isn't offered again after Send (38-3) |
 | Cross-document links and the origin card (§6) | |
-| Sharing and Session states, the fresh-session and other-computer markers, the three errors (§7) | The way out when a summary can't fit (UXR-Q26.5); how history is shared (UXR-Q26.9); no *Continuing* in the header (38-2) |
+| Sharing and Session states, the fresh-session and other-computer markers, the three errors (§7) | The way out when a summary can't fit (UXR-Q26.5); how history is shared (UXR-Q26.9) |
 | Migration, its one-time notice and a selective handoff (§5a, §7) | When the notice is settled (UXR-Q26.3); how the handoff is chosen, prepared and disclosed (UXR-Q26.4) |
 | A conversation without its document stays findable, and the relink route exists (§7a) | Where it is found, Discard, which conversations relink offers, undo (UXR-Q26.2) |
 
@@ -84,9 +84,10 @@ Read `tokens.md`, `platform-variants.md`, `authoring-shell.md` and `timeline-rai
 - **Picker:** dialog 560px, opened from the migration notice’s `Hand off a summary…`. Title `Hand off from Previous project conversation`; sub `To <doc>. Choose the exchanges the summary should cover.` Find field (`Find in earlier chat`), focus there on open. Rows are **whole exchanges** (your message + the reply), grouped by day, checkbox left, none preselected; selected rows tint `#E8E7F9`. Find filters without dropping hidden selections (`Showing 2 of 5 exchanges. 1 selected exchange is hidden by Find.`). Shift-click selects a range.
 - **Footer:** `Preparing sends the selected exchanges to Claude to write the summary. Nothing reaches <doc>’s conversation until you send.` Count left (`No exchanges selected` / `N exchanges selected`), `Cancel`, `Prepare summary` (primary; unavailable at zero). Escape / Cancel returns focus to the invoking button; Prepare moves it to the composer input.
 - **Review:** the §5 summary block with label `SUMMARY OF EARLIER CHAT`, `from Previous project conversation · N exchanges`, actions `Change exchanges…` · `Edit` · `Remove`. This summary is made on request, so unlike §5's it can take time and can fail:
-  - **Preparing (`16j.3`):** the slot appears at once with `◔ Preparing the summary…` (`role="status"`), `Cancel`, and `You can send now. A message sent before it’s ready goes without it, and the summary waits for the one after.` Send is not held. Cancel removes the slot; the exchanges stay in Workshop.
+  - **Preparing (`16j.3`):** the slot appears at once with `◔ Preparing the summary…` (`role="status"`), `Cancel`, and `Send now and the summary is cancelled; your message goes without it.` Cancel removes the slot; the exchanges stay in Workshop.
+  - **Waiting behind a run (`16j.7`):** `⏳ Queued behind an agent run`, `Cancel`, and `Send now and the summary is cancelled; your message waits its turn without it.`
   - **Failed (`16j.6`):** Reject-family border, `Couldn’t prepare the summary.` in `#A33A2E` (dark `#F87171`), `Try again` · `Change exchanges…` · `Remove`, and `Your 3 exchanges are still chosen. You can send without a summary.` Send is not held.
-  - Preparing takes the project's one run slot (§2 *Agent concurrency*), so behind another run it waits. That is part of UXR-Q26.4.
+  - **One run at a time (corrected (39)).** Preparing is a run, so it takes the project's one run slot (§2 *Agent concurrency*, UXR-Q1) and waits behind any run already going. Send is never held, but **sending cancels the summary**, preparing or waiting. (38) let the message go "without it" while the summary carried on, which would have left the message queued behind a summary it didn't carry. Still Proposed, UXR-Q26.4.
 - **Record (exact):** `↑ OUT` line `carried a summary of N exchanges from Previous project conversation` (+ ` · edited`). Disclosure: `SENT WITH THIS TURN` + the text exactly as sent · `You edited it before sending.` when true · `MADE FROM N EXCHANGES IN PREVIOUS PROJECT CONVERSATION` + one line per exchange (date, time, first line of your message, linking to it in Workshop). The exchanges are referenced, not copied.
 
 ## 6. Cross-document run links (`16f`)
@@ -103,15 +104,14 @@ Read `tokens.md`, `platform-variants.md`, `authoring-shell.md` and `timeline-rai
 | Line | Says | When |
 |---|---|---|
 | Sharing | `Saved on this computer only` · `Shared with the project` · `Unreadable` | always, exactly one; *Unreadable* wins |
-| Session | `Next message starts fresh` (500, body ink) · `Cannot continue` (500, `#A33A2E` / `#F87171`) | only when the next message won't simply continue. *Continuing* shows nothing here (38-2) |
+| Session | `Next message starts fresh` (500, body ink) · `Cannot continue` (500, `#A33A2E` / `#F87171`) | only when the next message won't simply continue. *Continuing* shows nothing extra, here or in the popover (§2) |
 
   The words carry the meaning; ink only supports it. Contrast on the darker rail (`#F1EEE7`): 4.92:1, 11.35:1 and 5.66:1; dark on `#26282C`: 5.59:1 and 5.34:1 for the error. Hover takes the pressed fill (`#E8E4DB` / `#3A3D42`), focus the 2px accent ring; it is never unavailable. At 900px a long Workshop name clips first; the status never does. *Fresh session started* and *Continued on another computer* are markers in the conversation, not status words.
-- **Popover (`16g.4`):** one, 340px, both lines explained, a 1px rule between.
+- **Popover (`16g.4`):** one, 340px, each line that is showing explained, a 1px rule between two.
   - `Saved on this computer only`: `Another computer sees these turns only after you share this project’s history from here. Emend never shares it for you.`
   - `Shared with the project`: `Every turn here has travelled with the project. Another computer sees what its copy of the project holds.`
   - Both add `Reviews leave this history out unless you choose to share it.` (FR-CONV-8, D15). The old *Reviewers never see it* is withdrawn.
   - `Unreadable`: `Emend can’t read this history, so it can’t say where it is. Nothing was deleted.`
-  - `Continuing`: `Your next message carries on from here.`
   - `Next message starts fresh`: `The agent’s session on this computer doesn’t hold all of this conversation. Your next message starts a fresh session from the combined history.`
   - `Cannot continue`: `Your message wasn’t sent and is still in the box. The notice in the conversation says why.`
   - There is no Share button: how an author shares history is UXR-Q26.9.

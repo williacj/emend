@@ -305,3 +305,41 @@ The 340px popover composer carries the shared 28×26 mic. **Placement:** the lef
 - **Empty column (`19d`, Proposed copy).** *No comments in this document* (500 12.5px) and *Select text to comment on it, or use Comment on document above.* (12px secondary). The header button stays.
 - **App menu (`19e`).** Edit › *Comment on Document*, after Select All, on both platforms. No shortcut.
 - **When the comments column is hidden (Proposed, question 19-1).** The Timeline keeps the rail. The box opens as the editor's comment popover (340px, popover shadow), pinned to the top right of the document pane. After *Comment* it does not vanish: it becomes a confirmation, *Comment added to the whole document.* / *It's in the comments column, which the Timeline is covering.*, with *Show comments* (switches the rail to the comments column and selects the new thread) and *Done* (focused). The toolbar's comment count steps up and takes a brief accent tint; under reduced motion the tint simply appears and clears. No timer closes the confirmation.
+
+---
+
+# Asking an agent by name (`24a`–`24h`, refresh (39), D34, D40)
+
+Behaviour: `../../ux-design.md` J4 (*The `@` autocomplete*, *One post, one run*) and §2 (*Posts, and whether they started a run*, the acknowledgment ladder); FR-CMT-22 to 24. Every string below is §2's or J4's unless it is marked.
+
+## The list that opens on `@`
+
+| Property | Value |
+|---|---|
+| Place | 4px under the text box, left edges aligned, **the width of the box**: 316px in the 340px box, 346px in the comments column, 318px in the Timeline. Opens above when there is no room below (`24b.8`, `24h.1`). Lies over the page and moves nothing |
+| Panel | menu tokens: 1px `#D5D0C4` / `#3A3D42`, radius 7px (Win) / 8px (mac), 4px padding, menu shadow; at most 264px tall, then it scrolls |
+| Entry | 7px 10px, radius 5px. Name 12.5px/500; the kind as a word at the right, 11px (`Skill`, `Workflow`); then its description, 11.5px/1.4, two lines at most, whole text in a tip |
+| `@agent` | first, no kind word, `No skill — the agent works from the thread as written` |
+| Highlight | `#E1E0F8` / `#23284D` **and** a 2px accent bar at the left; text 10.16:1 / 11.46:1. Pointer hover is the neutral `#F0EDE6` / `#3A3D42`. Focus stays in the text box, so there is no focus ring in the list |
+| No match | one line, 12px/1.5 `#6B665C`, not an option: `No listed skill or workflow matches “<typed>”. It’s checked again when you post.` |
+| Out of date / never read | `Couldn’t update skills` / `Skills and workflows couldn’t be listed.` under the entries, below a 1px rule, 11.5px body ink |
+
+`role="listbox"` labelled *Agents, skills and workflows*; the text box carries `aria-activedescendant`. It never opens while editing a comment, in reviewer mode, or in the message box of the Timeline or Workshop.
+
+## The line under a post
+
+- 11.5px/1.45, 3px under the post's own words, inside its block. The card's status box stays separate, below the replies. Two places, so they never read as two statuses.
+- **Ink:** a run that started, waits or was cancelled is `#6B665C` (5.71:1; dark 5.59:1). A line that says no run started, or that the run doesn't have the post, is body ink (13.15:1). Names are 500. No colour and no icon.
+- `Couldn’t check skills` is 600: it is a failure and can be tried again. The no-match line has no such lead, because it states a fact.
+- **Order:** the run line, then `Posted after…`, then one line per name that started nothing.
+- `Queued a new agent run` becomes `Started one agent run` **in place**: same line, no movement.
+- A long list of names wraps. It is never cut.
+- **A name inside the comment is plain text.** Styling it would claim something the line may contradict.
+
+## The card
+
+- `Address with AI` sits under the replies and above the reply box; while a run holds the thread the status box takes its place and the reply box stays (`24d`, `24e`).
+- `also queued behind another agent run` is a second status box 5px under the first (`24e.4`).
+- Each delivery is its own box, `↳ 2 changes from Agent · 26m ago`, with `Go to →`, `Accept both`, `Reject` (`24f`). While any change is undecided, `✓` is inert with the reason in the status box, counting **all** undecided changes.
+- On another person's comment `✎` is **absent** (J10). Older frames (`4a`, `5a`) still draw it; turns 24 and 25 are right.
+- **Untitled document (`24g`):** while it is saved, the status box reads `Saving this document before the agent starts — you can’t edit or delete this comment yet.` After a failed or cancelled save, the line from §2, and a `Save As…` button under it (accepted, CJ 2026-12-26, 39-1). `docs/mention-dispatch-visual-refresh-brief.md` predates D40 on this point; §2 wins.

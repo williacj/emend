@@ -12,11 +12,11 @@ File: `mocks/Emend Wireframes.dc.html`, options `1a`–`1n`. Built from `docs/ux
 | `1d` | Agent working / queued / permission-waiting | §2 "Agent states", "Agent concurrency", J7; `src/timeline/AgentWorkingCard.tsx` |
 | `1e` | 1-by-1 triage + changes-as-list | J1 Phase C; `src/editor/RedlineToolbar.tsx`, `RedlinePopover.tsx`, `RedlineReview.tsx` |
 | `1f` | Change-set card states | §2 UXR-Q5; `src/timeline/ChangeSetCard.tsx` |
-| `1g` | Workflow run + findings | J3; `src/comments/severity.ts` |
+| `1g` | Workflow run + findings | J3; `src/comments/severity.ts` **Hi-fi in turn 25 (39)** |
 | `1h` | Comment addressing | J4; `src/comments/CommentThreadCard.tsx`, `BatchAddressTrigger.tsx` |
-| `1i` | Start review sheet | J5 |
-| `1j` | Review live + completion gate | J5; §2 "Review states" |
-| `1k` | Reviewer mode | J6 |
+| `1i` | Start review sheet | J5 **Hi-fi in `26a` (39)** |
+| `1j` | Review live + completion gate | J5; §2 "Review states" **Hi-fi in `26b`–`26d` (39)** |
+| `1k` | Reviewer mode | J6 **Hi-fi in `26e`–`26h` (39)** |
 | `1l` | Project opened / birth cards | J8 Screen 2, J2 Phase B; `src/timeline/ProjectGroundingCard.tsx`, `DocumentBirthCard.tsx` |
 | `1m` | Settings | §4 "Settings (inventory only)" |
 | `1n` | **FR-ED-7 changed on disk** — five frames: detection, blocked Save, Reload + the honest gap after it, Compare, Reload failure; plus the Missing-on-disk distinction | FR-ED-7; §"Document integrity & lifecycle moments"; `src/editor/ExternalChangeBanner.tsx`, `ExternalChangeCompare.tsx`. **Hi-fi in `11a`–`11c` / `document-integrity.md`** — except frame 4 (Compare), which stays the only drawing of that destination |

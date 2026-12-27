@@ -2,6 +2,34 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (40) — CJ's answers to (39)
+
+CJ accepted all eight recommendations, 39-1 to 39-8. No drawing changes shape.
+
+1. **Marked accepted:** *Save As…* on the comment (`24g`), the stage report's buttons (`25b`), review wording without *merge* (`26c.5`, `26d.4`), no review without a reviewer (`26a`), a review that can't start (`26c.4`), the reviewer's Windows menus, empty list and 10-second *New* mark (`26e`, `26f.4`), and all of turn 27.
+2. **Turn 16 is ratified** except what `agent-conversations.md` marks Proposed (39-8).
+3. **New `amendments/2026-12-26-part-d-prose.md`:** the exact `ux-design.md` edits these answers need, to be applied in the repository.
+4. **Still open:** UXR-Q26.1 to .9, 38-1, 38-3, and the (36) questions. Those were not part of this answer. `25c.4` still waits on UXR-Q12.
+
+## 2026-12-26 (39) — Part D: asking an agent by name, agent reviews, reviewing with others
+
+The owner's brief of 2026-12-26, Part D, and three corrections to (38). Sources: `../ux-design.md` J3 to J6, J9 and §2 (main @ `55e3d6c`; unchanged since (38)), and `docs/mention-dispatch-visual-refresh-brief.md`.
+
+**Corrections to (38)**
+
+1. **#323, the last item.** `state.md` listed three display modes. `displayMode` now has four: All, Simple, None and Original.
+2. **`16j.3`, sending while a summary is prepared.** (38) let the message go while the summary carried on, but preparing takes the project's one run slot, so the message would have waited behind it. Sending now cancels the summary, and the slot says so. New `16j.7`: the summary itself waiting behind a run. Still Proposed (UXR-Q26.4).
+3. **Question 38-2 is removed.** §2 already says nothing extra is shown while a conversation continues. The status popover (`16g.4`) no longer says *Continuing* either.
+
+**New**
+
+4. **Turn 24, asking an agent by name.** The `@` list in all four boxes that post a comment, its other states, every line §2 puts under a post, `Address with AI` as the shortcut, replies during a run, a second delivery, and untitled documents. The brief's rule that a post on an untitled document only asks for a save is older than D40; §2 is followed. `comments.md` *Asking an agent by name*.
+5. **Turn 25, an agent's review.** Progress card, stage report, findings as comments, severity marks beside the change bar, the Findings filter. New spec `agent-review.md`. Finishes `1g`.
+6. **Turn 26, reviewing with other people.** Start review with its set-up steps, the 36px review bar, the review card, completing and ending, the reviewer's arrival, window, comment outcomes and review-level messages. New spec `review-with-others.md`. Finishes `1i`, `1j`, `1k`.
+7. **Turn 27, Clone from GitHub while it runs.** In the existing status band. Proposed. *(Accepted in (40).)*
+8. **No new colour.** Severity uses the existing danger, amber and secondary inks; ratios are in `agent-review.md`.
+9. **Questions** 39-1 to 39-8 in `open-conflicts.md`, each with a recommendation. 39-3 matters most for the words: J5 itself says *merging* and *merged*.
+
 ## 2026-12-26 (38) — Part C: agent conversations against the approved requirements
 
 The owner's brief of 2026-12-26, Part C, working through `docs/conversations-visual-refresh-brief.md`. Sources: FR-CONV-1 to 10, D4, D15, D30, D34 and D35 as amended, `../ux-design.md` J2 and §2 *Conversation states* (main @ `d66e7c8`). New and redrawn frames are on Windows and macOS, light and dark; second views at 900px and `16g.16` are one light and one dark, and `16b.5` is Windows only.
