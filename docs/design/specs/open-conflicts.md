@@ -1,5 +1,15 @@
 # Open conflicts
 
+## Questions (45): accepted
+
+**CJ accepted 45-1 on 2026-12-26.**
+
+| # | Question | Recommendation |
+|---|---|---|
+| 45-1 | Can a dismissal's note be changed or added to? J11 says a note can be added, not what happens after. | One note, not editable in the first release. To say something else, reopen and dismiss again; both stay in the history (`32b.6`). |
+
+**UXR-Q12 is accepted (CJ, 2026-12-26)** and drawn in turn 32. **20-2** waits on the Architect (#365). **(46) CJ chose:** restoring a document brings back its comments, pending changes and conversation. #365 has to make that possible before the dialog says it; `20d` keeps the other wording only as a fallback. **No design question is open for CJ.**
+
 ## Questions (43): all accepted
 
 **CJ accepted all five on 2026-12-26.** The edits are in `../amendments/2026-12-26-conversations-and-part-a-prose.md`.
@@ -12,7 +22,7 @@
 | 43-4 | The system bin refuses a document | Say it failed and why, that nothing was deleted, and offer another try (`20f`, redrawn in (44)). It was marked Proposed in (36) but never listed here. |
 | 43-5 | What gives way in a narrow Windows title bar? | The document name clips first; the icon, menus and window buttons never move (`21e`). Also never listed. |
 
-**Still open from before:** 20-2 (waits on the Architect) and UXR-Q12 (`25c.4`).
+**Still open from before:** 20-2 (waits on the Architect). UXR-Q12 was accepted in (45).
 
 ## Two unmarked items in turn 26 (42)
 
@@ -47,7 +57,7 @@ CJ reviewed this list on 2026-12-26. **Accepted as drawn:** UXR-Q30.1 (with the 
 | 17-4 | Can a keyboard user open a link? | Ctrl+Enter / ⌘+Return as a **deliberate override inside a link only** (the editor's default keys use it for *insert blank line*, which stays everywhere else), plus *Open Link* in the editor's context menu (`17f`). |
 | 19-1 | *Comment on Document* when the comments column is hidden | A popover at the top right of the document that, after *Comment*, turns into a confirmation with *Show comments* and *Done*, while the toolbar count steps up (`19e.9`–`19e.12`). |
 | 19-3 | Empty comments column copy | As drawn in `19d`. |
-| 20-2 | What does deleting do to a document's comments, pending changes and conversation, and does restoring the file bring them back? | **The Architect settles this first.** `20d` draws both wordings; the dialog must name all three and never promise a restore that doesn't happen (FR-ED-8 *prompts about*). |
+| 20-2 | What does deleting do to a document's comments, pending changes and conversation, and does restoring the file bring them back? | **CJ chose (46): everything comes back.** It waits on #365. `20d` draws that wording and a fallback; the dialog must name all three and never promise a restore that doesn't happen (FR-ED-8 *prompts about*). |
 | 20-3 | Rename rules and errors | One rule on both platforms, the stricter one: no `\ / : * ? " < > \|`, no Windows reserved names, keep `.md`; clicking away while invalid keeps the field open (`20b`). |
 | 20-4 | Deleting a document with unsaved text | Save it first, then move it; warn about loss only if that save fails (`20e`). |
 | 21-1 | Full contents and shortcuts of File, Edit and Help | As drawn in `21b`, now with no shortcut on Keyboard Shortcuts (Ctrl+/ toggles a comment in the editor). |

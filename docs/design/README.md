@@ -12,7 +12,19 @@ Read `specs/` for the implementable detail. Each spec file covers one surface an
 
 Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md` wins. Where they disagree on **appearance**, the hi-fi mocks win. Where they disagree about the *same* thing, or a mock implies behavior `ux-design.md` does not record, **raise it with CJ** — neither document is amended by the reader (`CLAUDE.md`, "Reading `docs/design/`").
 
-## Current status (44)
+## Current status (47)
+
+**Refresh (47): CJ ratified J11, dismissing a comment.** Turn 32 now rests on a ratified journey. The `ux-design.md` edits are in `amendments/2026-12-26-dismissal-prose.md`. No drawing changes.
+
+## Status (46)
+
+**Refresh (46): the last two answers.** 45-1 is accepted. For 20-2 CJ chose that restoring a deleted document brings back its comments, pending changes and conversation; the dialog may say so only once #365 makes it true. No design question is open for CJ.
+
+## Status (45)
+
+**Refresh (45): a dismissed comment (UXR-Q12, accepted).** New turn `32`: the margin mark, the card with its note and *Reopen*, the reopened card, the hidden-threads wording and the folded Timeline line (`comments.md` *Dismissed and reopened*). `21b` and `21c` now carry *Open Workshop*. Open: 45-1, and 20-2, which waits on #365.
+
+## Status (44)
 
 **Refresh (44): CJ accepted 43-1 to 43-5.** `20f` gains *Try again*; the tags and specs say accepted, and the amendment file includes them. Open: 20-2 (the Architect) and UXR-Q12.
 
@@ -189,6 +201,7 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/render-failure-fallback.md` | **The render-failure fallback (#2130 / J15)** — one terminal whole-window state: outer platform frame only, the four copy rows, focus and the single announcement, the one `[Reload window]` control and its pending / failed treatments, **native close (§5a)**, and the ruled absences. |
 | `specs/project-open-status.md` | **Project-open progress and outcomes (#1752 / J9 / FR-X-11)**: the shared status region on welcome, authoring and workshop; the band **adopted, not replaced**; welcome placement, hierarchy and action order; control states, announcements and clipping. **§11: all eight J9 dispositions ratified into the repo on 2026-09-14; item 1 reversed by CJ 2026-10-01, with its repo prose pending at export and applied by issue #2531.** |
 | `amendments/j9-project-open-status-prose.md` | History of the #1752 prose alignment. §1 and §6’s facet rule are in the repo; **§3 is superseded** by `2026-10-01-pending-prose.md` §A. |
+| `amendments/2026-12-26-dismissal-prose.md` | **(45) To apply:** `ux-design.md` edits for UXR-Q12 and J11's ratification. |
 | `amendments/2026-12-26-conversations-and-part-a-prose.md` | **(43) To apply:** `ux-design.md` edits for UXR-Q26, (38) and (36), and the FR-CONV-9 change, which needs its own spec card. |
 | `amendments/2026-12-26-run-and-changes-prose.md` | **(42) To apply:** `ux-design.md` edits for 41-1 to 41-8. |
 | `amendments/2026-12-26-part-d-prose.md` | **(40) To apply:** exact `ux-design.md` edits for the accepted answers 39-1 to 39-8. |

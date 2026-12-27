@@ -5,6 +5,13 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#383: design refresh (47) import
+
+- Imported refresh (47) wholesale over (44). It holds refreshes (45) to (47): turn `32` draws a dismissed comment, and `21b` and `21c` draw *Open Workshop*. It records the owner's answers to UXR-Q12 and 45-1 and the ratification of J11. A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs the fault in the generated files that the #377 entry below lists. No new fault was found.
+- For 20-2 the owner chose that restoring a deleted document brings back its comments, pending changes and conversation. `20d` draws that wording and a fallback, and neither ships until #365 settles which is true. It is the only drawing that still waits on a decision.
+- **Deferred Fixes: `docs/ux-design.md` still calls J11 a proposal and says a dismissed comment is undrawn.** #382 covers both.
+
 # 2026-12-26 — williacj/emend#377: design refresh (44) import
 
 - Imported refresh (44) wholesale over (40). It holds refreshes (41) to (44): turns `28` to `31` draw the agent's run card, deciding changes, what *Address all* delivers, and sharing conversations. It records the owner's acceptance of 41-1 to 41-8, 43-1 to 43-5, UXR-Q26, 38-1, 38-3 and the refresh (36) questions except 20-2. A recursive comparison with the owner's handoff folder shows no difference. The 11 contrast figures recomputed from `specs/agent-conversations.md` and `specs/deciding-changes.md` all matched.

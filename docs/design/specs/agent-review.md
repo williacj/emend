@@ -35,7 +35,7 @@ The emphasized card. `STAGE DONE` badge, the skill, `1 of 3` · `Verdict:` and t
 ## Findings (`25c`, `25d`)
 
 - **Card:** a comment card whose header is the severity word and `fact-check · Stage 1` where a person's name would be. No avatar, no `✎`. `Suggested:` leads the recommendation. Everything after that is the ordinary card (`comments.md`).
-- **Dismissed (`25c.4`): Proposed**, one answer to UXR-Q12: the dashed quiet card of a resolved comment with `⊘ Dismissed` in secondary ink, never the green pill, and `Reopen`.
+- **Dismissed (`25c.4`, accepted; every state in `32b`):** the dashed quiet card of a resolved comment with `⊘ Dismissed` in secondary ink, never the green pill, and `Reopen`.
 - **Margin mark:** the letter and a 3px bar in the severity's colour, line height tall, from 54px to 35px left of the text. The change bar of Display: Simple stays at 26px, so both fit on one line (`25d.2`). A button: *High finding. Show it*. Bar 5px on hover; 2px accent focus ring.
 - **Comment icon:** the ordinary 24×20 icon in the right gutter, with the letter in it and its edge in the severity's colour; the accent when selected.
 - **Findings filter:** under the pills, `launch-review ▾`, `All severities ▾` and `4 findings`.

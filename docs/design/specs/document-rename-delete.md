@@ -33,7 +33,7 @@ An in-app modal, 440px, radius 8px (Windows) / 12px (macOS), over a scrim (`rgba
 | Case | Body |
 |---|---|
 | Plain (`20c`) | *It moves to the Recycle Bin. You can restore it from there.* |
-| Comments, pending changes or a conversation (`20d`, **blocked on the Architect**, question 20-2) | Names all three, and says plainly whether restoring the file brings them back. Two wordings are drawn, one for each answer: *…Restoring it from there brings back the text only. Its 3 comments, 2 pending changes and its conversation are deleted with it and can't be restored.* or *It moves to the Recycle Bin with its 3 comments, 2 pending changes and its conversation. Restoring it from the Recycle Bin brings all of them back.* |
+| Comments, pending changes or a conversation (`20d`, question 20-2) | **CJ chose (46): everything comes back.** *It moves to the Recycle Bin with its 3 comments, 2 pending changes and its conversation. Restoring it from the Recycle Bin brings all of them back.* **Don't ship this wording until #365 makes it true.** Only if #365 finds it can't be done, the fallback: *…Restoring it from there brings back the text only. Its 3 comments, 2 pending changes and its conversation are deleted with it and can't be restored.* |
 | Unsaved text (`20e`) | *Emend saves its latest changes first.* / *Then it moves to the Recycle Bin. You can restore it from there.* Button: *Move to Recycle Bin*. |
 | The save first fails (`20e.5`–`20e.8`) | Title *Emend couldn't save outline.md first*; the reason; *Nothing has been deleted yet.*; *If you delete it now, the changes made since it was last saved are lost.* Buttons *Delete Anyway* and Cancel (default). |
 

@@ -2,6 +2,26 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (47) — J11 ratified
+
+1. **CJ ratified J11**, dismissing a comment or finding (#1162). `amendments/2026-12-26-dismissal-prose.md` has the edits that stop `ux-design.md` calling it a proposal.
+2. No drawing changes.
+
+## 2026-12-26 (46) — The last two answers
+
+1. **45-1 accepted.** One note per dismissal, not editable in the first release.
+2. **20-2: CJ chose that everything comes back.** `20d` shows that wording first (`20d.5`–`20d.8`), marked as waiting on #365. The other (`20d.1`–`20d.4`) is a fallback, only if #365 finds it can't be done. Frame numbers are unchanged.
+
+## 2026-12-26 (45) — A dismissed comment, and Open Workshop in the File menu
+
+1. **UXR-Q12 accepted by CJ.** `25c.4` is marked accepted and takes the final pill.
+2. **New turn 32.** The margin mark is a gray `⊘` with a dashed edge and no fill (`32a`). Also drawn, from UXR-Q12's list of what was missing: *Dismiss* in the menu, *Add a note*, *Reopen* on both closed cards, the reopened card with its history, and the hidden and folded wordings. `comments.md` *Dismissed and reopened*.
+3. **`state.md`:** a thread's `resolved` boolean becomes `closure`, which can hold both outcomes.
+4. **`21b` and `21c` carry *Open Workshop*** (access key K).
+5. **20-2:** CJ's preference, that everything comes back, is recorded. `20d` is unchanged until #365.
+6. **`13d` and `13h`** no longer call rulings from September and October proposals.
+7. **Proposed:** 45-1, one note per dismissal.
+
 ## 2026-12-26 (44) — CJ's answers to (43)
 
 1. **43-1 to 43-5 accepted.** `20f`, `21e` and `31b` say so.

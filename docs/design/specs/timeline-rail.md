@@ -20,7 +20,7 @@ Padding 10px 14px, 1px bottom `#E3DFD6`, gap 6px, 11.5px. Pills: padding 4px 10p
 
 ### Collapsed summary row
 
-Padding 8px 11px, radius 7px (Win) / 8px (mac), bg `#EFECE4` (Win) / `#E8E4DB` (mac), 12px `#6B665C`. Leading 9px `▸`, right-aligned timestamp `#A39E92`. Examples: `6 changes decided` · `Thread resolved · headline scope`. Expands in place.
+Padding 8px 11px, radius 7px (Win) / 8px (mac), bg `#EFECE4` (Win) / `#E8E4DB` (mac), 12px `#6B665C`. Leading 9px `▸`, right-aligned timestamp `#A39E92`. Examples: `6 changes decided` · `Thread resolved · headline scope` · **(45)** `Thread dismissed · “40% faster”` (`32c.3`). Expands in place.
 
 ### User message card
 

@@ -13,6 +13,9 @@ Two halves: **gutter icons** in the document margin, and the **comments column**
 | Open comment | `#B5871F` | `#FBF3E1` | none, or reply count in 600 10px `#8A6614` |
 | Selected / add-here | `#4F46E5` | `#E1E0F8` | `+` in 400 14px `#4F46E5` (box is 24×22) |
 | Resolved | `#6E9179` | `#EDF4EF` | `✓` in 400 11px `#2E6B44` |
+| Dismissed **(45)** | 1.5px **dashed** `#8C8779` (3.46:1); dark `#9AA0A6` (6.24:1) | none (the page) | `⊘`, 11px, `#6B665C` (5.51:1); dark `#9AA0A6` |
+
+**(45) Dismissed (`32a`, UXR-Q12, accepted by CJ).** The sign and the dashed edge both differ from open and resolved, so nothing rests on colour, and it takes neither resolved's `✓` nor its fill (§2, FR-CMT-15). Hover fills `#F0EDE6` / `#3A3D42`. Selected: the edge stays dashed and the sign stays `⊘`, in the accent on the accent tint. Name and tip: `Dismissed comment`. It shows only while closed comments are shown.
 
 **(33) Dark selected icon, corrected (34).** The selected / add-here icon shares its fill token with the selected anchor, so (32)'s dark Selected move from `#26282C` to `#23284D` recolours the icon too. That is intended: the icon and its anchor read as one selection. Its **border** keeps the dark accent `#A5B0FF` (6.92:1 on `#23284D`); its **`+` is a glyph set in the accent, so it takes the dark accent ink `#B7C0FF`** (`--color-accent-ink`, 8.09:1), per `tokens.md` *Dark ink vs. fill*. Light is unchanged.
 
@@ -77,6 +80,7 @@ Opened from `⋯`, which takes a `#EDEAE2` background while the menu is open. Wi
 
 - `Copy link to comment`
 - `Mark as resolved`
+- `Dismiss` **(45)**, in author mode only
 - separator, 1px `#EDEAE2`
 - `Delete comment` in `#A33A2E` — requires confirmation (see "Correcting your own comment")
 
@@ -100,6 +104,15 @@ Shown when resolved threads are expanded. Windows: 1px **dashed** `#D5D0C4`, bg 
 
 24px avatar; author and body both muted to `#8C8779` (body 12.5px/1.6); `✓ Resolved` pill (padding 2px 8px, radius 10px, bg `#EDF4EF`, border `#A9C4B2`, text `#2E6B44`, 11px); a single `⋯` action. No reply field. The reply collapse row still shows (`▸ 1 more reply`).
 
+## Dismissed and reopened (`32a`–`32d`, refresh (45); J11, ratified by CJ 2026-12-26)
+
+- **Dismissed card (`32b.4`–`32b.7`).** The resolved card's quiet dashed treatment, on both platforms, with a gray pill: `⊘ Dismissed`, 500 11px `#6B665C` / `#9AA0A6`, 1px dashed `#8C8779` / `#9AA0A6`, radius 10px. A finding keeps its severity and skill in the header. Then the comment, `You dismissed this · 2d ago`, the note, and the buttons. No reply field.
+- **Buttons:** `Add a note` and `Reopen`, both secondary. Neither asks first. A just-dismissed card stays where it is until the next action elsewhere.
+- **The note:** one short line, in a field with `Save` and `Cancel`. Saved, it sits behind a 2px rule. One note, which takes the button's place (accepted, 45-1); it can't be edited in the first release.
+- **Resolved** gets `Reopen` in its `⋯` menu (`32b.8`).
+- **Reopened (`32b.9`):** an open card with a `Reopened` pill (500 11px body ink, edge `#CF5B22` / `#F87171`). After a hand reopen it keeps the history: `⊘ You dismissed this · 2d ago` with the note, then `↺ You reopened this · just now`. A reopen caused by a rejected change has no such lines (§2).
+- **Changes still to decide (`32b.3`):** `Mark as resolved`, `Dismiss` and `✓` are unavailable, with the reason on the card and `Go to changes`.
+
 ## Hidden-threads chip
 
 Centered pill: 11.5px `#6B665C`, padding 5px 12px, radius 12px, bg `#F7F5EF` (Win) / `#F5F3ED` (mac), hairline. Activating it reveals the **entire** hidden set inline.
@@ -109,7 +122,7 @@ Centered pill: 11.5px `#6B665C`, padding 5px 12px, radius 12px, bg `#F7F5EF` (Wi
 | Hidden set | Chip |
 |---|---|
 | Every hidden item is resolved | `N resolved threads hidden` |
-| The set contains a withdrawn placeholder (with or without resolved threads) | `N hidden threads` |
+| The set contains a withdrawn placeholder or a dismissed thread **(45)** | `N hidden threads` |
 
 `N resolved threads hidden` is a claim about every item it counts, so it survives only in the first row; a placeholder in the set makes it false. The neutral form covers the mixed and the withdrawn-only case alike — a withdrawn-only set still gets a chip and still reveals on activation, never a silently empty column. Geometry, color and placement are identical in both forms.
 

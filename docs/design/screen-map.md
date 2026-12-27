@@ -51,3 +51,4 @@ Which repo files each mock option was built from.
 | 29a–29e Deciding changes (hi-fi, (41)) | ux-design.md J1 Phase C, §2 *Tracked-change states*, *Change-set decision provenance*; src/editor/RedlinePopover.tsx, RedlineToolbar.tsx; src/timeline/ChangeSetCard.tsx; wireframes 1e, 1f; 3a, 18b |
 | 30a–30c What comes back from *Address all* (hi-fi, (41)) | ux-design.md J4 *Batch*; src/timeline/ChangeSetCard.tsx; 15a, 25a |
 | 31a–31d Sharing conversations, and marks for unseen work (hi-fi, (43)) | ux-design.md J2 *Where history is*, §2 *Conversation states*, UXR-Q26.8, .9; functional-spec.md FR-CONV-8, D14; 16c, 16g, 26a |
+| 32a–32d A dismissed comment (hi-fi, (45)) | ux-design.md J11, §2 *Closure has two outcomes*, UXR-Q12; functional-spec.md D25, D28, D29, FR-CMT-14..21; src/comments/CommentThreadCard.tsx; 4a, 5a.4, 25c.4, 26g |
