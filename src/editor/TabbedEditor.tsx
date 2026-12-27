@@ -67,6 +67,7 @@ import {
 import { MissingDocumentGuard } from "./MissingDocumentGuard";
 import { closeWindow, installQuitGuard } from "../stores/appLifecycle";
 import type { Anchor, CommentThread } from "../comments/types";
+import type { DocumentReAnchorSelection } from "../comments/CommentThreadCard";
 import { isUnsaved, type OpenDocument, type OpenDocumentsSnapshot } from "../timeline/referenceData";
 import { errorDetail, UnsupportedRestoreRefusalError, UserFacingError } from "../backend";
 import { createAutosaveScheduler, isRevisionConflict, type AutosaveScheduler } from "./autosave";
@@ -296,6 +297,9 @@ export interface TabbedEditorProps {
   commentNow?: () => number;
   /** Active local-comment owner. Unlike `onActivePathChange`, pathless UUID owners are retained. */
   onActiveCommentOwnerChange?: (owner: import("../comments/types").CommentDocumentOwner | null) => void;
+  /** The active tab's live selection, tagged with its document, as a candidate new home for an
+   * orphaned comment (J4). Supplied only while the active document has one to re-anchor. */
+  onReAnchorSelectionChange?: (selection: DocumentReAnchorSelection | null) => void;
 }
 
 /**
@@ -525,6 +529,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     onCommentRunLink,
     commentNow,
     onActiveCommentOwnerChange,
+    onReAnchorSelectionChange,
   },
   ref,
 ) {
@@ -2232,6 +2237,16 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 }
                 commentNow={commentNow}
                 openDocuments={openDocumentsSnapshot}
+                onReAnchorSelectionChange={
+                  tab.path === tabs.activePath && onReAnchorSelectionChange && (tab.surfaceIdentity || tab.docId)
+                    ? (selection) => onReAnchorSelectionChange(selection && {
+                      ...selection,
+                      owner: tab.surfaceIdentity
+                        ? { kind: "path", path: tab.path }
+                        : { kind: "id", docId: tab.docId!, label: tabLabel(tab, tabs.tabs) },
+                    })
+                    : undefined
+                }
               />
             ) : (
               <>
@@ -2338,6 +2353,13 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 onQuoteSelection={
                   tab.path === tabs.activePath && onQuoteSelection
                     ? (quote) => onQuoteSelection(quotedExcerptFor(tab, quote, tabs.tabs))
+                    : undefined
+                }
+                onReAnchorSelectionChange={
+                  tab.path === tabs.activePath && onReAnchorSelectionChange
+                    ? (selection) => onReAnchorSelectionChange(
+                      selection && { ...selection, owner: { kind: "path", path: tab.path } },
+                    )
                     : undefined
                 }
                 onChangeGenerationChange={(generation) => recordGeneration(tab.path, generation)}

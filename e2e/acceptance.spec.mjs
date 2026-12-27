@@ -4927,6 +4927,88 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(highlight).toHaveCSS("background-color", "rgb(251, 243, 225)");
   });
 
+  /** A comment whose quoted text ("Vanished") the fixture file does not hold, so it loads orphaned. */
+  async function createOrphanedComment() {
+    const created = await createComment(
+      project.root,
+      project.path,
+      "reviewer",
+      "This needs a new home.",
+      { content: "Vanished zzz qqq.\n", utf16Offset: 0, utf16Length: "Vanished".length },
+      0,
+    );
+    return created[0].id;
+  }
+
+  test("an orphaned comment is re-anchored from the comments column onto unsaved typing and stays there after reopening (#295)", async ({
+    page,
+  }) => {
+    // Non-ASCII ahead of the new home: the persisted anchor is byte-indexed, the editor is not.
+    const content = "Café — “first” line.\n";
+    project = createFixtureProject(content);
+    const threadId = await createOrphanedComment();
+
+    await openDoc(page, { pauseAutosave: true });
+    await page.getByRole("button", { name: "Hide Timeline" }).click();
+    const card = page.getByRole("region", { name: "Comments" }).locator(`[data-card-id="${threadId}"]`);
+    await card.getByRole("button", { name: "Re-anchor" }).click();
+    const confirm = card.getByRole("button", { name: "Confirm" });
+    await expect(confirm).toBeDisabled();
+
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+End`);
+    await page.keyboard.type("Fresh home");
+    for (let i = 0; i < "home".length; i += 1) await page.keyboard.press("Shift+ArrowLeft");
+    await confirm.click();
+
+    const highlight = page.locator(".cm-commentHighlight");
+    await expect(highlight).toHaveText("home");
+    await expect(card.getByRole("button", { name: "Re-anchor" })).toHaveCount(0);
+    await expect(card.locator('[data-thread-state="open"]')).toBeVisible();
+    await expect(card).toContainText("Original text: Vanished");
+    expect(project.readSaved()).toBe(content);
+
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe(`${content}Fresh home`);
+    await expect(highlight).toHaveText("home");
+
+    await page.getByRole("button", { name: "Close notes.md" }).click();
+    await expect(page.locator(".cm-content")).toHaveCount(0);
+    await openDocument(page, project);
+    await expect(highlight).toHaveText("home");
+    await expect(card).toContainText("Original text: Vanished");
+    const [reopened] = await loadCommentThreads(project.root, project.path);
+    expect(reopened.orphaned).toBe(false);
+    expect(reopened.original_quote).toBe("Vanished");
+  });
+
+  test("cancelling keeps a comment orphaned, and another document's selection cannot re-anchor it (#295)", async ({
+    page,
+  }) => {
+    project = createFixtureProject("First document.\n");
+    const other = project.addFile("other.md", "Second document.\n");
+    const threadId = await createOrphanedComment();
+
+    await openDoc(page, { pauseAutosave: true });
+    const card = page.locator(`.timeline-panel [data-card-id="${threadId}"]`);
+    await card.getByRole("button", { name: "Re-anchor" }).click();
+    await card.getByRole("button", { name: "Cancel" }).click();
+    await expect(card).toContainText("Original text: Vanished");
+    await expect(card.locator('[data-thread-state="orphaned"]')).toBeVisible();
+
+    await card.getByRole("button", { name: "Re-anchor" }).click();
+    await openDocument(page, project, other);
+    await expect(visibleEditor(page)).toContainText("Second document.");
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+a`);
+
+    await expect(card.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Re-anchor" })).toHaveCount(0);
+    const [untouched] = await loadCommentThreads(project.root, project.path);
+    expect(untouched.orphaned).toBe(true);
+  });
+
   test("Address with AI on a single open thread: agent delivers a change + reply -> addressed — pending review -> Accept resolves the thread (FR-CMT-2/3)", async ({
     page,
   }) => {
