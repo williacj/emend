@@ -5,6 +5,61 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#399: design refresh (53) import
+
+- Imported refresh (53) wholesale over (51). It holds refreshes (52) and (53): turn `43` draws a saved document while its window is closing (UXR-Q14.7), and the owner's answer to 52-1 is recorded. A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs every fault that the #392 entry below lists, and draws the state that entry names as undrawn.
+- This import also stands in for (40), (44), (47) and (51), whose own cards (#374, #377, #383, #392) were closed unmerged. The entries below for those cards describe the steps on this branch.
+- Faults in the generated files, for the next refresh. The review of #370 found both in (38), and they are still in (53):
+  - `specs/agent-conversations.md` gives the Workshop header's history status two styles: 11.5px `#8C8779` in its *Conversation pane* bullet, and 11px/1.4 `#6B665C` in §7.
+  - `specs/state.md` *Known gaps* says that some turn `16` frames are drawn in dark, and the next line says there is no dark outside a list that leaves turn `16` out.
+
+# 2026-12-26 — williacj/emend#392: design refresh (51) import
+
+- Imported refresh (51) wholesale over (47). It holds refreshes (48) to (51): turns `33` to `42` draw the crash screen with an untitled document and in dark, a reviewer's suggestion on the author's side, *Missing on disk*, Compare, first launch, cloning, a project opening, Settings, the rest of reviews, the small states, and the last agent conversation frames. It records the owner's answers to 48-1 to 48-3, 49-1 to 49-3, 50-1 to 50-14 and UXR-Q24. A recursive comparison with the owner's handoff folder shows no difference.
+- The contrast figures it states for the dark *Missing on disk* bar and the dark crash screen were recomputed and match.
+- Faults in the generated files, for the next refresh:
+  - `README.md` (*Render-failure fallback*), `specs/state.md` (*Known gaps*), `specs/platform-variants.md` and `screen-map.md` still call J15 proposed and not ratified. The owner ratified it on 2026-12-26 (#385 question 5). `README.md` and `screen-map.md` also still cite UXR-Q23 or PR #2301 for it, where the question was UXR-Q24.
+  - `specs/state.md` *Known gaps* says in one line that turns `17` to `42` are drawn in dark, and in the next that dark stops at turn `36`.
+  - `README.md` still says that *Missing on disk* is undrawn. Turn `35` draws it.
+  - `specs/comments.md` still says that Dismissed's gutter icon is undrawn. Turn `32` draws it. This was already so in (47), and the #383 entry below missed it.
+- Still undrawn: an ordinary saved document while its pane is frozen during a close (UXR-Q14.7).
+
+# 2026-12-26 — williacj/emend#383: design refresh (47) import
+
+- Imported refresh (47) wholesale over (44). It holds refreshes (45) to (47): turn `32` draws a dismissed comment, and `21b` and `21c` draw *Open Workshop*. It records the owner's answers to UXR-Q12 and 45-1 and the ratification of J11. A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs the fault in the generated files that the #377 entry below lists. No new fault was found.
+- For 20-2 the owner chose that restoring a deleted document brings back its comments, pending changes and conversation. `20d` draws that wording and a fallback, and neither ships until #365 settles which is true. It is the only drawing that still waits on a decision.
+- **Deferred Fixes: `docs/ux-design.md` still calls J11 a proposal and says a dismissed comment is undrawn.** #382 covers both.
+
+# 2026-12-26 — williacj/emend#377: design refresh (44) import
+
+- Imported refresh (44) wholesale over (40). It holds refreshes (41) to (44): turns `28` to `31` draw the agent's run card, deciding changes, what *Address all* delivers, and sharing conversations. It records the owner's acceptance of 41-1 to 41-8, 43-1 to 43-5, UXR-Q26, 38-1, 38-3 and the refresh (36) questions except 20-2. A recursive comparison with the owner's handoff folder shows no difference. The 11 contrast figures recomputed from `specs/agent-conversations.md` and `specs/deciding-changes.md` all matched.
+- It repairs the three faults in the generated files that the #374 entry below lists.
+- 20-2, what deleting a document does to its comments and conversation (#365), and UXR-Q12, how a dismissed comment looks (`25c.4`), stay open.
+- **Deferred Fixes: a fault in the generated files, for the owner's design project.** The folder is never edited by hand. `specs/platform-variants.md` calls *Open Workshop* accepted, then says `21b`'s drawings "do not carry it until the owner rules". The owner has ruled, and `21b` still draws the Windows File menu without it.
+- **Deferred Fixes: `docs/ux-design.md` and `docs/functional-spec.md` do not yet say what these answers decided.** The two amendment files dated 2026-12-26 that this refresh adds write out the edits. FR-CONV-9 needs its edit before *Shorten the summary…* or *Start without it* is built.
+
+# 2026-12-26 — williacj/emend#374: design refresh (40) import
+
+- Imported refresh (40) wholesale over (38): Part D, the last part of the owner's brief, and the owner's acceptance of its questions 39-1 to 39-8. Refresh (39) was replaced before it was imported, and (40) holds all of it. Turns `24` to `27` draw asking an agent by name, an agent's review, reviewing with other people, and a clone while it runs. A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs the three faults in the generated files that the #369 entry below lists. `specs/state.md` now gives `displayMode` FR-ED-4's four values, the last item of #323.
+- **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
+  - `26c.3` says a reviewer was `last seen 2h ago`. Neither `docs/ux-design.md` nor `docs/functional-spec.md` records it, and it is not marked Proposed.
+  - `specs/state.md` still heads its status `Current status (39)`.
+  - `4a` and `5a` still draw `✎` on other people's comments, which J10 forbids. `specs/comments.md` says turns 24 and 25 are right.
+- **Deferred Fixes: `docs/ux-design.md` does not yet say what 39-1 to 39-8 decided.** `docs/design/amendments/2026-12-26-part-d-prose.md` writes out the edits. #372 covers turn 16's status (39-8); the rest needs its own card. Until both merge, the two documents disagree on those points.
+
+# 2026-12-26 — williacj/emend#369: design refresh (38) import
+
+- Imported refresh (38) wholesale over (37): Part C of the owner's brief. Turn 16, agent conversations, is redrawn against FR-CONV-1 to 10 and `docs/ux-design.md` §2 *Conversation states*, and `specs/agent-conversations.md` opens with what is decided and what is Proposed. A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs the faults that the #366 entry below lists, except the `displayMode` inventory. That leaves one trace of #323 in the folder, on its display-mode item.
+- **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
+  - `specs/state.md`, *State*, still gives `displayMode` three values. FR-ED-4 has four, Simple included.
+  - `16j.3` and `specs/agent-conversations.md` §5a say the author can send while a summary of earlier chat is prepared, and that the message goes without the summary. The same section says preparing takes the project's one run slot, so that message would wait behind it (UXR-Q26.4).
+  - `specs/open-conflicts.md` lists 38-2, whether the header says *Continuing*, as open. `docs/ux-design.md` §2 already says nothing extra is shown.
+- **Deferred Fixes: `docs/ux-design.md` §2 still says turn 16's wording and placement "are not ratified"**, while the refreshed spec calls everything it does not mark Proposed buildable. The owner decides which stands.
+
 # 2026-12-26 — williacj/emend#366: design refresh (37) import
 
 - Imported refresh (37) wholesale over (36): Part B of the owner's brief. `Ask agent` is drawn on an untitled document (D40, FR-ED-10), the status bar lists FR-ED-4's four display modes, and composer hints say Enter sends (#321, question 19). A recursive comparison with the owner's handoff folder shows no difference.

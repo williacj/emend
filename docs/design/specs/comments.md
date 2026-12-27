@@ -13,6 +13,9 @@ Two halves: **gutter icons** in the document margin, and the **comments column**
 | Open comment | `#B5871F` | `#FBF3E1` | none, or reply count in 600 10px `#8A6614` |
 | Selected / add-here | `#4F46E5` | `#E1E0F8` | `+` in 400 14px `#4F46E5` (box is 24×22) |
 | Resolved | `#6E9179` | `#EDF4EF` | `✓` in 400 11px `#2E6B44` |
+| Dismissed **(45)** | 1.5px **dashed** `#8C8779` (3.46:1); dark `#9AA0A6` (6.24:1) | none (the page) | `⊘`, 11px, `#6B665C` (5.51:1); dark `#9AA0A6` |
+
+**(45) Dismissed (`32a`, UXR-Q12, accepted by CJ).** The sign and the dashed edge both differ from open and resolved, so nothing rests on colour, and it takes neither resolved's `✓` nor its fill (§2, FR-CMT-15). Hover fills `#F0EDE6` / `#3A3D42`. Selected: the edge stays dashed and the sign stays `⊘`, in the accent on the accent tint. Name and tip: `Dismissed comment`. It shows only while closed comments are shown.
 
 **(33) Dark selected icon, corrected (34).** The selected / add-here icon shares its fill token with the selected anchor, so (32)'s dark Selected move from `#26282C` to `#23284D` recolours the icon too. That is intended: the icon and its anchor read as one selection. Its **border** keeps the dark accent `#A5B0FF` (6.92:1 on `#23284D`); its **`+` is a glyph set in the accent, so it takes the dark accent ink `#B7C0FF`** (`--color-accent-ink`, 8.09:1), per `tokens.md` *Dark ink vs. fill*. Light is unchanged.
 
@@ -42,7 +45,7 @@ The **fill says whether the thread is selected**; the **line says the thread's s
 - **Addressed — pending stays in the comment amber**, because like Open it waits on the author. It differs from Open by a 2px dashed line in the darker amber ink, against Open's 1px solid light amber line. It no longer shares Working's anchor.
 - **(33) Dark Suggestion is green.** The app drew it on the surface `#26282C` with a 1px solid `#9AA0A6` line and a wavy `#9AA0A6` underline: the same fill and colour as dark Working. It now takes the green-900/green-300 pair, `#14532D` with `#86EFAC`, which keeps its light-theme meaning (green, as in insertion and accept) and follows the same construction as the dark warning pair (`#78350F`/`#FCD34D`). Against dark Working it now differs in fill (1.62:1), hue, line colour and pattern.
 - **(34) Suggestion's wavy underline is part of its anchor.** Besides its 1px solid border, Suggestion draws `text-decoration: underline wavy` in its line colour, offset 2px, in both themes and when selected. It is what separates Suggestion from Open without colour: both have a 1px solid line, and in dark their fills (`#14532D`, `#78350F`) are 1.00:1. It survives forced colours, since text decoration is kept there. (32) and (33) left it out; implemented literally they would have removed it.
-- **(34) Resolved and Dismissed share one quiet text highlight.** No fill, and a 1px **dashed** neutral line: `#8C8779` light (3.46:1 on the canvas), `#6B7075` dark (3.30:1 on the pane). The app drew Resolved as 1px dotted (`#C4C4C4` / `#3A3D42`), the same pattern (32) gave Working, so a closed thread and a running one differed only by fill and grey. Dashed gives Resolved its own pattern. It is told from Addressed — pending's dashed line by weight (1px against 2px) and by having no fill. When selected, the line strengthens to `#6B665C` / `#9AA0A6` (darker in light, lighter in dark) so it holds 3:1 on the indigo fill (4.41:1 / 5.37:1). Dismissed shares this highlight under §2's own rule, "The anchor highlight follows resolved's precedent rather than inventing one"; the outcome is stated on the card, where §2 requires it. **(35) The shared treatment covers only the highlight in the text, not the gutter icon.** Dismissed's gutter icon stays undrawn (UXR-Q12) and may never take Resolved's `✓` glyph or its fill: §2 makes that rule "negative and absolute: never the other outcome's mark" (FR-CMT-15).
+- **(34) Resolved and Dismissed share one quiet text highlight.** No fill, and a 1px **dashed** neutral line: `#8C8779` light (3.46:1 on the canvas), `#6B7075` dark (3.30:1 on the pane). The app drew Resolved as 1px dotted (`#C4C4C4` / `#3A3D42`), the same pattern (32) gave Working, so a closed thread and a running one differed only by fill and grey. Dashed gives Resolved its own pattern. It is told from Addressed — pending's dashed line by weight (1px against 2px) and by having no fill. When selected, the line strengthens to `#6B665C` / `#9AA0A6` (darker in light, lighter in dark) so it holds 3:1 on the indigo fill (4.41:1 / 5.37:1). Dismissed shares this highlight under §2's own rule, "The anchor highlight follows resolved's precedent rather than inventing one"; the outcome is stated on the card, where §2 requires it. **(35) The shared treatment covers only the highlight in the text, not the gutter icon.** **(45)** Dismissed’s gutter icon is drawn in `32a`: a gray `⊘`, dashed edge, no fill. It may never take Resolved's `✓` glyph or its fill: §2 makes that rule "negative and absolute: never the other outcome's mark" (FR-CMT-15).
 - **The anchor follows the state the card displays**, in §2's presentation order. A thread with a run in flight shows Working even if an earlier delivery left changes undecided; those changes are marked in the text by their own redline marks.
 - **Reduced motion.** Nothing here moves. If the implementation adds motion to Working (moving dots, for example), the static dotted line must remain the carrier and the motion must stop under `prefers-reduced-motion`.
 - **Forced colours.** Draw the patterned lines with `border-bottom`, not `box-shadow`: Windows High Contrast drops box shadows but keeps borders, so Working and Addressed — pending stay distinct there. Open and Selected + Open still use the shadow line (unchanged), which forced colours hide.
@@ -65,10 +68,10 @@ Padding 13px, gap 9px, white. Windows: 1px `#E3DFD6`, radius 8px, `0 1px 2px rgb
 
 Rows in order:
 
-1. **Header** (gap 9px) — 26px avatar circle · author 12.5px/500 · relative time 11px `#A39E92` · right-aligned action cluster (`margin-left:auto`, gap 10px, 13px, `#6B665C`): `⋯` menu · `✎` edit · `✓` resolve. Drawn always-visible in the mocks; they may reveal on hover/focus but must stay keyboard-reachable.
+1. **Header** (gap 9px) — 26px avatar circle · author 12.5px/500 · relative time 11px `#A39E92` · right-aligned action cluster (`margin-left:auto`, gap 10px, 13px, `#6B665C`): `⋯` menu · `✎` edit · `✓` resolve. **On another person's comment `✎` is absent, and so is *Delete comment* in the menu (J10; corrected in every frame, (42)).** Drawn always-visible in the mocks; they may reveal on hover/focus but must stay keyboard-reachable.
 2. **Body** — 13px/1.6, `#33302A`.
 3. **Collapse row** — **only when the thread has 2+ replies**: `▸ 2 more replies`, 12px `#4F46E5`, 500. The newest reply always stays visible below it; the middle replies are what collapse. A thread with one reply renders it inline with no collapse row. Expansion is per-thread and not persisted.
-4. **Reply block** — `padding-left:11px; border-left:2px solid #EDEAE2`, gap 6px. 20px avatar · name 12px/500 · time 11px `#A39E92` right · small `⋯ ✎` cluster 12px `#8C8779`. Body 13px/1.6.
+4. **Reply block** — `padding-left:11px; border-left:2px solid #EDEAE2`, gap 6px. 20px avatar · name 12px/500 · time 11px `#A39E92` right · small `⋯ ✎` cluster 12px `#8C8779` (`✎` on your own replies only). Body 13px/1.6.
 5. **Reply affordance** — collapsed one-line field: padding 9px 11px, radius 7px (Win) / 8px (mac), bg `#FCFBF8` (Win) / `#FAF8F3` (mac), hairline border, placeholder `Reply…` 12.5px `#A39E92`. Expands to a textarea on focus.
 
 ## Overflow menu
@@ -77,6 +80,7 @@ Opened from `⋯`, which takes a `#EDEAE2` background while the menu is open. Wi
 
 - `Copy link to comment`
 - `Mark as resolved`
+- `Dismiss` **(45)**, in author mode only
 - separator, 1px `#EDEAE2`
 - `Delete comment` in `#A33A2E` — requires confirmation (see "Correcting your own comment")
 
@@ -100,6 +104,26 @@ Shown when resolved threads are expanded. Windows: 1px **dashed** `#D5D0C4`, bg 
 
 24px avatar; author and body both muted to `#8C8779` (body 12.5px/1.6); `✓ Resolved` pill (padding 2px 8px, radius 10px, bg `#EDF4EF`, border `#A9C4B2`, text `#2E6B44`, 11px); a single `⋯` action. No reply field. The reply collapse row still shows (`▸ 1 more reply`).
 
+## Dismissed and reopened (`32a`–`32d`, refresh (45); J11, ratified by CJ 2026-12-26)
+
+- **Dismissed card (`32b.4`–`32b.7`).** The resolved card's quiet dashed treatment, on both platforms, with a gray pill: `⊘ Dismissed`, 500 11px `#6B665C` / `#9AA0A6`, 1px dashed `#8C8779` / `#9AA0A6`, radius 10px. A finding keeps its severity and skill in the header. Then the comment, `You dismissed this · 2d ago`, the note, and the buttons. No reply field.
+- **Buttons:** `Add a note` and `Reopen`, both secondary. Neither asks first. A just-dismissed card stays where it is until the next action elsewhere.
+- **The note:** one short line, in a field with `Save` and `Cancel`. Saved, it sits behind a 2px rule. One note, which takes the button's place (accepted, 45-1); it can't be edited in the first release.
+- **Resolved** gets `Reopen` in its `⋯` menu (`32b.8`).
+- **Reopened (`32b.9`):** an open card with a `Reopened` pill (500 11px body ink, edge `#CF5B22` / `#F87171`). After a hand reopen it keeps the history: `⊘ You dismissed this · 2d ago` with the note, then `↺ You reopened this · just now`. A reopen caused by a rejected change has no such lines (§2).
+- **Changes still to decide (`32b.3`):** `Mark as resolved`, `Dismiss` and `✓` are unavailable, with the reason on the card and `Go to changes`.
+
+## A reviewer's suggestion, and re-anchoring (`34a`–`34d`, refresh (48); FR-COLLAB-2b, D17, D19)
+
+- **The card.** An ordinary comment card with a `Suggestion` pill (500 11px body ink, edge `#A9C4B2` / `#86EFAC`), any words Dana wrote, then the text box of `29a`: `Now` struck through, `Proposed` underlined. Then `Apply` (ink button) and `Address with AI`.
+- **Apply** puts the words in the document as a tracked change under the reviewer's name. It doesn't accept them. The card then reads `◐ ADDRESSED — pending review` and `↳ 1 change from Dana R. · you applied it just now`, with Accept, Reject and `Go to →`. `✓`, *Mark as resolved* and *Dismiss* are unavailable until it is decided.
+- **Accepted:** the comment resolves, and says `You applied this and accepted it`. **Rejected:** it reopens with `✕ You rejected this change`, and `Apply` is offered again (accepted, 48-2).
+- **While a run has the comment,** `Apply` is unavailable, with the reason in the status box (accepted, 48-3).
+- **The words are gone:** the `original text changed` chip, `Was` in place of `Now`, one line of why, `Re-anchor`, and `Apply` unavailable.
+- **Re-anchor, for any comment.** Pressed, the card shows a box with the accent edge: `Select the new home text in the document…`, then `New home: “…”`, with `Confirm` (unavailable until there is a selection) and `Cancel`. Esc cancels. These are the app's own words. Afterwards the card keeps `Written about “…”`.
+- **The words change just as Apply is pressed:** `Not applied. The words changed just now. Nothing in the document was touched.` The box shows the new words and `Apply` works again.
+- **In the change window** (`34c`): the reviewer's name, and `From Dana's suggestion. Accepting resolves it.`
+
 ## Hidden-threads chip
 
 Centered pill: 11.5px `#6B665C`, padding 5px 12px, radius 12px, bg `#F7F5EF` (Win) / `#F5F3ED` (mac), hairline. Activating it reveals the **entire** hidden set inline.
@@ -109,7 +133,7 @@ Centered pill: 11.5px `#6B665C`, padding 5px 12px, radius 12px, bg `#F7F5EF` (Wi
 | Hidden set | Chip |
 |---|---|
 | Every hidden item is resolved | `N resolved threads hidden` |
-| The set contains a withdrawn placeholder (with or without resolved threads) | `N hidden threads` |
+| The set contains a withdrawn placeholder or a dismissed thread **(45)** | `N hidden threads` |
 
 `N resolved threads hidden` is a claim about every item it counts, so it survives only in the first row; a placeholder in the set makes it false. The neutral form covers the mixed and the withdrawn-only case alike — a withdrawn-only set still gets a chip and still reveals on activation, never a silently empty column. Geometry, color and placement are identical in both forms.
 
@@ -302,6 +326,51 @@ The 340px popover composer carries the shared 28×26 mic. **Placement:** the lef
 - **The box (`19b`).** Opens at the top of the column, above every card, with focus in it. A *¶ Whole document* chip names its target instead of a quote (11px 500, toolbar fill, 1px edge, radius 10px). The field takes the accent edge and the `.18` focus halo. *Comment* is disabled until there is text. Esc and *Cancel* close it and return focus to the header button.
 - **The card (`19c`).** An ordinary thread card with the chip in place of the quote. No gutter icon and no highlight in the text: it has no anchor (§2, the fourth carrier binds only where a live anchor exists).
 - **Order (accepted, CJ 2026-12-26).** Position order already puts document-level threads in the unpositioned tail (UXR-Q13). A quiet divider, *ABOUT THE WHOLE DOCUMENT* (10.5px 500, `.08em`, with a 1px rule), separates them from anchored threads. Recency shows no divider.
-- **Empty column (`19d`, Proposed copy).** *No comments in this document* (500 12.5px) and *Select text to comment on it, or use Comment on document above.* (12px secondary). The header button stays.
+- **Empty column (`19d`, accepted, 19-3).** *No comments in this document* (500 12.5px) and *Select text to comment on it, or use Comment on document above.* (12px secondary). The header button stays.
 - **App menu (`19e`).** Edit › *Comment on Document*, after Select All, on both platforms. No shortcut.
-- **When the comments column is hidden (Proposed, question 19-1).** The Timeline keeps the rail. The box opens as the editor's comment popover (340px, popover shadow), pinned to the top right of the document pane. After *Comment* it does not vanish: it becomes a confirmation, *Comment added to the whole document.* / *It's in the comments column, which the Timeline is covering.*, with *Show comments* (switches the rail to the comments column and selects the new thread) and *Done* (focused). The toolbar's comment count steps up and takes a brief accent tint; under reduced motion the tint simply appears and clears. No timer closes the confirmation.
+- **When the comments column is hidden (accepted, 19-1).** The Timeline keeps the rail. The box opens as the editor's comment popover (340px, popover shadow), pinned to the top right of the document pane. After *Comment* it does not vanish: it becomes a confirmation, *Comment added to the whole document.* / *It's in the comments column, which the Timeline is covering.*, with *Show comments* (switches the rail to the comments column and selects the new thread) and *Done* (focused). The toolbar's comment count steps up and takes a brief accent tint; under reduced motion the tint simply appears and clears. No timer closes the confirmation.
+
+---
+
+# Asking an agent by name (`24a`–`24h`, refresh (39), D34, D40)
+
+Behaviour: `../../ux-design.md` J4 (*The `@` autocomplete*, *One post, one run*) and §2 (*Posts, and whether they started a run*, the acknowledgment ladder); FR-CMT-22 to 24. Every string below is §2's or J4's unless it is marked.
+
+## The list that opens on `@`
+
+| Property | Value |
+|---|---|
+| Place | 4px under the text box, left edges aligned, **the width of the box**: 316px in the 340px box, 346px in the comments column, 318px in the Timeline. Opens above when there is no room below (`24b.8`, `24h.1`). Lies over the page and moves nothing |
+| Panel | menu tokens: 1px `#D5D0C4` / `#3A3D42`, radius 7px (Win) / 8px (mac), 4px padding, menu shadow; at most 264px tall, then it scrolls |
+| Entry | 7px 10px, radius 5px. Name 12.5px/500; the kind as a word at the right, 11px (`Skill`, `Workflow`); then its description, 11.5px/1.4, two lines at most, whole text in a tip |
+| `@agent` | first, no kind word, `No skill — the agent works from the thread as written` |
+| Highlight | `#E1E0F8` / `#23284D` **and** a 2px accent bar at the left; text 10.16:1 / 11.46:1. Pointer hover is the neutral `#F0EDE6` / `#3A3D42`. Focus stays in the text box, so there is no focus ring in the list |
+| No match | one line, 12px/1.5 `#6B665C`, not an option: `No listed skill or workflow matches “<typed>”. It’s checked again when you post.` |
+| Out of date / never read | `Couldn’t update skills` / `Skills and workflows couldn’t be listed.` under the entries, below a 1px rule, 11.5px body ink |
+
+`role="listbox"` labelled *Agents, skills and workflows*; the text box carries `aria-activedescendant`. It never opens while editing a comment, in reviewer mode, or in the message box of the Timeline or Workshop.
+
+## The line under a post
+
+- 11.5px/1.45, 3px under the post's own words, inside its block. The card's status box stays separate, below the replies. Two places, so they never read as two statuses.
+- **Ink:** a run that started, waits or was cancelled is `#6B665C` (5.71:1; dark 5.59:1). A line that says no run started, or that the run doesn't have the post, is body ink (13.15:1). Names are 500. No colour and no icon.
+- `Couldn’t check skills` is 600: it is a failure and can be tried again. The no-match line has no such lead, because it states a fact.
+- **Order:** the run line, then `Posted after…`, then one line per name that started nothing.
+- `Queued a new agent run` becomes `Started one agent run` **in place**: same line, no movement.
+- A long list of names wraps. It is never cut.
+- **A name inside the comment is plain text.** Styling it would claim something the line may contradict.
+
+## The card
+
+- `Address with AI` sits under the replies and above the reply box; while a run holds the thread the status box takes its place and the reply box stays (`24d`, `24e`).
+- `also queued behind another agent run` is a second status box 5px under the first (`24e.4`).
+- Each delivery is its own box, `↳ 2 changes from Agent · 26m ago`, with `Go to →`, `Accept both`, `Reject` (`24f`). While any change is undecided, `✓` is inert with the reason in the status box, counting **all** undecided changes.
+- On another person's comment `✎` is **absent** (J10).
+- **Untitled document (`24g`):** while it is saved, the status box reads `Saving this document before the agent starts — you can’t edit or delete this comment yet.` After a failed or cancelled save, the line from §2, and a `Save As…` button under it (accepted, CJ 2026-12-26, 39-1). `docs/mention-dispatch-visual-refresh-brief.md` predates D40 on this point; §2 wins.
+
+# Loading, failed, and icons that meet (`41c`, `41d`, refresh (50))
+
+- **Loading (accepted, 50-10):** `Loading comments…` in secondary ink under a heading with no count.
+- **Failed:** `Comments unavailable` (500) / `This document’s comments could not be loaded.` / `Try again`. The same treatment as the Timeline’s *Activity unavailable*.
+- Until they load, the toolbar, the status bar and `Address all…` show no count either. `No comments in this document` appears only after a load that found none.
+- **Two icons close together (`41d.3`):** at least 4px between them. The later one moves down, never sideways; its passage still lights up when it is chosen.

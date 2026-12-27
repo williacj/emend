@@ -16,11 +16,11 @@ Options: `9a` (Windows, over-cap, annotated, full window), `9b` (macOS peer, wit
 |---|---|
 | A tab, named for the path it was displaced from, carrying an `UNTITLED` qualifier | A backing file, a project path, or a rail row (while it is active, **no rail row is marked active**) |
 | An **editable** buffer (in the over-cap state, an empty one) | Autosave, a dirty state, a save path, or a status-bar saved-state slot on either platform |
-| `[Save As…]`, which **adopts** the buffer at a chosen path; **(36)** or an ask — a post naming an agent, or `Ask agent` on a selection — which saves it at the project root as `Untitled.md` first (D40, FR-ED-10, J12 Phase G). Comments can be created before adoption | `Share ▾`, or any other control that needs a path (`Ask agent` is present: it saves the document first) |
+| `[Save As…]`, which **adopts** the buffer at a chosen path; **(37)** or an ask — a post naming an agent, or `Ask agent` on a selection — which saves it at the project root as `Untitled.md` first (D40, FR-ED-10, J12 Phase G). Comments can be created before adoption | `Share ▾`, or any other control that needs a path (`Ask agent` is present: it saves the document first) |
 | **The ordinary editor toolbar**, in the pathless composition (`authoring-shell.md`) — mode switch, format group, redline group at ≥1 change, **comment group at ≥1 comment (20)**, mic, `Timeline ››` | A dirty state or a dirty dot — **giving it a real editor is exactly when someone would wire dirty tracking in; there is nowhere to put it** |
 | Durable persistence with the session across quit and relaunch | Any state in which a save clears the over-cap notice — there is no path to save to while it is untitled |
 
-It is **not saved anywhere until `[Save As…]` succeeds**, and no part of this surface may imply otherwise.
+It is **not saved anywhere until a save into the project succeeds**: `[Save As…]`, at a path the author chooses, or an ask (a post naming an agent, or `Ask agent` on a selection), which saves it at the project root as `Untitled.md` first (D40, FR-ED-10, J12 Phase G). No part of this surface may imply otherwise. *(Corrected (38), #323: this line still named Save As as the only way.)*
 
 ## Anatomy, top to bottom
 
@@ -56,7 +56,7 @@ Where the pane is too narrow for the provenance sentence, the reason line opens 
 
 > This work is here, but Emend can't keep it in your session.
 >
-> It's larger than the 2 MiB Emend can hold per tab, so it won't be there after you quit. Nothing has been lost — the text is in front of you. Saving it into the project is the only way to keep it: use `Save As…`, or ask the agent about it, which saves it as `Untitled.md`. *(Revised (36): Save As is no longer the only route in.)*
+> It's larger than the 2 MiB Emend can hold per tab, so it won't be there after you quit. Nothing has been lost — the text is in front of you. Saving it into the project is the only way to keep it: use `Save As…`, or ask the agent about it, which saves it as `Untitled.md`. *(Revised (37): Save As is no longer the only route in.)*
 
 The one action is `Save As…`. **There is no `[Hide message]` on this state** — it is a live risk the author can still act on, not a fact about the past.
 
@@ -390,7 +390,7 @@ Appearance binds here. Behavior binds in `../ux-design.md` — J2's correlated-m
 ### The mic (`9a`/`9b`, `3c.10`)
 Present on the pathless pane before and after adoption (UXR-Q14.1). Under finalization it is frozen with the rest of the toolbar and an uncommitted partial is discarded — see `authoring-shell.md` *Dictation mic*.
 
-### Pathless selection popover (`9g`) — corrected (36)
+### Pathless selection popover (`9g`) — corrected (37)
 `Comment` · `Quote to chat` · `Ask agent`, the ordinary three items (UXR-Q14.4 as amended 2026-12-25, D40). `Ask agent` saves the document as `Untitled.md` first, with no dialog, then runs (J12 Phase G). After any successful save, by Save As or by an ask, the popover keeps its items on the same selection, with no editor re-creation (J12 Phase F).
 
 ### Second entry route — legacy unsupported tab with retained text (`9h`, D27 / #2515)
@@ -403,3 +403,17 @@ Present on the pathless pane before and after adoption (UXR-Q14.1). Under finali
   - **(21) Omission-only (`9h.2`, Windows and macOS), ruled by CJ 2026-10-01:** the tab **stays selected** after refusal. It is labelled by its **basename** (`survey-export.csv`), no `UNTITLED` qualifier, with the **amber loss marker** — a **6px `#B5871F` dot before the label** — matching Emend’s capture `docs/alignment-after/win-9h-omission-refusal-1400.png`. The accessible name carries *— earlier unsaved work was not preserved*. It has **no editable recovered buffer**: no toolbar, standing strip, caret, footer or `Save As…`, and the pane is empty `#FCFBF8`. Window title `Emend — survey-export.csv`. No active rail row. Supersedes (17)–(20) “the tab closes” for this case.
 
   Remaining lines for both cases: Proposed lines: *`<name>` can’t open as a Emend document. Its tab was closed.* / *`<name>` can’t open as a Emend document.* + muted reason run *Its unsaved work was over the session limit and wasn’t kept.*, which gives way first. Placement and both sentences are **ruled as drawn (18)**.
+
+## When `Ask agent` starts nothing (`41e`, refresh (50))
+
+In the place of the Save As failure line, in the ordinary band colours: `The agent was not started — Emend couldn’t save this document. <reason>` with `Save As…`; without a reason it ends at the first sentence; after a cancelled Save As, `The agent was not started.` and no button. No `✕` and no timer: it leaves as J12 Phase G says.
+
+## The same freeze on a saved document (`43a`, `43b`, refresh (52), UXR-Q14.7)
+
+Behaviour: `../../ux-design.md` §3 *Save-as latching, session-write finalization, and focus*, which binds every document pane. `9d.1` and `14f` draw it for an untitled one.
+
+- **What freezes (accepted, 52-1):** everything Emend draws except the words `Saving your session…`. The project list, the review bar, tabs, toolbar, text, the Timeline or the comments column, the rest of the status bar, `File`, `Edit` and `Help` on Windows, and `Share` in the macOS title bar. On macOS the system menu’s commands are unavailable. The same applies around an untitled document.
+- **How:** one 55% fade, `inert`, `aria-busy`. No control has a fade of its own, nothing is hidden, and nothing changes size or place. The review bar keeps its 36px and its last words.
+- **What doesn’t:** the title and the window’s own buttons. Closing again joins the attempt.
+- **Status bar:** after 400ms the leading slot becomes the 6px amber dot and `Saving your session…` at full contrast. The counts, `Display:` and, on Windows, the saved state stay in place, faded.
+- **Focus** goes to those words before anything freezes, with a 2px ring at 3px when the close came from the keyboard. Success closes the window. A failure raises `9c.8` over the frozen window. *Stay open* restores everything, and focus returns to the recorded cursor or selection.

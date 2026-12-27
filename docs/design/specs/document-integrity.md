@@ -92,14 +92,37 @@ Both moments share the bar and the amber — `../ux-design.md` requires one voca
 | | Changed on disk (FR-ED-7) | Missing on disk (FR-ED-2/7, #698) |
 |---|---|---|
 | Premise | A disk version exists and differs | No disk version exists |
-| Actions | `Reload` · `Keep mine` · `Compare` | `Keep editing` · `Save As…` · `Close…` (+ conditional `Recreate`) |
+| Actions | `Reload` · `Keep mine` · `Compare` | `Keep editing` · `Save As…` · `Close…` (+ conditional `Recreate`), `35a` |
 | Second line | Writes paused; your edits are still here | `Autosave paused — file missing` |
 | Persistence | Resolved by choosing; no tab status | `[Keep editing]` leaves a persistent `Missing on disk` tab status |
 
 Neither can be mistaken for the other by what it offers. **Save As… remains a safe path out of either.**
 
-## Compare
+## Missing on disk (`35a`–`35c`, refresh (49))
 
-`1n` frame 4 draws the destination at **wireframe fidelity only**: a read-only two-pane region — `Your version` | `On disk` — with a header naming the path and a `Close` that returns to the bar with the choice still open. **Compare decides nothing.** No three-way merge editor (`../ux-design.md`'s explicit call).
+Behaviour: `../../ux-design.md` *Document integrity & lifecycle moments*, FR-ED-2, #698 as amended. Built on `MissingOnDiskBanner.tsx` and `MissingDocumentGuard.tsx`.
 
-**Its hi-fi appearance is a recorded gap** (`state.md`, "Known gaps"): pane typography, gutter, scroll sync, and whether differing regions are marked at all are undrawn. The shipping `ExternalChangeCompare.tsx` renders plain `<pre>` panes; nothing here overrides it yet.
+- **The bar** is `11a`'s: same slot, amber, 6px dot, two lines. `This file is missing from its project path. Your open copy is safe.` / `Autosave paused — file missing`. It takes no focus.
+- **Buttons:** `Keep editing` · `Save As…` · `Recreate` · `Close…`. `Recreate` only where Emend can write there safely, never on macOS. `Save As…` is the solid accent (accepted, 49-1).
+- **Narrower than 720px:** the buttons go under the words, 8px below, lined up with them.
+- **After `Keep editing`** the bar goes. The tab carries a small button, `Missing on disk`: 17px high, radius 8px, 500 10px, `#8A6614` on `#FBF3E1`, edge `#E0C98C`; dark `#FCD34D` text and edge, filling with `#78350F` on hover. Hover underlines. It brings the bar back. The status bar says `Autosave paused — file missing` throughout.
+- **`Recreate` no longer safe:** `Emend can’t safely recreate this file at its original path.` with `Keep editing` and `Save As…` only. **Any other failure:** the reject-family line under the words, with the reason and `Your open copy is unchanged.`
+- **Dark bar:** `#FCD34D` on `#78350F` (6.29:1), edge `#FCD34D`; ordinary buttons on `#26282C`. The same values are used for `11a`'s bar in dark.
+- **Saving:** a dialog, `Not saved: <name>` / `<name> is missing from disk.`, `Save As…` (accent), `Recreate` where allowed, `Cancel` (focus). **Closing:** `Close <name>?` / `<name> no longer exists on disk. Close and discard Emend’s open copy?`, `Save As…` (accent), `Close without saving` (reject tint and ink), `Cancel` (focus). Esc cancels.
+- **In the project list** its row is gone and no row is highlighted. It returns when the file does, or at the new place after *Save As…*.
+
+## Line endings on opening (`35d`)
+
+The same slot in the ordinary band colours, `#F7F5EF` / `#26282C`, no dot: nothing is at risk. `Line endings will be normalized to LF on save`, `OK`, `Don’t convert this file`. Once for each document.
+
+## Compare (`36a`, `36b`, refresh (49))
+
+Takes the place of the toolbar and the text. Read only: **it decides nothing.**
+
+- **Header:** `Comparing <name>` 500 12.5px; `Choose Reload or Keep mine after you close this.`; the stepper `‹ 1 of 3 ›`; `Close`. After a failed Reload, where the choice is different, the second line is `Choose what to do after you close this.`
+- **Two sides:** `Your version · not saved` and `On disk · changed 2m ago`. Text as saved, Plex Mono 400 12.5px/1.65, wrapped. Paragraphs are lined up across the two and scroll together.
+- **Differences (accepted, 49-2):** the differing words take `#E1E0F8` / `#23284D` with a 2px accent underline; a 3px bar beside the paragraph, secondary ink, the accent when current, with a `#F0EDE6` / `#26282C` row. The same on both sides, never red or green, because neither version is the older one. Words in one version only: the other side reads `Not in this version` between dashed lines.
+- **Changed again while open:** it shows the newest version and says so in a band under the header.
+- **Only line endings or trailing spaces differ:** a band says so, and there is no stepper.
+- **Under 560px (accepted, 49-3):** a two-part switch, one version at a time, keeping the current difference in view.
+- **Focus** starts on `Close`. Esc closes. Closing returns to the bar with the choice still open and focus on `Compare`.

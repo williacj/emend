@@ -32,8 +32,8 @@
 
 - **Accent (indigo)** — `#4F46E5`; link/hover-dark `#4338CA`; tints `#E1E0F8`, `#E8E7F9`; borders `#B3B0E6`, `#A19CE9`; text-selection highlight `#CAC8F3`. Full family and contrast below.
 - **Comment (amber)** — `#B5871F`; text `#8A6614`; tint `#FBF3E1`; border `#E0C98C`.
-- **Accept / resolved (green)** — `#2E6B44`, `#22522F`, `#6E9179`; tint `#EDF4EF`; border `#A9C4B2`.
-- **Reject / destructive (red)** — `#A33A2E`; tint `#F8EFED`; border `#DCC4BF`.
+- **Accept / resolved (green)** — `#2E6B44`, `#22522F`, `#6E9179`; tint `#EDF4EF`, **(41)** hover `#DDEBE1` (5.16:1); border `#A9C4B2`.
+- **Reject / destructive (red)** — `#A33A2E`; tint `#F8EFED`, **(41)** hover `#F1E1DD` (5.17:1); border `#DCC4BF`.
 - **Avatar fills** — `#D9CFC0`, `#C9D2D9`, `#DCD7CC`, `#E3DFD6`.
 - **Traffic lights** — `#F0655A`, `#F3BE4E`, `#61C554`.
 

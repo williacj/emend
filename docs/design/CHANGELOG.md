@@ -2,15 +2,166 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (53) — 52-1 accepted
+
+1. **Accepted by CJ:** 52-1. New `amendments/2026-12-26-close-freeze-prose.md`.
+2. No drawing changes, only the tag.
+
+## 2026-12-26 (52) — A saved document while its window is closing
+
+1. **Turn 43**, for UXR-Q14.7: with and without a live review, at 900px, and the status bar. It had been missed: `14f` was counted as covering it, and `14f` is an untitled document.
+2. **Out of date, corrected:** J15 is ratified (`README.md`, `state.md`, `platform-variants.md`, `screen-map.md`, turn 12’s two notes) and its question is UXR-Q24. *Missing on disk* is drawn (`README.md`). Dismissed’s gutter icon is drawn (`comments.md`). Dark runs to turn 43 (`state.md`).
+3. **Four more of the same kind**, not on the journal’s list: `project-open-status.md`, `review-with-others.md`, `timeline-rail.md`, and the reviewer’s mic in `state.md`.
+4. **No new colours.**
+5. **Proposed:** 52-1.
+
+## 2026-12-26 (51) — 50-1 to 50-14 accepted
+
+1. **Accepted by CJ:** 50-1 to 50-14, as recommended. New `amendments/2026-12-26-first-launch-settings-prose.md`.
+2. **Dictation for reviewers (50-14):** the comment box is `14c`’s, mic included. No new drawing.
+3. No drawing changes, only the tags.
+
+## 2026-12-26 (50) — Everything that was still to draw
+
+1. **Accepted by CJ:** 49-1 to 49-3. New `amendments/2026-12-26-integrity-prose.md`.
+2. **Turn 37, first launch.** The welcome screen with writing partners and GitHub, and choosing what to clone. New `specs/first-launch.md`. Finishes wireframe `1a`.
+3. **Turn 38, a project opens.** What Emend found, the writing partner’s menu and what it says when a partner goes away, and the draft-created card. Finishes `1l`.
+4. **Turn 39, Settings** other than Voice. New `specs/settings.md`. Finishes `1m`.
+5. **Turn 40, reviews.** Setting up inside the sheet, adding documents, removing a reviewer, and the text a reviewer reads.
+6. **Turn 41, the small states:** toolbar, rail, comments and Timeline when empty, loading or failed, margins, the untitled `Ask agent` lines, image menu, opening the Timeline, format buttons.
+7. **Turn 42, agent conversations:** *Start without it* before Send, and dark for the frames that were light only.
+8. **`state.md` *Known gaps*** is cleaned up. What is left is left on purpose.
+9. **No new colours.**
+10. **Proposed:** 50-1 to 50-14.
+
+## 2026-12-26 (49) — Missing on disk, and Compare
+
+1. **Accepted by CJ:** 48-1 to 48-3, and UXR-Q24.1 to .3. New `amendments/2026-12-26-crash-and-suggestion-prose.md`.
+2. **Turn 35, Missing on disk.** The bar and its failures, the button in the tab, and the questions on saving and closing. Also the line-endings notice, the last undrawn document moment.
+3. **Turn 36, Compare.** Two versions side by side, with what differs marked.
+4. **Corrected:** the Part A amendment said `ux-design.md` had nothing about deleting. §3 has a line, *Delete a doc with history*, which the 20-2 edit replaces.
+5. **No new colours.**
+6. **Proposed:** 49-1 to 49-3.
+
+## 2026-12-26 (48) — The crash screen's untitled sentence, and a reviewer's suggestion
+
+1. **Turn 33, for the J15 brief.** The author screen with the untitled sentence alone, and with the run sentence after it, on both platforms at 1400px and 660px. Layout, column, button and focus are turn 12's.
+2. **`render-failure-fallback.md` corrected:** two conditional sentences, not one; the refused close is assembled from clauses; a queued reviewer comment no longer blocks a close; each absence in §6 names its source. `ux-design.md` had recorded all four as owed. `state.md` *closeGuards* follows.
+3. **Turn 34.** The author's card for a suggestion, and *Re-anchor* for any comment. Finishes what turn 26 left.
+4. **No new colours.** The crash screen's dark version is proposed.
+5. **Proposed:** 48-1 to 48-3.
+
+## 2026-12-26 (47) — J11 ratified
+
+1. **CJ ratified J11**, dismissing a comment or finding (#1162). `amendments/2026-12-26-dismissal-prose.md` has the edits that stop `ux-design.md` calling it a proposal.
+2. No drawing changes.
+
+## 2026-12-26 (46) — The last two answers
+
+1. **45-1 accepted.** One note per dismissal, not editable in the first release.
+2. **20-2: CJ chose that everything comes back.** `20d` shows that wording first (`20d.5`–`20d.8`), marked as waiting on #365. The other (`20d.1`–`20d.4`) is a fallback, only if #365 finds it can't be done. Frame numbers are unchanged.
+
+## 2026-12-26 (45) — A dismissed comment, and Open Workshop in the File menu
+
+1. **UXR-Q12 accepted by CJ.** `25c.4` is marked accepted and takes the final pill.
+2. **New turn 32.** The margin mark is a gray `⊘` with a dashed edge and no fill (`32a`). Also drawn, from UXR-Q12's list of what was missing: *Dismiss* in the menu, *Add a note*, *Reopen* on both closed cards, the reopened card with its history, and the hidden and folded wordings. `comments.md` *Dismissed and reopened*.
+3. **`state.md`:** a thread's `resolved` boolean becomes `closure`, which can hold both outcomes.
+4. **`21b` and `21c` carry *Open Workshop*** (access key K).
+5. **20-2:** CJ's preference, that everything comes back, is recorded. `20d` is unchanged until #365.
+6. **`13d` and `13h`** no longer call rulings from September and October proposals.
+7. **Proposed:** 45-1, one note per dismissal.
+
+## 2026-12-26 (44) — CJ's answers to (43)
+
+1. **43-1 to 43-5 accepted.** `20f`, `21e` and `31b` say so.
+   - **`20f` is redrawn.** It offered Dismiss only. It now says *Nothing was deleted.* and has *Try again*, as accepted in 43-4.
+2. **`amendments/2026-12-26-conversations-and-part-a-prose.md`** now carries all five.
+3. **Still open:** 20-2, which waits on the Architect, and UXR-Q12.
+
+## 2026-12-26 (43) — The remaining answers, sharing conversations, and the unseen mark
+
+1. **Accepted by CJ:** UXR-Q26.1 to .9, 38-1, 38-3, 17-4, 19-1, 19-3, 20-3, 20-4, 21-1, 22-3, 23-2. Frames that said PROPOSED for these say ACCEPTED.
+2. **Turn 31, `31a`–`31c`: sharing conversations** (UXR-Q26.9). In the Share menu and linked from the status popover (`16g.4` has the link too). `agent-conversations.md` §7b.
+3. **`31d`: the unseen mark** (UXR-Q26.8). The 6px dot is now the word *New* or *Failed*, in every turn 16 frame that had it. `agent-conversations.md` §4. No new colours.
+4. **New `amendments/2026-12-26-conversations-and-part-a-prose.md`.** It includes the FR-CONV-9 sentence that UXR-Q26.5 needs.
+5. **Found while closing the list:** `20f` and `21e` were marked Proposed in (36) but never put to CJ. They are 43-4 and 43-5.
+6. **Proposed:** 43-1 to 43-3, on sharing.
+
+## 2026-12-26 (42) — CJ's answers to (41), and three corrections
+
+1. **41-1 to 41-8 accepted.** Turns 28–30 say so. The `ux-design.md` edits are in the new `amendments/2026-12-26-run-and-changes-prose.md`.
+2. ***last seen 2h ago* removed** from the review card (`26c.3`). It had no source.
+3. ***Sign out* kept** on the reviewer's list (`26e.3`, `26e.4`). Its source is FR-X-9 and §2 *Reviews waiting*, now noted beside it.
+4. **No edit pencil on other people's comments**, in `4a`–`4f`, `5a`, `5b`, `5d`, `13h`, `16c` and `16d`. `4a` and `4b` also offered *Delete comment* on someone else's comment; that is gone too (J10).
+5. **`state.md`'s current status** was brought up to date in (41) and says (42) now.
+
+## 2026-12-26 (41) — The run card, deciding changes, and what *Address all* delivers
+
+Sources: `../ux-design.md` §2, J1, J4, J7, J13 (main @ `55e3d6c`), `docs/decision-read-visual-refresh-brief.md`, and the shipped cards. Turns 28–30 are new; no earlier turn changes.
+
+1. **Turn 28, the run card.** Every state of an ordinary run, the permission block with all its answers, and the endings. New spec `agent-run-card.md`. Finishes `1d`.
+2. ***Checking decisions*.** One ordinary feed line per document, in running, finished, stopped and failed runs. Answers the decision-read brief.
+3. **Turn 29, deciding changes.** The window on a change, the toolbar group with *Bulk* and its overflow, one-by-one review, every state of the delivery card, and changes as a list (P2). New spec `deciding-changes.md`. Finishes `1e` and `1f`.
+4. **Turn 30, what comes back from *Address all*.** Grouped by comment, with defended comments kept apart, and an interrupted run.
+5. **Corrected in `timeline-rail.md`:** the delivery card says `Agent`, not `Claude`, and no longer lists `no files added`. `3a` still shows both.
+6. **Two new values:** the hover tints of Accept `#DDEBE1` and Reject `#F1E1DD`, in `tokens.md`.
+7. **Proposed:** 41-1 to 41-8, each with a recommendation, in `open-conflicts.md`.
+
+## 2026-12-26 (40) — CJ's answers to (39)
+
+CJ accepted all eight recommendations, 39-1 to 39-8. No drawing changes shape.
+
+1. **Marked accepted:** *Save As…* on the comment (`24g`), the stage report's buttons (`25b`), review wording without *merge* (`26c.5`, `26d.4`), no review without a reviewer (`26a`), a review that can't start (`26c.4`), the reviewer's Windows menus, empty list and 10-second *New* mark (`26e`, `26f.4`), and all of turn 27.
+2. **Turn 16 is ratified** except what `agent-conversations.md` marks Proposed (39-8).
+3. **New `amendments/2026-12-26-part-d-prose.md`:** the exact `ux-design.md` edits these answers need, to be applied in the repository.
+4. **Still open:** UXR-Q26.1 to .9, 38-1, 38-3, and the (36) questions. Those were not part of this answer. `25c.4` still waits on UXR-Q12.
+
+## 2026-12-26 (39) — Part D: asking an agent by name, agent reviews, reviewing with others
+
+The owner's brief of 2026-12-26, Part D, and three corrections to (38). Sources: `../ux-design.md` J3 to J6, J9 and §2 (main @ `55e3d6c`; unchanged since (38)), and `docs/mention-dispatch-visual-refresh-brief.md`.
+
+**Corrections to (38)**
+
+1. **#323, the last item.** `state.md` listed three display modes. `displayMode` now has four: All, Simple, None and Original.
+2. **`16j.3`, sending while a summary is prepared.** (38) let the message go while the summary carried on, but preparing takes the project's one run slot, so the message would have waited behind it. Sending now cancels the summary, and the slot says so. New `16j.7`: the summary itself waiting behind a run. Still Proposed (UXR-Q26.4).
+3. **Question 38-2 is removed.** §2 already says nothing extra is shown while a conversation continues. The status popover (`16g.4`) no longer says *Continuing* either.
+
+**New**
+
+4. **Turn 24, asking an agent by name.** The `@` list in all four boxes that post a comment, its other states, every line §2 puts under a post, `Address with AI` as the shortcut, replies during a run, a second delivery, and untitled documents. The brief's rule that a post on an untitled document only asks for a save is older than D40; §2 is followed. `comments.md` *Asking an agent by name*.
+5. **Turn 25, an agent's review.** Progress card, stage report, findings as comments, severity marks beside the change bar, the Findings filter. New spec `agent-review.md`. Finishes `1g`.
+6. **Turn 26, reviewing with other people.** Start review with its set-up steps, the 36px review bar, the review card, completing and ending, the reviewer's arrival, window, comment outcomes and review-level messages. New spec `review-with-others.md`. Finishes `1i`, `1j`, `1k`.
+7. **Turn 27, Clone from GitHub while it runs.** In the existing status band. Proposed. *(Accepted in (40).)*
+8. **No new colour.** Severity uses the existing danger, amber and secondary inks; ratios are in `agent-review.md`.
+9. **Questions** 39-1 to 39-8 in `open-conflicts.md`, each with a recommendation. 39-3 matters most for the words: J5 itself says *merging* and *merged*.
+
+## 2026-12-26 (38) — Part C: agent conversations against the approved requirements
+
+The owner's brief of 2026-12-26, Part C, working through `docs/conversations-visual-refresh-brief.md`. Sources: FR-CONV-1 to 10, D4, D15, D30, D34 and D35 as amended, `../ux-design.md` J2 and §2 *Conversation states* (main @ `d66e7c8`). New and redrawn frames are on Windows and macOS, light and dark; second views at 900px and `16g.16` are one light and one dark, and `16b.5` is Windows only.
+
+1. **Status.** "Not implementable" is gone. `agent-conversations.md` opens with what is decided and what is Proposed. Every citation of the old draft now names FR-CONV; `16i` keeps the draft's numbers as the record.
+2. **Workshop list.** `16a.5` empty, `16a.6` long (900px, scrolled to the end), `16a.7` open tabs with unsaved text and no disclosure line. The selected row is the same on both platforms (`16k.2` corrected).
+3. **Menu.** `16b.2` macOS View, `16b.3` Windows File (it has no View menu), both *Open Workshop*; `16b.5` where it lands; `16b.6` no project open. Proposed.
+4. **Runs that skip the composer.** `16e.15` for a comment or reply that names an agent, `16e.16` for `Address all…`. Both show the summary still waiting.
+5. **History status.** `16g.3` is two lines, Sharing and Session; `16g.4` is one popover for both. *Saved on this computer* is now *Saved on this computer only*; *Newer turns arrived* is now *Next message starts fresh*. *Reviewers never see it* is replaced: reviews leave history out unless the author chooses to share it. All 20 older headers follow.
+6. **Errors.** `16g.7` is only for an accepted summary that cannot fit; a long history is shortened and disclosed. *Choose turns to carry…* and *Continue from a summary…* are withdrawn for *Shorten the summary…* (`16g.11`) and *Start without it*; `16g.16` is the marker. `16g.8` shows the unreadable and could-not-start errors in place (`16g.10` is folded in). `16k.8` redrawn.
+7. **Earlier chat.** `16j.3` preparing, `16j.6` failed.
+8. **Documents and conversations.** `16l.4` is *Document not available* and adds recovered and unsupported; `16l.6` shows one opened.
+9. **`16h`** now lists UXR-Q26.1 to .9 and three new questions, each with a recommendation. The older Decisions 1 to 3 are in (27) to (30) below.
+10. **Copy.** `16a.1`'s draft card no longer says a summary is being prepared. Sample chat that said "review-branch mirror" says "review copy". One `Display: All markup` label (37) missed, in the old `16b.2`, is gone.
+11. **#323, the rest.** `recovered-document.md` and `authoring-shell.md` each had a line naming Save As as the only way into the project; both corrected.
+12. **Corrections to (37).** Its changes were tagged (36) in the specs and in `9g`; they now say (37). Question 37-1 is removed (J10 Phase A answers it). Items 3 and 5 of that entry carry correction notes.
+13. **Correction to (36).** In turns 17–23 the active document in the Windows light rail was drawn in the macOS solid indigo. It now uses the Windows tint and inset line that `platform-variants.md` gives. Specs were right; no value changes.
+
 ## 2026-12-26 (37) — Part B: what was out of date, and fixes to (36)
 
 The owner's brief of 2026-12-26, Part B. It corrects drawings and specs that no longer match `../ux-design.md` (main @ `d66e7c8`), and the four faults the (36) import found (williacj/emend#362).
 
 1. **B1, `Ask agent` on an untitled document is present.** `9g` now draws `Comment · Quote to chat · Ask agent` before and after the document is in the project. Choosing it saves the document as `Untitled.md` first, with no dialog (D40, FR-ED-10, J12 Phase G). The `9g` notes, `authoring-shell.md` *Selection popover*, `recovered-document.md` and the README's *Pathless selection* say so. Every statement that Save As is the only way an untitled document enters the project is revised, including the drawn over-cap notice (`9e`), which now reads *Saving it into the project is the only way to keep it: use Save As…, or ask the agent about it, which saves it as Untitled.md.* The (19) rule that `Ask agent` waits for Save As is withdrawn.
 2. **B2, four display modes.** `authoring-shell.md`'s status-bar line lists **All / Simple / None / Original**; the mocks' 14 `Display: all markup ▾` labels read `Display: All ▾`.
-3. **B3, Enter sends.** Every composer hint that named Ctrl+Enter or ⌘⏎ for sending now reads `Enter to send` (Windows) or `↩ to send` (macOS), 39 places in the mock; `timeline-rail.md` and `platform-variants.md` say Enter sends and Shift+Enter starts a new line. Two other uses of ⌘⏎ are not about sending and are unchanged: saving an edited comment (`comments.md` *Editing state*) and Accept in 1-by-1 triage. Whether the comment edit should follow Enter is question 37-1.
+3. **B3, Enter sends.** Every composer hint that named Ctrl+Enter or ⌘⏎ for sending now reads `Enter to send` (Windows) or `↩ to send` (macOS), 39 places in the mock; `timeline-rail.md` and `platform-variants.md` say Enter sends and Shift+Enter starts a new line. Two other uses of ⌘⏎ are not about sending and are unchanged: saving an edited comment (`comments.md` *Editing state*) and Accept in 1-by-1 triage. *(Corrected in (38): this was listed as question 37-1, but J10 Phase A already answers it: ⌘⏎ or Ctrl+Enter saves an edited comment.)*
 4. **Fixes to (36).** The *Seven findings* paragraph of `open-conflicts.md`, dropped by (36)'s revision, is restored under its own heading. The (36) questions' intro no longer says every item is Proposed. The 17 note headings that showed raw `<span …>` markup around their status tag render the tag. The turn 19 note gives the *+ Comment on document* button 11.5px, as the spec and drawings do.
-5. **#323.** Taken to be these three contradictions (B1–B3); this design session could not open the issue itself.
+5. **#323.** *(Corrected in (38).)* Its three items are separate conversations (turn 16, done in (38)), `Ask agent` on an untitled document (B1, except two lines fixed in (38)) and the four display modes (B2). B3 comes from #321, question 19, not from #323.
 
 ## 2026-12-26 (36) — Part A: seven new surfaces
 

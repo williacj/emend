@@ -230,7 +230,7 @@ So the reader loses the reason before they lose what Emend attempted, and loses 
 - **The bounded FR-X-11 deadline's duration.** Behavior, and unstated in J9; nothing here draws a countdown, and nothing may.
 - **Whether `Recent` rows pre-mark projects as open elsewhere.** J9 rules they do not (UXR-Q8) — drawn accordingly in `13a`/`13b`, where every Recent row is plain.
 - **The arriving instance.** FR-X-12 makes it ordinary; it has no states of its own and nothing in this turn describes it.
-- **Clone-from-GitHub progress.** J9 routes a completed clone through the same four outcomes and surfaces no git machinery; the clone's own progress presentation is not drawn here and must not be derived from these options.
+- **(50) Clone-from-GitHub:** choosing what and where is `37c`, its progress `27a`/`27b`. As first recorded: J9 routes a completed clone through the same four outcomes and surfaces no git machinery; the clone's own progress presentation is not drawn here and must not be derived from these options.
 - **(17) UXR-Q13’s branches are ruled and drawn** in `4c`–`4g` (no-comments column, per-window collapse, composer in expanded Timeline, comment-card run link).
 - **The lifted shell context in `13c` / `13d` / `13h` is context, not specification.** Frame, project rail (236px), project-home strip, tab strip, toolbar, canvas, status bar, comments column and timeline (372px, with its `TIMELINE` header row and the five facet pills `All · Chat · Comments · Changes · Findings`) are drawn to `authoring-shell.md`, `timeline-rail.md` and `comments.md` and are shown at reduced detail so the band reads at study width; where they disagree, **those specs win** — this file adds nothing to them. What binds from these options is the **band** and, in `13h`, the **destination**.
 - **The in-flight agent run card's own appearance.** The `Agent · working` card in `13c` and `13h` is **illustrative context**, lifted the way the 12-series lifts platform chrome. In-flight run presentation is a recorded gap in `state.md` and binds in `../ux-design.md` J2 / #1391. What binds from `13h` is the **destination** — the reveal geometry, the focus target and the ring — not the card's dot, elapsed time, body or `[Stop]` treatment. The taller-than-viewport card in `13h.3` is padded with illustrative body text for that reason alone.
@@ -251,3 +251,17 @@ So the reader loses the reason before they lose what Emend attempted, and loses 
 | 8 | **Whether to narrow the backend reason taxonomy** instead of broadening the copy — the existing taxonomy was retained. | **Ruled 2026-09-14** | §7b |
 
 **Binding appearance:** the band's adoption and geometry, the 46px one-line height, the welcome and workshop placements, hierarchy and action order, the platform button treatment and all five control states including the retry-pending ring, the polite atomic live region, no-focus-on-appearance, the clipping order, and `[Show the run]`'s reveal geometry, focus target and ring.
+
+---
+
+## Clone from GitHub while it runs (`27a`, `27b`, refresh (39); accepted, CJ 2026-12-26, 39-7)
+
+J9 sends a finished clone through the same outcomes as any other open and gives no words for the wait. The band above is used unchanged: one line, 46px, no spinner, no bar, no colour.
+
+- **Running:** `Getting partner-playbook from GitHub…` in body ink, then `This can take a few minutes. 42 MB so far.` in secondary ink, `Cancel`, `✕`. The amount updates about once a second. It is announced when it starts and when it ends, not in between.
+- **`✕`** hides the line; it returns with the outcome, as it does for an ordinary open. **`Cancel`** stops and removes what was fetched, and the band clears.
+- **Then** the ordinary `Opening partner-playbook…`.
+- **Failed:** `Emend couldn’t get partner-playbook from GitHub.` then the reason in secondary ink, `Try again`.
+- *Clone* stays in the menu item and the welcome button only.
+- From a window that has a project, work goes on underneath and the project opens in its own window (FR-X-10).
+- **(50)** Choosing what to clone and where to put it is `37c`, `first-launch.md`.

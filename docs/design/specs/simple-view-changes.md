@@ -1,5 +1,7 @@
 # Changes in the Simple view — change bars
 
+**(41)** The popover in `18b` is now the window in `deciding-changes.md` (`29a`), 344px.
+
 Mocks: `18a` (in the window), `18b` (states), refresh (36). FR-ED-4 **Display: Simple** shows the final text. A pending change is marked only by a bar in the left margin.
 
 ## The bar

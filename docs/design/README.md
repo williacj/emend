@@ -12,9 +12,86 @@ Read `specs/` for the implementable detail. Each spec file covers one surface an
 
 Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md` wins. Where they disagree on **appearance**, the hi-fi mocks win. Where they disagree about the *same* thing, or a mock implies behavior `ux-design.md` does not record, **raise it with CJ** — neither document is amended by the reader (`CLAUDE.md`, "Reading `docs/design/`").
 
-## Current status (37)
+## Current status (53)
 
-**Refresh (37) is current: Part B of the owner's brief of 2026-12-26.** `Ask agent` is present on an untitled document and saves it first as `Untitled.md` (`9g`); Save As is no longer described as the only way in. The status bar names all four display modes. Composer hints say Enter sends. Four faults in (36) are fixed. See `CHANGELOG.md` (37).
+**Refresh (53): CJ accepted 52-1.** No design question is open for CJ. The `ux-design.md` edits are in `amendments/2026-12-26-close-freeze-prose.md`. No drawing changes.
+
+## Status (52)
+
+**Refresh (52).** Turn `43`: a saved document while its window is closing (UXR-Q14.7), in `recovered-document.md`. Notes that still called J15 unratified, and others the repository’s journal listed, are corrected. One question for CJ: 52-1.
+
+## Status (51)
+
+**Refresh (51): CJ accepted 50-1 to 50-14.** No design question is open for CJ. The `ux-design.md` edits are in `amendments/2026-12-26-first-launch-settings-prose.md`. No drawing changes.
+
+## Status (50)
+
+**Refresh (50): everything that was still to draw.** CJ accepted 49-1 to 49-3. Turn `37`: the welcome screen and cloning. `38`: a project opening, the writing partner’s menu, the draft-created card (`first-launch.md`). `39`: Settings (`settings.md`). `40`: the rest of reviews (`review-with-others.md`). `41`: the small states. `42`: the last frames of agent conversations. Questions for CJ: 50-1 to 50-14.
+
+## Status (49)
+
+**Refresh (49).** CJ accepted 48-1 to 48-3 and UXR-Q24. Turn `35`: *Missing on disk*, its two questions on saving and closing, and the line-endings notice. Turn `36`: Compare. Both in `document-integrity.md`. Three questions for CJ: 49-1 to 49-3.
+
+## Status (48)
+
+**Refresh (48).** Turn `33`: the crash screen when an untitled document was open, as `docs/j15-reload-untitled-visual-refresh-brief.md` asks (`render-failure-fallback.md`). Turn `34`: a reviewer's suggestion on the author's side, from *Apply* to decided, and re-anchoring any comment whose words are gone (`comments.md`). Three questions for CJ: 48-1 to 48-3.
+
+## Status (47)
+
+**Refresh (47): CJ ratified J11, dismissing a comment.** Turn 32 now rests on a ratified journey. The `ux-design.md` edits are in `amendments/2026-12-26-dismissal-prose.md`. No drawing changes.
+
+## Status (46)
+
+**Refresh (46): the last two answers.** 45-1 is accepted. For 20-2 CJ chose that restoring a deleted document brings back its comments, pending changes and conversation; the dialog may say so only once #365 makes it true. No design question is open for CJ.
+
+## Status (45)
+
+**Refresh (45): a dismissed comment (UXR-Q12, accepted).** New turn `32`: the margin mark, the card with its note and *Reopen*, the reopened card, the hidden-threads wording and the folded Timeline line (`comments.md` *Dismissed and reopened*). `21b` and `21c` now carry *Open Workshop*. Open: 45-1, and 20-2, which waits on #365.
+
+## Status (44)
+
+**Refresh (44): CJ accepted 43-1 to 43-5.** `20f` gains *Try again*; the tags and specs say accepted, and the amendment file includes them. Open: 20-2 (the Architect) and UXR-Q12.
+
+## Status (43)
+
+**Refresh (43): CJ accepted every recommendation that was still open.** That settles turn 16 (UXR-Q26, 38-1, 38-3) and turns 17 to 23 (17-4, 19-1, 19-3, 20-3, 20-4, 21-1, 22-3, 23-2). New turn `31` draws *Share conversations…* and replaces the unseen dot with the words *New* and *Failed*, redrawn through turn 16. Edits for `ux-design.md` and FR-CONV-9 are in `amendments/2026-12-26-conversations-and-part-a-prose.md`. 43-1 to 43-5 were accepted in (44).
+
+## Status (42)
+
+**Refresh (42): CJ accepted 41-1 to 41-8, and three corrections.** The review card no longer says *last seen*; *Sign out* stays, with its source recorded; no frame shows an edit pencil or *Delete* on another person's comment. The `ux-design.md` edits are in `amendments/2026-12-26-run-and-changes-prose.md`.
+
+## Status (41)
+
+**Refresh (41): the agent's run card, deciding changes, and what *Address all* delivers.** New turns, on Windows and macOS, light and dark:
+
+- `28` the run card: working, waiting, permission, *Checking decisions*, and every ending (`agent-run-card.md`).
+- `29` deciding changes: the window on a change, the toolbar group, one by one, the delivery card's states, changes as a list (`deciding-changes.md`).
+- `30` what comes back from *Address all*, grouped by comment, and an interrupted run (`deciding-changes.md`).
+
+CJ accepted all eight proposals in (42).
+
+## Status (40)
+
+**Refresh (40) is current: CJ accepted every (39) recommendation on 2026-12-26.** Turn 27 is no longer Proposed, turn 16 is ratified except what `specs/agent-conversations.md` marks Proposed, and the notes in turns 24–27 say ACCEPTED. Nothing is redrawn. The matching edits to `ux-design.md` are written out in `amendments/2026-12-26-part-d-prose.md` and still have to be applied in the repository. Still open: UXR-Q26, 38-1, 38-3, and the (36) questions listed in `open-conflicts.md`.
+
+## Status (39)
+
+**Refresh (39): Part D, the last part of the owner's brief of 2026-12-26.** New turns, on Windows and macOS, light and dark:
+
+- `24` asking an agent by name in a comment: the `@` list and the line under every post (`comments.md`).
+- `25` an agent's review: progress and report cards, findings in the margin (`agent-review.md`).
+- `26` reviewing with other people: Start review, the review bar, completing, and the reviewer's window (`review-with-others.md`).
+- `27` Clone from GitHub while it runs (`project-open-status.md`).
+
+It also corrects (38): sending while a summary is prepared (`16j.3`), question 38-2, and `displayMode` in `state.md`, the last item of #323. Questions are in `open-conflicts.md` *Questions (39)*. See `CHANGELOG.md` (39).
+
+## Status (38)
+
+**Refresh (38): Part C of the owner's brief of 2026-12-26.** Turn 16 (agent conversations) is redrawn against the approved requirements and is **buildable except where a frame is tagged PROPOSED**; `specs/agent-conversations.md` opens with the split. New: empty and long Workshop lists, the Windows menu route, two-line history status, the summary-can't-fit error, preparing and failed states for earlier chat, and recovered and unsupported documents. Four corrections to (37), and the active row in the Windows rails of turns 17–23. Questions are in `open-conflicts.md` *Questions for the owner (38)*. See `CHANGELOG.md` (38).
+
+## Status (37)
+
+**Refresh (37): Part B of the owner's brief of 2026-12-26.** `Ask agent` is present on an untitled document and saves it first as `Untitled.md` (`9g`); Save As is no longer described as the only way in. The status bar names all four display modes. Composer hints say Enter sends. Four faults in (36) are fixed. See `CHANGELOG.md` (37).
 
 ## Status (36)
 
@@ -148,15 +225,29 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/render-failure-fallback.md` | **The render-failure fallback (#2130 / J15)** — one terminal whole-window state: outer platform frame only, the four copy rows, focus and the single announcement, the one `[Reload window]` control and its pending / failed treatments, **native close (§5a)**, and the ruled absences. |
 | `specs/project-open-status.md` | **Project-open progress and outcomes (#1752 / J9 / FR-X-11)**: the shared status region on welcome, authoring and workshop; the band **adopted, not replaced**; welcome placement, hierarchy and action order; control states, announcements and clipping. **§11: all eight J9 dispositions ratified into the repo on 2026-09-14; item 1 reversed by CJ 2026-10-01, with its repo prose pending at export and applied by issue #2531.** |
 | `amendments/j9-project-open-status-prose.md` | History of the #1752 prose alignment. §1 and §6’s facet rule are in the repo; **§3 is superseded** by `2026-10-01-pending-prose.md` §A. |
+| `amendments/2026-12-26-close-freeze-prose.md` | **(53) To apply:** `ux-design.md` edits for 52-1 and UXR-Q14.7. |
+| `amendments/2026-12-26-first-launch-settings-prose.md` | **(51) To apply:** `ux-design.md` edits for 50-1 to 50-14. |
+| `amendments/2026-12-26-integrity-prose.md` | **(50) To apply:** `ux-design.md` edits for 49-1 to 49-3. |
+| `amendments/2026-12-26-crash-and-suggestion-prose.md` | **(49) To apply:** `ux-design.md` edits for 48-1 to 48-3 and UXR-Q24. |
+| `amendments/2026-12-26-dismissal-prose.md` | **(45) To apply:** `ux-design.md` edits for UXR-Q12 and J11's ratification. |
+| `amendments/2026-12-26-conversations-and-part-a-prose.md` | **(43) To apply:** `ux-design.md` edits for UXR-Q26, (38) and (36), and the FR-CONV-9 change, which needs its own spec card. |
+| `amendments/2026-12-26-run-and-changes-prose.md` | **(42) To apply:** `ux-design.md` edits for 41-1 to 41-8. |
+| `amendments/2026-12-26-part-d-prose.md` | **(40) To apply:** exact `ux-design.md` edits for the accepted answers 39-1 to 39-8. |
 | `amendments/2026-10-01-pending-prose.md` | **(20) Exact J9 replacements and site-by-site untitled-comment edits** for the two repo alignments pending at export and applied by issue #2531. |
-| `specs/agent-conversations.md` | **(30) Proposed** — Workshop entry and list, per-document Timeline header, Elsewhere row, summary handoff, cross-document links, history status and migration notices (`16a`–`16i`). Not implementable until PR #2692's amendments land. |
+| `specs/agent-conversations.md` | **(38)** Workshop entry and list, per-document Timeline header, runs elsewhere, summary handoff, cross-document links, history status and errors, migration, documents and their conversations (`16a`–`16l`). Buildable except the parts it marks Proposed. |
 | `amendments/j2-j13-agent-conversations.md` | **(30) Proposed J2 / J13 (and consequential J7) prose** for CJ, not applied. |
 | `specs/voice.md` | **(22) Voice surfaces**, and **(24) `14g`** retryable-error hover, pressed and focus cues (§1a) — the shared mic chip (light + dark), collapsed-host fit at 900/1000px, Voice Settings, comment-composer and Timeline provisional text, editor multiline ghost, error routes, the 55% freeze, shipped copy and the parity list against `docs/alignment-voice/`. |
 | `specs/formatted-view.md` | **(36)** Rich text code, task lists, tables, images and links (`17a`–`17f`). |
 | `specs/simple-view-changes.md` | **(36)** Change bars in Display: Simple (`18a`/`18b`). |
 | `specs/document-rename-delete.md` | **(36)** Rename in place and delete to the system bin (`20a`–`20f`). |
 | `specs/status-lines.md` | **(36)** Automatic-history line, older-version line, quiet run card (`22a`–`22c`). |
+| `specs/first-launch.md` | **(50)** Welcome, cloning, the project-opened card, the writing partner’s menu, the draft-created card (`37a`–`38d`). |
+| `specs/settings.md` | **(50)** Settings other than Voice (`39a`–`39d`). |
 | `specs/welcome-recent.md` | **(36)** The welcome Recent list (`23a`–`23d`). |
+| `specs/agent-review.md` | **(39)** An agent’s review: progress and report cards, severity, findings (`25a`–`25d`). |
+| `specs/review-with-others.md` | **(39)** Start review, the review bar and card, completing and ending, the reviewer’s window (`26a`–`26h`). |
+| `specs/agent-run-card.md` | **(41)** The ordinary run card: feed, permission, endings (`28a`–`28d`). |
+| `specs/deciding-changes.md` | **(41)** The window on a change, toolbar group, one by one, delivery cards, *Address all* results (`29a`–`30c`). |
 | `specs/state.md` | State variables and open questions. |
 | `mocks/` | The `.dc.html` design files + `support.js` runtime. Open any `.dc.html` in a browser. **(31)** `Emend App Icon.dc.html` shows the icon masters at size. |
 | `icons/` | **(31)** The Emend app icon: `emend-macos-1024.svg`/`.png` (a, macOS master, grid and mask drawn in), `emend-glyph.svg` + `emend-glyph-32.png` (b, unpadded), `emend-glyph-16.svg`/`.png` (b, pixel-snapped). The repo builds `src-tauri/icons/` from these. |
@@ -166,7 +257,7 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 
 ## Fidelity
 
-- `mocks/Emend Authoring Shell.dc.html` (options `3a`–`3d`, `4a`–`4g`, `5a`–`5d`, `6a`, `6b`, `6c`, `9a`–`9h`, `10a`–`10c`, `11a`–`11c`, `12a`–`12f`, `13a`–`13h`, `14a`–`14g`, `15a`–`15d`, `16a`–`16k`, `17a`–`23d`) — **high fidelity** (turn 16 is a proposal; its run cards are illustrative). Colors, type, spacing, radii and shadows are final; recreate pixel-accurately.
+- `mocks/Emend Authoring Shell.dc.html` (options `3a`–`3d`, `4a`–`4g`, `5a`–`5d`, `6a`, `6b`, `6c`, `9a`–`9h`, `10a`–`10c`, `11a`–`11c`, `12a`–`12f`, `13a`–`13h`, `14a`–`14g`, `15a`–`15d`, `16a`–`16l`, `17a`–`27b`) — **high fidelity** (frames tagged PROPOSED wait on the owner; turn 16’s run cards are illustrative). Colors, type, spacing, radii and shadows are final; recreate pixel-accurately.
 - `mocks/Emend Wireframes.dc.html` (options `1a`–`1n`) — **low fidelity.** Layout, hierarchy and flow only; style from the hi-fi specs. `1n` frame 4 is the **only** drawing of the FR-ED-7 Compare destination, and stays a recorded gap at hi-fi.
 
 Each mock option carries a visible id badge (`3a`, `4b`, …). Use those ids when discussing screens.
@@ -201,11 +292,11 @@ Options `13a` (Windows welcome), `13b` (macOS welcome), `13c` (Windows authoring
 
 **All eight J9 §11 items were ratified into `docs/ux-design.md` on 2026-09-14.** CJ reversed the in-flight `✕` ruling on 2026-10-01; that one repo prose change was pending at export and is applied by issue #2531; see `amendments/2026-10-01-pending-prose.md` §A. The seven detail strings, close-refusal behavior, one-line failure and retained reason taxonomy are already binding in the repo.
 
-## Render-failure fallback (#2130 / J15 / UXR-Q23)
+## Render-failure fallback (#2130 / J15 / UXR-Q24)
 
 Options `12a` (Windows hero), `12b` (macOS hero), `12c`/`12d` (the six-state studies, wrapping two-up at 1368px), `12e` (mount transition and rationale) and `12f` (native close), with `specs/render-failure-fallback.md`, draw the one terminal whole-window state: only the outer platform frame survives, the body is `#EDEAE3` rather than the paper canvas, and `[Reload window]` is the sole control.
 
-**Status.** §2 *Render-failure fallback states* and **J15** are **proposed at the DH-7 gate, not ratified** — this folder claims appearance authority only. Two questions raised by the independent review of PR #2301 are **recorded in J15**, not open: the **narrow Principle 3 / J7 exception** (live agent activity, permission controls and `[Stop]` unavailable until a successful reload) and **native close** (§5a / `12f`). Both `12f` refusal strings are **adopted in §2**, so every string in turn 12 is §2 verbatim.
+**Status.** §2 *Render-failure fallback states* and **J15** are **ratified by CJ 2026-12-26** (UXR-Q24). This folder claims appearance authority only. Two questions from the independent review are **recorded in J15**, not open: the **narrow Principle 3 / J7 exception** (live agent activity, permission controls and `[Stop]` unavailable until a successful reload) and **native close** (§5a / `12f`). Both `12f` refusal strings are **adopted in §2**, so every string in turn 12 is §2 verbatim.
 
 ## Project rail — Documents / Skills (#1720)
 
@@ -260,7 +351,7 @@ The lede lives in the heading rather than stacked beneath an identical one — t
 
 **Reload's two honest states are drawn.** In progress: `aria-busy`, actions dimmed but not removed, a quiet `Reloading…`, and nothing announced on entry. After the swap but before the recovery write lands, the document is genuinely unsaved and says so with the **ordinary tab dot** plus `Reloaded from disk · not saved yet` — **no new badge**, because a state that is simply "dirty" must not dilute the dot. On failure the bar stays amber and gains a Reject-family line with the real reason, and the heading becomes the honest one: *"The version from disk is here, but it isn't saved."*
 
-**Distinct from Missing-on-disk by copy and actions, never by colour.** Changed-on-disk has a disk version to reckon with; Missing-on-disk has none, and offers `Keep editing` / `Save As…` / `Close…` plus a persistent tab status. **Missing-on-disk itself is still undrawn** and must not be derived from these options.
+**Distinct from Missing-on-disk by copy and actions, never by colour.** Changed-on-disk has a disk version to reckon with; Missing-on-disk has none, and offers `Keep editing` / `Save As…` / `Close…` plus a persistent tab status. **(49)** Missing-on-disk is drawn in `35a`–`35c`; don’t derive it from these options.
 
 **The failure action set is ruled.** `Try again` (primary) · `Save As…` · `Compare` (CJ, 2026-08-28). `Keep mine` is **omitted** — after a Reload the buffer already holds the disk version, so the label is ambiguous or a no-op — and `Save As…` is **included** as the safe escape for what is then the only unsaved copy.
 
@@ -280,7 +371,7 @@ Their behavior is **J10 — "Correct your own comment (revise or withdraw)"** (e
 
 - **J10 child-first Delete** (`5d`, `specs/comments.md`). A live descendant keeps `Delete comment` present but inert with `Delete replies first.` — no link, no confirmation, no owner moderation. The cascade confirmation and “replies will remain” are gone; a placeholder with a live reply is now only the late-offline-reply convergence state.
 - **Collapsed Timeline** (`4c`–`4g`). The 400px column keeps its width; refresh (17) used `Comments are available after Save As` for untitled documents, **superseded by refresh (20)**, which uses `No comments in this document` after a successful empty load for either document kind; collapse persists per window; the composer, provider switcher and mic live only in expanded Timeline; a comment-card run gets `Show the run` plus `Unsaved text sent with this run` only when text was sent; a run started elsewhere expands Timeline, keeps a facet that shows it or else selects `All`, and focuses its owning card. Permission attention stays a badge.
-- **Pathless selection** (`9g`). **(36)** `Comment` · `Quote to chat` · `Ask agent`, before and after the document is in the project. `Ask agent` saves an untitled document first as `Untitled.md`, with no dialog (D40, J12 Phase G); Save As is no longer the only way in. An untitled document with comments: `9g.7`/`9g.8`.
+- **Pathless selection** (`9g`). **(37)** `Comment` · `Quote to chat` · `Ask agent`, before and after the document is in the project. `Ask agent` saves an untitled document first as `Untitled.md`, with no dialog (D40, J12 Phase G); Save As is no longer the only way in. An untitled document with comments: `9g.7`/`9g.8`.
 - **Editor mic** (`3c`, `3d`). Fixed 28×26 chip, state carried by fill, glyph and accessible name; measured overflow keeps one row.
 - **D27 recovery** (`9h`). Former path in the italic label and title bar, a neutral explanatory notice, no active rail row — distinct from the clean refusal and the omission-only session.
 
