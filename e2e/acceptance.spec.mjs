@@ -4298,6 +4298,273 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     );
   });
 
+  test("rich text shows each list item's bullet or written number without moving its text (#294)", async ({
+    page,
+  }) => {
+    const raw = [
+      "plain anchor",
+      "",
+      "- dash item",
+      "* star item",
+      "",
+      "+ plus item",
+      "",
+      "7. seven item",
+      "7. seven again",
+      "",
+      "- parent item",
+      "  1. child item",
+      "     - grandchild item",
+      "",
+      "1999. year item",
+      "",
+      "123456789. long item",
+      "",
+      "```",
+      "- fenced line",
+      "```",
+      "",
+      "> 10. quoted number",
+      "> 987654321. quoted long",
+      "",
+      "- > 123456789. mixed item",
+      "",
+      "- > quote in item",
+      "  > quote goes on",
+      "",
+      "- * - + stacked bullets",
+      "",
+      "{++lead",
+      "",
+      "- added item++}",
+      "",
+    ].join("\n");
+    project = createFixtureProject(raw);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+
+    // What is drawn for each marker, and whether the scroller would clip any of it.
+    // Found and measured in one call, so a redraw cannot detach a marker in between.
+    const drawn = () =>
+      editor.evaluate((content) =>
+        Array.from(content.querySelectorAll(".cm-listMarker"), (marker) => {
+          const style = getComputedStyle(marker, "::before");
+          const line = marker.closest(".cm-line");
+          const clip = marker.closest(".cm-scroller").getBoundingClientRect().left;
+          const textLeft = marker.getBoundingClientRect().left;
+          const reach = Number.parseFloat(style.width) + Number.parseFloat(style.marginRight);
+          // The quote bar is the line's border, or is redrawn by `::after` further left.
+          const bar = getComputedStyle(line, "::after");
+          const border = Number.parseFloat(getComputedStyle(line).borderLeftWidth);
+          const redrawn = bar.content !== "none";
+          const barLeft = !line.classList.contains("cm-blockquoteLine")
+            ? null
+            : line.getBoundingClientRect().left
+              + (redrawn ? border + Number.parseFloat(bar.left) : 0);
+          const barRight = barLeft === null
+            ? clip
+            : barLeft + (redrawn ? Number.parseFloat(bar.borderLeftWidth) : border);
+          return {
+            text: line.textContent,
+            shown: style.display === "none" ? null : marker.getAttribute("data-marker"),
+            unclipped: textLeft - reach >= clip,
+            clearOfQuoteBar: textLeft - reach >= barRight,
+            quoteBarUnclipped: barLeft === null || barLeft >= clip,
+            textLeft,
+            lineStart: line.getBoundingClientRect().left
+              + Number.parseFloat(getComputedStyle(line).paddingLeft),
+          };
+        }),
+      );
+
+    for (const width of [1400, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(async () => (await drawn()).map((marker) => marker.shown)).toEqual(
+        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "123456789.", "10.", "987654321.", "• 123456789.", "•", "• • • •", "•"],
+      );
+      const markers = await drawn();
+      expect(markers.filter(
+        (marker) => !marker.unclipped || !marker.clearOfQuoteBar || !marker.quoteBarUnclipped,
+      )).toEqual([]);
+      const item = (text) => markers.find((marker) => marker.text.includes(text));
+      // A marker takes no width, so an unindented item's text starts where plain text does.
+      for (const text of ["dash item", "seven item", "parent item", "year item", "long item"]) {
+        expect(Math.abs(item(text).textLeft - item(text).lineStart)).toBeLessThan(0.5);
+      }
+      expect(item("child item").textLeft).toBeGreaterThan(item("parent item").textLeft + 4);
+      expect(item("grandchild item").textLeft).toBeGreaterThan(item("child item").textLeft + 4);
+    }
+
+    await editor.locator(".cm-line").first().click();
+    await page.keyboard.press(`${mod}+a`);
+    const clipboard = await editor.evaluate((content) => {
+      const data = new DataTransfer();
+      content.dispatchEvent(
+        new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+      return data.getData("text/plain");
+    });
+    expect(clipboard).toBe(raw);
+
+    // Original view collapses the pending insertion, and its bullet goes with it.
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page
+      .getByRole("combobox", { name: "Display mode", exact: true })
+      .selectOption("Original");
+    await expect.poll(async () => (await drawn()).at(-1).shown).toBeNull();
+
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe(raw);
+  });
+
+  test("an untitled buffer shows a nine-digit list number unclipped (#294)", async ({ page }) => {
+    project = createFixtureProject("# Former file\n");
+    const recoveryPath = "untitled:1:notes.md";
+    mkdirSync(join(project.root, ".emend"), { recursive: true });
+    writeFileSync(join(project.root, ".emend", "tab-session.json"), JSON.stringify({
+      schema_version: 1,
+      tabs: [{
+        path: recoveryPath,
+        // The longest stand-in here alternates list and quote markers: `• 123456789.`.
+        unsaved_content: "- > 123456789. long item\n",
+        recovered_from: project.path,
+      }],
+      active_path: recoveryPath,
+    }));
+    await page.goto("/");
+    await page.evaluate(({ root, path }) => window.__EMEND_E2E__?.openProject(root, path), {
+      root: project.root, path: recoveryPath,
+    });
+    const editor = page.getByRole("textbox", { name: "Untitled document text" });
+
+    for (const width of [1400, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => editor.evaluate((content) => {
+        const element = content.querySelector(".cm-listMarker");
+        if (!element) return false;
+        const style = getComputedStyle(element, "::before");
+        const reach = Number.parseFloat(style.width) + Number.parseFloat(style.marginRight);
+        const clip = element.closest(".cm-scroller").getBoundingClientRect().left;
+        return element.getBoundingClientRect().left - reach >= clip;
+      })).toBe(true);
+      // The stand-in moves the text without narrowing it, so lines wrap as before: the buffer
+      // inside its own 20px of padding on each side.
+      expect(await editor.evaluate((content) => {
+        const scroller = content.closest(".cm-scroller");
+        // The scroller's own left padding is only its reach back for the stand-in.
+        const reach = Number.parseFloat(getComputedStyle(scroller).paddingLeft);
+        return content.querySelector(".cm-line").getBoundingClientRect().width
+          - (scroller.clientWidth - reach - 40);
+      })).toBeCloseTo(0, 0);
+    }
+  });
+
+  test("keys pressed at a hidden list marker edit and move as they did before it was drawn (#294)", async ({
+    page,
+  }) => {
+    const keys = [
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Enter", "Backspace",
+      "Delete",
+    ];
+    // One block per key and caret position: before the marker, and at the item's first character.
+    const scenarios = keys.flatMap((key, index) =>
+      [0, 1].map((step) => ({ key, step, name: `k${index}s${step}` })),
+    );
+    const raw = scenarios
+      .map(({ name }) => `above ${name}\n\n- item ${name}\n\nbelow ${name}\n`)
+      .join("\n");
+    project = createFixtureProject(raw);
+    // Tall enough that every block is rendered.
+    await page.setViewportSize({ width: 1400, height: 4200 });
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+
+    // Bottom up, so an edit never moves a block that has not been visited yet.
+    for (const { key, step, name } of [...scenarios].reverse()) {
+      await editor.locator(".cm-line").filter({ hasText: new RegExp(`item ${name}$`) }).click();
+      await page.keyboard.press("Home");
+      if (step === 1) await page.keyboard.press("ArrowRight");
+      await page.keyboard.press(key);
+      await page.keyboard.type("|");
+    }
+
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved().split("|").length - 1).toBe(scenarios.length);
+    // Recorded from the editor before markers were drawn; `|` is where each key left the cursor.
+    expect(project.readSaved()).toBe(
+      "above k0s0\n|\n- item k0s0\n\nbelow k0s0\n\n"
+        + "above k0s1\n|\n- item k0s1\n\nbelow k0s1\n\n"
+        + "above k1s0\n\n- item k1s0\n|\nbelow k1s0\n\n"
+        + "above k1s1\n\n- item k1s1\n|\nbelow k1s1\n\n"
+        + "above k2s0\n\n|- item k2s0\n\nbelow k2s0\n\n"
+        + "above k2s1\n\n- |item k2s1\n\nbelow k2s1\n\n"
+        + "above k3s0\n\n- i|tem k3s0\n\nbelow k3s0\n\n"
+        + "above k3s1\n\n- it|em k3s1\n\nbelow k3s1\n\n"
+        + "above k4s0\n\n|- item k4s0\n\nbelow k4s0\n\n"
+        + "above k4s1\n\n- |item k4s1\n\nbelow k4s1\n\n"
+        + "above k5s0\n\n- item k5s0|\n\nbelow k5s0\n\n"
+        + "above k5s1\n\n- item k5s1|\n\nbelow k5s1\n\n"
+        + "above k6s0\n\n- \n|item k6s0\n\nbelow k6s0\n\n"
+        + "above k6s1\n\n- i\n|tem k6s1\n\nbelow k6s1\n\n"
+        + "above k7s0\n\n|item k7s0\n\nbelow k7s0\n\n"
+        + "above k7s1\n\n- |tem k7s1\n\nbelow k7s1\n\n"
+        + "above k8s0\n\n- |tem k8s0\n\nbelow k8s0\n\n"
+        + "above k8s1\n\n- i|em k8s1\n\nbelow k8s1\n",
+    );
+
+    // A wrapped item must wrap where its text does as a paragraph, which is where it wrapped before
+    // the marker was drawn. Comparing the two keeps the offsets free of any one platform's fonts.
+    const words = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi "
+      + "omicron pi rho sigma tau upsilon";
+    const positions = async (prefix, markerCount) => {
+      await editor.evaluate((content, text) => {
+        const view = content.cmTile.root.view;
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+        view.focus();
+      }, `${prefix}${words}\n\nplain\n`);
+      await expect(editor.locator(".cm-listMarker")).toHaveCount(markerCount);
+      // Before markers were drawn a line was as wide as the canvas inside its padding, whatever
+      // the document held. The paragraph twin cannot see room taken from every document.
+      expect(await editor.evaluate((content) => {
+        const host = content.closest(".editor-shell__host");
+        const { paddingLeft, paddingRight } = getComputedStyle(host);
+        return content.querySelector(".cm-line").getBoundingClientRect().width
+          - (host.clientWidth - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight));
+      }), `line width with ${prefix || "no prefix"}`).toBeCloseTo(0, 0);
+      const seen = [];
+      for (const [start, ...pressed] of [
+        [0, "End"],
+        [prefix.length, "End"],
+        [prefix.length, "ArrowDown", "End", "Home", "ArrowUp"],
+      ]) {
+        await editor.evaluate((content, anchor) => {
+          content.cmTile.root.view.dispatch({ selection: { anchor }, scrollIntoView: true });
+        }, start);
+        for (const key of pressed) {
+          await page.keyboard.press(key);
+          const head = await editor.evaluate(
+            (content) => content.cmTile.root.view.state.selection.main.head,
+          );
+          // Home may stop before a hidden marker, which is the paragraph's offset 0.
+          seen.push(Math.max(0, head - prefix.length));
+        }
+      }
+      return seen;
+    };
+    for (const width of [760, 820, 940, 1400]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const [plain, marked] of [["", "- "], ["", "10. "], ["", "1999. "], ["> ", "> - "]]) {
+        const expected = await positions(plain, 0);
+        expect(await positions(marked, 1), `${marked}at ${width}px`).toEqual(expected);
+      }
+    }
+  });
+
   test("Markdown headings use plain body typography at every level (#2397)", async ({ page }) => {
     const raw = [
       "# Heading one",
