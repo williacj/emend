@@ -438,12 +438,14 @@ pub fn propose_changes_direct(
         summary,
         change_set_meta,
         None,
+        None,
     )
 }
 
 /// [`propose_changes_direct`] with a supplied production delivery observer. The returned notice is
 /// retained for existing driver callers, while event publication is performed by the real
 /// `McpContext::propose_changes` callback.
+#[allow(clippy::too_many_arguments)]
 pub fn propose_changes_direct_observing(
     root: PathBuf,
     doc: String,
@@ -452,6 +454,7 @@ pub fn propose_changes_direct_observing(
     summary: String,
     change_set_meta: Option<serde_json::Value>,
     supplied_observer: Option<Arc<dyn DeliveryObserver>>,
+    run_id: Option<&str>,
 ) -> Result<Option<DeliveryNotice>, CommandError> {
     let revision = textops::Revision::of(&base_content).as_str().to_string();
     let observer = Arc::new(CapturingObserver::default());
@@ -474,8 +477,11 @@ pub fn propose_changes_direct_observing(
     if let Some(meta) = change_set_meta {
         args["change_set_meta"] = meta;
     }
-    ctx.propose_changes(&args)
-        .map_err(|e| CommandError::ToolFailed(e.to_string()))?;
+    match run_id {
+        Some(id) => ctx.propose_changes_for_run(&args, id),
+        None => ctx.propose_changes(&args),
+    }
+    .map_err(|e| CommandError::ToolFailed(e.to_string()))?;
 
     Ok(observer.take())
 }

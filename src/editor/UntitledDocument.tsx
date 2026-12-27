@@ -131,6 +131,10 @@ export interface UntitledDocumentProps {
   revealMarkupAtCursor?: boolean;
   externalChangePollMs?: number;
   missing?: boolean;
+  /** See `DocumentSurface`'s own option. */
+  onChangeOutcomes?: (ids: string[], decision: Decision | null) => void;
+  /** `[Reload]` replaced the buffer with the disk's text, discarding what it held. */
+  onBufferReloaded?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onSaveStateChange?: (state: DocumentSaveState | null) => void;
   onExternalChangeSaveBlocked?: () => void;
@@ -194,6 +198,8 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   revealMarkupAtCursor = false,
   externalChangePollMs,
   missing = false,
+  onChangeOutcomes,
+  onBufferReloaded,
   onDirtyChange,
   onSaveStateChange,
   onExternalChangeSaveBlocked,
@@ -217,6 +223,8 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   const onAdoptedSavedRef = useRef(onAdoptedSaved);
   const onSaveAsAdoptedRef = useRef(onSaveAsAdopted);
   const onDirtyChangeRef = useRef(onDirtyChange);
+  const onChangeOutcomesRef = useRef(onChangeOutcomes);
+  onChangeOutcomesRef.current = onChangeOutcomes;
   const onSaveStateChangeRef = useRef(onSaveStateChange);
   const onExternalChangeSaveBlockedRef = useRef(onExternalChangeSaveBlocked);
   const onErrorRef = useRef(onError);
@@ -369,6 +377,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
         if (!retiredForMoveRef.current && lifecyclePathRef.current) autosaveSchedulerRef.current?.flush();
         onBlurRef.current?.();
       },
+      onChangeOutcomes: (ids, decision) => onChangeOutcomesRef.current?.(ids, decision),
       ariaLabel: "Untitled document text",
       placeholderText: placeholder,
       onCommentThreadSelected: (threadId) => {
@@ -578,6 +587,9 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       if (spec) view.dispatch(spec);
       return decided;
     },
+    pendingChanges: (ids: string[]) => viewRef.current
+      ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
+      : [],
     changeGeneration: () => viewRef.current ? changeGeneration(viewRef.current.state) : null,
     applyDelivery: (next: string, changes: ParsedChange[], generation: string) => {
       const view = viewRef.current;
@@ -716,6 +728,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     setExternalChange(null);
     setSaveBlocked(false);
     setComparing(false);
+    onBufferReloaded?.();
     void attemptRecoveryWrite(diskContent, false);
   };
   const handleTryAgain = () => {

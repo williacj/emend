@@ -94,6 +94,7 @@ One JSON object, whole-file-rewritten on every save (`store::atomic::write_json`
 | `displaced_label_ordinal` | integer \| `null` (optional) | Stable creation-order disambiguator for repeated displacement of the same `recovered_from` path (`9d.3`). Assigned when the recovery document is created, persisted without deriving it from the opaque `path`, and never renumbered when a sibling closes. Legacy absence is assigned fail-soft by the frontend and becomes durable on the next checkpoint. |
 | `unsaved_content_omitted` | boolean (optional; default `false`) | `true` when the writer received unsaved content but omitted it because its UTF-8 byte length exceeded the 2 MiB per-tab cap. The fact can coexist with later retained current text and must remain recorded across a D27 conversion. It distinguishes a deliberate cap outcome from `unsaved_content: null`'s ordinary clean-tab meaning. On a recovery document it drives J2's standing over-cap state. |
 | `loss_notice_collapsed` | boolean (optional; default `false`) | The author's presentation choice for an over-cap recovery document: `true` shows the persistent one-line statement and Details control instead of the full explanation. It is meaningful only when `recovered_from` is non-null and `unsaved_content_omitted` is true; impossible combinations normalize to `false`. |
+| `unsaved_decisions` | array of `UnsavedDecision` (optional; absent when empty) | Comment-linked changes whose decision in the tab's buffer had not been saved (FR-CMT-7). Each has `change_id`, `saved` (what the thread held when the buffer last matched disk) and `now` (what the buffer holds), the last two `"accept"`, `"reject"` or `null` for undecided. Throwing a restored buffer away records `saved` back on the thread. Kept when `unsaved_content` is omitted over cap: that buffer is already lost, so `saved` is recorded when the tab loads. |
 
 ### Why `recovered_from` is a field and not a spelling
 
@@ -151,7 +152,7 @@ it. A missing ordinal is assigned without parsing the opaque identity and is per
 checkpoint; a present ordinal survives unchanged. Unknown fields remain tolerated in the downgrade direction.
 
 `doc_id` follows the same additive rule: it is optional and defaults to absent, so a version-1 file
-written before it existed still restores, keeping every tab and buffer.
+written before it existed still restores, keeping every tab and buffer. So does `unsaved_decisions`.
 
 ## The per-tab unsaved-content cap
 

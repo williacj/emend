@@ -1594,6 +1594,7 @@ describe("editor/TabbedEditor — comment-thread wiring to the active tab (#411)
     pending_guidance: null,
     concluded_run: null,
     linked_changes: [],
+    changes_after_resolve: 0,
   };
 
   beforeEach(() => {
@@ -4819,5 +4820,34 @@ describe("editor/TabbedEditor — missing on disk (#933)", () => {
       expect(container.querySelector(".cm-content")).toHaveTextContent("unsaved work"),
     );
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});
+
+describe("a restored buffer that was over the session cap", () => {
+  it("gives the linked thread back what it held when the buffer last matched disk (FR-CMT-7)", async () => {
+    loadTabSessionMock.mockResolvedValueOnce({
+      tabs: [{
+        path: "notes.md",
+        unsavedContent: null,
+        unsavedContentOmitted: true,
+        recoveredFrom: null,
+        unsavedDecisions: [{ changeId: "change-1", saved: "accept", now: null }],
+      }],
+      activePath: "notes.md",
+    });
+    openDocumentMock.mockResolvedValue({ content: "Saved text.\n", revision: "r1" });
+    const onChangeOutcomes = vi.fn();
+    const onDiskTextAdopted = vi.fn();
+
+    render(
+      <TabbedEditor
+        request={request("/project", "notes.md")}
+        onChangeOutcomes={onChangeOutcomes}
+        onDiskTextAdopted={onDiskTextAdopted}
+      />,
+    );
+
+    await waitFor(() => expect(onChangeOutcomes).toHaveBeenCalledWith(["change-1"], "accept"));
+    expect(onDiskTextAdopted).toHaveBeenCalledWith("notes.md");
   });
 });

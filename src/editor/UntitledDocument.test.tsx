@@ -381,6 +381,7 @@ describe("editor/UntitledDocument", () => {
             pending_guidance: null,
             concluded_run: null,
             linked_changes: [],
+            changes_after_resolve: 0,
           }],
         }}
       />,
@@ -493,6 +494,7 @@ describe("editor/UntitledDocument", () => {
       pending_guidance: null,
       concluded_run: null,
       linked_changes: [],
+      changes_after_resolve: 0,
     };
     const rendered = render(
       <UntitledDocument

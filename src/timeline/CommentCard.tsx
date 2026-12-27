@@ -77,6 +77,8 @@ export interface CommentCardProps {
   /** See `CommentThreadCard`'s own prop — threaded straight through; omitted in a caller with no
    * live editor yet (mirrors `ChangeSetCard`'s identical `onFocusChange`). */
   onFocusChange?: (changeId: string) => boolean | void;
+  /** See `CommentPopover`'s own prop. */
+  onDecideInDocument?: (root: string, path: string, changeIds: string[], decision: LinkedChangeDecision) => void;
   /** See `CommentThreadCard`'s own prop — threaded straight through; omitted in a caller with no
    * live editor yet. */
   onFocusAnchor?: (anchor: Anchor) => void;
@@ -119,6 +121,7 @@ export function CommentCard({
   now,
   pendingSelection,
   onFocusChange,
+  onDecideInDocument,
   onFocusAnchor,
   onActivate,
   activationLabel,
@@ -264,6 +267,10 @@ export function CommentCard({
         void dispatchAddress(guidance);
       } : undefined}
       onDecideLinkedChanges={owner.kind === "path" ? (changeIds: string[], decision: LinkedChangeDecision) => {
+        if (onDecideInDocument) {
+          onDecideInDocument(card.root, owner.path, changeIds, decision);
+          return;
+        }
         void decideLinkedChanges(card.root, owner.path, thread.id, author, timestamp(), changeIds, decision).then(
           applyUpdated,
         );

@@ -255,6 +255,8 @@ pub struct ThreadWire {
     /// clearing rule.
     pub concluded_run: Option<ConcludedRunWire>,
     pub linked_changes: Vec<LinkedChangeWire>,
+    /// Changes delivered over a manual resolve taken mid-run; `0` when there are none.
+    pub changes_after_resolve: usize,
 }
 
 /// Confines `path` under `root`, reads its current text, and resolves (get-or-mints) this
@@ -330,6 +332,7 @@ fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
         pending_run_started: thread.pending_run_started,
         pending_guidance: thread.pending_guidance,
         concluded_run: thread.concluded_run.map(ConcludedRunWire::from),
+        changes_after_resolve: thread.changes_after_resolve,
         linked_changes: thread
             .linked_changes
             .into_iter()
@@ -1661,6 +1664,21 @@ pub fn decide_linked_changes(
         store.append_comment_event(id, &event)?;
     }
     resolved_threads(&store, id, &doc)
+}
+
+/// Records what the user did to tracked changes in a document's text on whichever comment threads
+/// link them (FR-CMT-3/7): `decision` is `None` when they undid one. The caller names only change
+/// ids, since the change-set card and the document's own controls do not know about comments.
+#[tauri::command]
+pub fn record_change_decisions(
+    root: String,
+    change_ids: Vec<String>,
+    decision: Option<LinkedChangeDecision>,
+    author: String,
+    timestamp: i64,
+) -> Result<(), CommandError> {
+    SidecarStore::new(&root).record_change_decisions(&change_ids, decision, &author, timestamp)?;
+    Ok(())
 }
 
 /// Manually resolves `thread_id` (the "resolve" action on an open thread; auto-resolve from
@@ -4703,6 +4721,58 @@ mod tests {
             .linked_changes
             .iter()
             .all(|c| c.decision.is_none()));
+    }
+
+    #[test]
+    fn an_undone_decision_returns_the_thread_to_undecided_and_open() {
+        let (_dir, root) = project("Hello world");
+        let created = create_comment(
+            root.clone(),
+            "doc.md".into(),
+            "alice".into(),
+            "x".into(),
+            None,
+            0,
+        )
+        .unwrap();
+        let thread_id = thread_id_for(&created);
+        link_changes(
+            root.clone(),
+            "doc.md".into(),
+            thread_id,
+            "agent".into(),
+            2,
+            vec!["chg-1".into()],
+        )
+        .unwrap();
+        // Every record shares one clock reading, as a decision and its immediate undo can.
+        let record = |decision| {
+            record_change_decisions(
+                root.clone(),
+                vec!["chg-1".into(), "chg-unlinked".into()],
+                decision,
+                "you".into(),
+                3,
+            )
+            .unwrap();
+            let (store, id, doc) = open_doc(&root, "doc.md").unwrap();
+            resolved_threads(&store, id, &doc).unwrap().remove(0)
+        };
+
+        let accepted = record(Some(LinkedChangeDecision::Accept));
+        assert!(accepted.resolved);
+
+        let undone = record(None);
+        assert!(!undone.resolved);
+        assert!(!undone.reopened);
+        assert_eq!(undone.linked_changes[0].decision, None);
+
+        let rejected = record(Some(LinkedChangeDecision::Reject));
+        assert!(rejected.reopened);
+        assert_eq!(
+            rejected.linked_changes[0].decision,
+            Some(LinkedChangeDecision::Reject)
+        );
     }
 
     #[test]

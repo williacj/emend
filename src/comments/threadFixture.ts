@@ -41,6 +41,7 @@ export function thread(id: string, overrides: Partial<CommentThread> = {}): Comm
     pending_guidance: null,
     concluded_run: null,
     linked_changes: [],
+    changes_after_resolve: 0,
     ...overrides,
   };
 }

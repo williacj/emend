@@ -891,6 +891,12 @@ export function CommentThreadCard({
       {resolvedState === "addressed-pending" && (
         <div className="comment-thread-card__pending">
           <p>Addressed — pending review.</p>
+          {thread.changes_after_resolve > 0 && (
+            <p className="comment-thread-card__resolved-note">
+              You resolved this while the agent was working — {thread.changes_after_resolve}{" "}
+              {thread.changes_after_resolve === 1 ? "change" : "changes"} arrived after.
+            </p>
+          )}
         </div>
       )}
 

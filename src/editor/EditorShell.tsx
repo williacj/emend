@@ -206,6 +206,12 @@ export interface EditorShellProps {
    * those changes to Pending (UXR-Q5 Reversed / TD-16 symptom 2b).
    */
   onChangesReversed?: (ids: string[]) => void;
+  /** See `DocumentSurface`'s own option. */
+  onChangeOutcomes?: (ids: string[], decision: Decision | null) => void;
+  /** `[Reload]` replaced the buffer with the disk's text, discarding what it held. */
+  onBufferReloaded?: () => void;
+  /** See `CommentPopover`'s `onDecideInDocument`. */
+  onDecideInDocument?: import("./CommentPopover").CommentPopoverProps["onDecideInDocument"];
   /**
    * Fired with the live tracked-change field's parse generation (UXR-Q4) whenever it is (re)seeded —
    * at mount (the opened document's revision), on an agent delivery (that delivery's revision), and
@@ -315,7 +321,9 @@ export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
    * caller compares against a change-set card's own `generation` so triage fails visibly closed
    * rather than silently doing nothing (UXR-Q4; `App.handleChangeSetDecide` does exactly this).
    */
-  decideChanges(ids: string[], decision: Decision): string[] | null;
+  decideChanges(ids: string[], decision: Decision, source?: "card" | "editor"): string[] | null;
+  /** Which of `ids` this buffer still carries as pending changes, saved or not. */
+  pendingChanges(ids: string[]): string[];
   /**
    * Runs J2's `[Save As…]` for this document: raises the save panel, refuses a destination outside
    * the project, writes the live buffer there and carries the document's history with it. Resolves
@@ -435,6 +443,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     onSaveStateChange,
     onChangesDecided,
     onChangesReversed,
+    onChangeOutcomes,
+    onBufferReloaded,
+    onDecideInDocument,
     onChangeGenerationChange,
     onQuoteSelection,
     commentThreads,
@@ -666,6 +677,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   const onChangesDecidedRef = useRef(onChangesDecided);
   const onChangesReversedRef = useRef(onChangesReversed);
   const onChangeGenerationChangeRef = useRef(onChangeGenerationChange);
+  const onChangeOutcomesRef = useRef(onChangeOutcomes);
   const onQuoteSelectionRef = useRef(onQuoteSelection);
   const onCommentThreadsChangedRef = useRef(onCommentThreadsChanged);
   const onColumnThreadSelectedRef = useRef(onColumnThreadSelected);
@@ -679,6 +691,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   onSaveStateChangeRef.current = onSaveStateChange;
   onChangesDecidedRef.current = onChangesDecided;
   onChangesReversedRef.current = onChangesReversed;
+  onChangeOutcomesRef.current = onChangeOutcomes;
   onChangeGenerationChangeRef.current = onChangeGenerationChange;
   onQuoteSelectionRef.current = onQuoteSelection;
   onCommentThreadsChangedRef.current = onCommentThreadsChanged;
@@ -772,15 +785,18 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         setRecoveryFailure(null);
         setMissingBannerOpen(true);
       },
-      decideChanges: (ids, decision) => {
+      decideChanges: (ids, decision, source = "card") => {
         if (!viewRef.current) return null;
         const decided = decisionGroupClosure(viewRef.current.state, ids);
         if (decided.length === 0) return [];
-        const spec = decisionsTransaction(viewRef.current.state, ids, decision, "card");
+        const spec = decisionsTransaction(viewRef.current.state, ids, decision, source);
         if (!spec) return [];
         viewRef.current.dispatch(spec);
         return decided;
       },
+      pendingChanges: (ids) => viewRef.current
+        ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
+        : [],
       changeGeneration: () => (viewRef.current ? changeGeneration(viewRef.current.state) : null),
       applyDelivery: (content: string, changes: ParsedChange[], generation: string) => {
         // A poll can read a revision, and have it answered, before its first notice arrives; that
@@ -1292,6 +1308,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           },
           onChangesDecided: (ids, source) => onChangesDecidedRef.current?.(ids, source),
           onChangesReversed: (ids) => onChangesReversedRef.current?.(ids),
+          onChangeOutcomes: (ids, decision) => onChangeOutcomesRef.current?.(ids, decision),
           onChangeGenerationChange: (generation) =>
             onChangeGenerationChangeRef.current?.(generation),
           onCommentThreadSelected: handleSelectCommentThread,
@@ -1726,6 +1743,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     divergenceUndecidedRef.current = false;
     updateExternalChange(null);
     setComparing(false);
+    onBufferReloaded?.();
     void attemptRecoveryWrite(diskContent, false);
   };
 
@@ -1908,6 +1926,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
               onAddressRunFailed={onAddressRunFailed}
               onAddressRunStarted={onAddressRunStarted}
               onCommentRunLink={onCommentRunLink}
+              onDecideInDocument={onDecideInDocument}
               onFocusChange={(changeId) => {
                 const view = viewRef.current;
                 return view ? focusTrackedChange(view, changeId) : false;

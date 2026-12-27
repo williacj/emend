@@ -555,6 +555,20 @@ impl McpContext {
     ///    single atomic rename — so no intermediate document state is observable. The
     ///    revision token advances only when something actually lands.
     pub fn propose_changes(&self, args: &Value) -> Result<Value, ToolError> {
+        self.propose_changes_with_run(args, None)
+    }
+
+    /// [`propose_changes`](Self::propose_changes) for a known serving run: what lands is also
+    /// linked to the comment that run was asked to address (FR-CMT-2).
+    pub fn propose_changes_for_run(&self, args: &Value, run_id: &str) -> Result<Value, ToolError> {
+        self.propose_changes_with_run(args, Some(run_id))
+    }
+
+    fn propose_changes_with_run(
+        &self,
+        args: &Value,
+        serving_run_id: Option<&str>,
+    ) -> Result<Value, ToolError> {
         let doc = str_arg(args, "doc")?;
         let revision = str_arg(args, "revision")?;
         let edits = parse_edits(args)?;
@@ -723,6 +737,15 @@ impl McpContext {
         drop(hold);
         // A follow-up delivery may anchor against what we just produced.
         self.remember_snapshot(&new_rev, &new_text);
+
+        // Before the notice, so the app's reaction to it already reads the link. The changes are
+        // on disk by now: failing the call here would make the agent deliver them twice.
+        if let Some(run_id) = serving_run_id {
+            let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+            if let Err(error) = self.store.link_run_delivery(run_id, &ids) {
+                eprintln!("Emend could not link a delivery to its comment: {error}");
+            }
+        }
 
         // Announce the landed set to the app (#346). *After* the write, never before: FR-AGENT-6
         // makes a delivery observable only as complete, so a listener that reacts by reading the

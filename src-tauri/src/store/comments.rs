@@ -515,6 +515,10 @@ pub enum EventKind {
         change_id: String,
         decision: LinkedChangeDecision,
     },
+    /// Returns a linked change to undecided, because the user undid its decision in the document.
+    /// The thread is open again until every linked change is decided (FR-CMT-7). A change this
+    /// thread never linked is a quiet no-op.
+    UndoLinkedChangeDecision { change_id: String },
     #[serde(other)]
     Unknown,
 }
@@ -622,6 +626,11 @@ pub struct Thread {
     /// Every tracked change any address round has linked to this thread, oldest first
     /// (FR-CMT-7) — accumulates across re-delegations rather than resetting.
     pub linked_changes: Vec<LinkedChange>,
+    /// Whether the standing manual resolve was taken while an Address run was pending.
+    resolved_mid_run: bool,
+    /// How many changes deliveries added over such a resolve, which they cleared (FR-CMT-21(b)) —
+    /// zero once the thread resolves or reopens again.
+    pub changes_after_resolve: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -864,6 +873,8 @@ fn apply_event(
                     pending_run_started: false,
                     concluded_run: None,
                     linked_changes: Vec::new(),
+                    resolved_mid_run: false,
+                    changes_after_resolve: 0,
                 },
             );
         }
@@ -988,6 +999,8 @@ fn apply_event(
                     activity = true;
                     thread.resolved = true;
                     thread.concluded_run = None;
+                    thread.resolved_mid_run = !thread.pending_addresses.is_empty();
+                    thread.changes_after_resolve = 0;
                 }
             }
         }
@@ -995,6 +1008,8 @@ fn apply_event(
             if let Some(thread) = threads.get_mut(thread_id) {
                 activity = true;
                 thread.resolved = false;
+                thread.resolved_mid_run = false;
+                thread.changes_after_resolve = 0;
                 thread.concluded_run = None;
             }
         }
@@ -1123,6 +1138,8 @@ fn apply_event(
                 }
                 thread.project_primary_address();
                 thread.concluded_run = None;
+                let was_resolved = thread.resolved;
+                let linked_before = thread.linked_changes.len();
                 for change_id in change_ids {
                     if !thread
                         .linked_changes
@@ -1140,6 +1157,15 @@ fn apply_event(
                             delivered_at: event.timestamp,
                         });
                     }
+                }
+                let added = thread.linked_changes.len() - linked_before;
+                if added > 0 {
+                    if was_resolved && thread.resolved_mid_run {
+                        thread.changes_after_resolve = added;
+                    } else if thread.changes_after_resolve > 0 {
+                        thread.changes_after_resolve += added;
+                    }
+                    thread.resolved_mid_run = false;
                 }
             }
         }
@@ -1173,6 +1199,22 @@ fn apply_event(
                     .any(|c| c.decision == Some(LinkedChangeDecision::Accept));
                 if all_decided && any_accepted {
                     thread.resolved = true;
+                    thread.resolved_mid_run = false;
+                    thread.changes_after_resolve = 0;
+                }
+            }
+        }
+        EventKind::UndoLinkedChangeDecision { change_id } => {
+            if let Some(thread) = threads.get_mut(thread_id) {
+                if let Some(linked) = thread
+                    .linked_changes
+                    .iter_mut()
+                    .find(|c| &c.change_id == change_id && c.decision.is_some())
+                {
+                    activity = true;
+                    linked.decision = None;
+                    thread.resolved = false;
+                    thread.concluded_run = None;
                 }
             }
         }

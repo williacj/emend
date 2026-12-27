@@ -20,8 +20,9 @@ import { post } from "./testDriverClient.mjs";
  * @param {Array<{range: {offset: number, length: number}, replacement: string, note?: string}>} edits
  * @param {string} summary
  * @param {{groups?: number[][]}} [changeSetMeta]
+ * @param {string} [runId] the delivering run, as a spawned CLI's own MCP header would name it
  * @returns {Promise<import("../../src/stores/delivery.js").DeliveryNotice | null>}
  */
-export function proposeChanges(root, doc, baseContent, edits, summary, changeSetMeta) {
-  return post("propose_changes", { root, doc, baseContent, edits, summary, changeSetMeta });
+export function proposeChanges(root, doc, baseContent, edits, summary, changeSetMeta, runId) {
+  return post("propose_changes", { root, doc, baseContent, edits, summary, changeSetMeta, runId });
 }
