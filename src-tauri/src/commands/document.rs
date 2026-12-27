@@ -13,7 +13,7 @@ use textops::{Anchor, Document, Revision, Utf16Offsets};
 
 use crate::store::atomic;
 use crate::{
-    agent::project::SharedOpenProject,
+    agent::{project::SharedOpenProject, watchdog::Watchdog},
     project_files::{ProjectFiles, RecreateCapability, RecreateCapabilityStatus, RecreateOutcome},
 };
 
@@ -26,6 +26,9 @@ use super::path_confine::{confine, identity_relative, ConfineError};
 pub struct DocumentPayload {
     pub content: String,
     pub revision: String,
+    /// The bytes are a live run's direct write that the run's end will turn into tracked changes.
+    #[serde(rename = "agentWritePending")]
+    pub agent_write_pending: bool,
 }
 
 /// A document command failed. Serializable so it crosses the Tauri IPC boundary as a typed JS
@@ -99,7 +102,6 @@ fn require_supported_document(path: &Path) -> Result<(), CommandError> {
 /// Validate → call → return (§3.1): confine the path, read the bytes, wrap them in a
 /// `textops::Document` (verbatim — TD-2, no reflow/reformat), hand back `.text()`/`.revision()`.
 /// A file that isn't valid UTF-8 fails the read rather than silently mangling content.
-#[tauri::command]
 pub fn open_document(root: String, path: String) -> Result<DocumentPayload, CommandError> {
     let confined = confine(Path::new(&root), &path)?;
     require_supported_document(&confined)?;
@@ -108,7 +110,49 @@ pub fn open_document(root: String, path: String) -> Result<DocumentPayload, Comm
     Ok(DocumentPayload {
         content: doc.text().to_string(),
         revision: doc.revision().as_str().to_string(),
+        agent_write_pending: false,
     })
+}
+
+/// [`open_document`] for an open tab, which also learns whether the bytes are a live run's direct
+/// write still waiting to be converted. Read under the session lock, so no conversion lands between.
+pub fn open_document_on(
+    session: &SharedOpenProject,
+    root: String,
+    path: String,
+) -> Result<DocumentPayload, CommandError> {
+    let confined = confine(Path::new(&root), &path)?;
+    let mut session = super::project::lock(session);
+    let Some(project) = session.as_mut().filter(|project| project.is_root(&root)) else {
+        drop(session);
+        return open_document(root, path);
+    };
+    let watchdog = project.watchdog_mut();
+    let identity = identity_relative(Path::new(&root), &confined)?;
+    let mut payload = open_document(root, path)?;
+    payload.agent_write_pending = watchdog.awaits_conversion(&identity, &payload.content);
+    Ok(payload)
+}
+
+/// Refuses a save that would replace an agent's direct write before it is converted, unless the
+/// caller has seen those bytes and chosen over them.
+fn require_no_unconverted_write(
+    watchdog: &Watchdog,
+    identity: &str,
+    confined: &Path,
+    base_revision: &str,
+) -> Result<(), CommandError> {
+    let Ok(on_disk) = fs::read_to_string(confined) else {
+        return Ok(());
+    };
+    if Revision::of(&on_disk).as_str() != base_revision
+        && watchdog.awaits_conversion(identity, &on_disk)
+    {
+        return Err(CommandError::RevisionConflict(format!(
+            "{identity} holds an agent's write this save has not seen"
+        )));
+    }
+    Ok(())
 }
 
 /// Refuses a save that would replace an agent's revision its caller has not seen: the file holds
@@ -247,6 +291,9 @@ pub(crate) fn save_held_document_on(
     if let Some(project) = session.as_mut().filter(|project| project.is_root(&root)) {
         let identity = identity_relative(Path::new(&root), &confined)?;
         let mut watchdog = project.watchdog_mut();
+        if let Some(base) = base_revision.as_deref() {
+            require_no_unconverted_write(&watchdog, &identity, &confined, base)?;
+        }
         let written = write_document_to(
             &confined,
             content,

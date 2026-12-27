@@ -53,6 +53,7 @@ use crate::instances::activator::OwnerActivationService;
 use crate::project_files::{
     AutomaticRefresh, ProjectFiles, ProjectFilesObserver, ProjectPathRekeyer,
 };
+use crate::store::atomic;
 use crate::store::lock::ProjectLockGuard;
 use crate::store::transcript;
 use serde_json::Value;
@@ -169,6 +170,8 @@ pub struct OpenProject {
     /// Owned, not merely constructed: it is the origin of the shared protected set below, and the
     /// mount point #497's producers (`open_tab`/`close_tab`/`begin_run`/`end_run`) attach to.
     watchdog: Arc<Mutex<Watchdog>>,
+    /// Told of each direct write the watchdog converts, as the MCP server is of its own deliveries.
+    delivery: Option<Arc<dyn DeliveryObserver>>,
     /// Run-scoped persistence fact shared by the MCP server and run queue (#1420). Tool calls
     /// outside an active run are deliberately ignored; each serialized queue run starts fresh.
     delivery_outcomes: Arc<RunDeliveryOutcomes>,
@@ -283,6 +286,7 @@ impl OpenProject {
         let doc_watcher = DocWatcher::watch(&root, Arc::clone(&watchdog), automatic_refresh)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let delivery_outcomes = Arc::new(RunDeliveryOutcomes::default());
+        let delivery = observers.delivery.clone();
         let server = ProjectMcpServer::open_with_protection_observing(
             root.clone(),
             protected,
@@ -304,6 +308,7 @@ impl OpenProject {
             server,
             project_files,
             watchdog,
+            delivery,
             delivery_outcomes,
             resume_session_id: Mutex::new(resume_session_id),
             provider_session_file,
@@ -504,6 +509,11 @@ impl RunObserver for OpenProjectRunObserver {
     }
 
     fn end_run(&self, run_id: &str) {
+        // Taken before the session lock, as a save takes them: a save based on the bytes a
+        // conversion replaces is refused.
+        let mut hold = atomic::hold_document_writes();
+        let mut notices = Vec::new();
+        let mut observer = None;
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(project) = session.as_mut() {
             project.permissions().end(run_id);
@@ -517,8 +527,12 @@ impl RunObserver for OpenProjectRunObserver {
                     let mut converted = Vec::new();
                     for doc in watchdog.watched_paths() {
                         match watchdog.on_write(&doc) {
-                            Ok(WriteOutcome::Converted { change_ids, .. }) => {
-                                converted.extend(change_ids)
+                            Ok(WriteOutcome::Converted {
+                                change_ids, notice, ..
+                            }) => {
+                                converted.extend(change_ids);
+                                hold.insert(notice.revision.clone());
+                                notices.push(notice);
                             }
                             Ok(_) => {}
                             Err(error) => eprintln!(
@@ -533,6 +547,15 @@ impl RunObserver for OpenProjectRunObserver {
                 }
             }
             delivery_outcomes.end(run_id);
+            observer = project.delivery.clone();
+        }
+        // Released before the observer runs: an announcement must not make a save wait.
+        drop(session);
+        drop(hold);
+        if let Some(observer) = observer {
+            for notice in &notices {
+                observer.delivered(notice);
+            }
         }
     }
 
@@ -913,6 +936,7 @@ mod tests {
             server,
             project_files,
             watchdog,
+            delivery: None,
             delivery_outcomes,
             resume_session_id: Mutex::new(None),
             provider_session_file: None,

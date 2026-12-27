@@ -768,6 +768,7 @@ impl McpContext {
             change_set_id: change_set_id.clone(),
             revision: new_rev.clone(),
             content: new_text,
+            replaced: None,
             summary: summary.to_string(),
             changes: applied_response
                 .iter()

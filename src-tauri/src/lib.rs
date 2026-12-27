@@ -174,7 +174,7 @@ pub fn run() {
             commands::changes::parse_changes_by_id,
             commands::changes::standing_changes,
             commands::changes::reconcile_change_decisions,
-            commands::document::open_document,
+            commands::tabs::open_document,
             commands::document::save_document,
             commands::document::save_document_as,
             commands::document::recreate_missing_document_capability,

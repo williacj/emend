@@ -212,6 +212,8 @@ vi.mock("./comments/ipc", () => ({
   addressWithAI: (...args: unknown[]) => addressWithAIMock(...args),
   decideLinkedChanges: vi.fn(),
   addressAllWithAI: vi.fn(),
+  // Every decision made in a document's text is recorded through this one.
+  recordChangeDecisions: vi.fn(() => Promise.resolve()),
 }));
 
 // #411 (editor→owner direction, PR #498 review round 3): captures the mounted editor's own
@@ -4360,6 +4362,45 @@ describe("App — an agent delivery reaches both surfaces (#346, J1 Phase B)", (
     );
     // ...and the timeline shows the card describing it.
     await waitFor(() => expect(screen.getByText("Tightened the opening.")).toBeInTheDocument());
+  });
+
+  it("takes every conversion into its own tab when the notices arrive in one batch", async () => {
+    // A run's end converts every document it wrote and announces them back to back, so their parses
+    // answer in the same React batch.
+    const { container, emit } = await openedProject();
+    window.__EMEND_E2E__?.setExternalChangePollMs(10);
+    window.__EMEND_E2E__?.openProject("/project", "notes/second.md");
+    await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "notes/second.md"));
+    await waitForActiveEditorView();
+    parseChangesMock.mockResolvedValue(deliveredParse());
+    openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-2", agentWritePending: true });
+
+    const replaced = "# Outline tightened\n";
+    act(() => {
+      emit({ ...deliveryNotice(), doc: "notes/second.md", changeSetId: "cs-2", summary: "Second conversion.", replaced } as ReturnType<typeof deliveryNotice>);
+      emit({ ...deliveryNotice(), replaced } as ReturnType<typeof deliveryNotice>);
+    });
+
+    await screen.findByText("Tightened the opening.");
+    await waitFor(() => {
+      const buffers = [...container.querySelectorAll(".cm-content")];
+      expect(buffers).toHaveLength(2);
+      for (const buffer of buffers) expect(buffer).toHaveTextContent("tightened");
+    });
+    openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-2" });
+    const reads = openDocumentMock.mock.calls.length;
+    await waitFor(() => expect(openDocumentMock.mock.calls.length).toBeGreaterThan(reads + 3));
+    expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+
+    // The first notice named the active document: its card decides the text on screen. That is the
+    // first card raised, so its button comes first.
+    const acceptAll = () => screen.getAllByRole("button", { name: "Accept all" })[0];
+    await waitFor(() => expect(acceptAll()).toBeEnabled());
+    fireEvent.click(acceptAll());
+    await waitFor(() =>
+      expect([...container.querySelectorAll(".cm-content")].map((buffer) => buffer.textContent))
+        .toContain("# Outline tightened"),
+    );
   });
 
   it("still raises the card when the delivered document is not the open one", async () => {

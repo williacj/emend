@@ -37,6 +37,7 @@ use serde_json::Value;
 use textops::{Anchor, Document, Edit, Representability};
 use uuid::Uuid;
 
+use super::delivery::{DeliveredChange, DeliveryNotice};
 use crate::commands::path_confine::{confine, identity_relative, ConfineError};
 use crate::project_files::{
     is_event_path_visible, NativeEventSink, NativeRenameMode, NormalizedEvent, NormalizedEventKind,
@@ -412,6 +413,8 @@ pub enum WriteOutcome {
     Converted {
         change_set_id: String,
         change_ids: Vec<String>,
+        /// What the app is told, so the open tab and Timeline take the conversion as a delivery.
+        notice: Box<DeliveryNotice>,
     },
     /// Unattributable — or not cleanly representable as round-tripping CriticMarkup — so surfaced
     /// as an FR-ED-7 external change, never auto-converted (finding M11). P2a-21 renders the banner.
@@ -624,6 +627,14 @@ impl Watchdog {
         }
     }
 
+    /// Whether `on_disk` is a write a live run announced and the terminal scan has yet to convert.
+    /// Until it does, the bytes are neither the user's to replace nor an outside change.
+    pub fn awaits_conversion(&self, doc: &str, on_disk: &str) -> bool {
+        self.is_protected(doc)
+            && self.ledger.has_outstanding_announcement(doc)
+            && self.baselines.get(doc).is_some_and(|base| base != on_disk)
+    }
+
     /// Links converted writes to the comment `run` was asked to address (FR-CMT-2) — the same rule
     /// a `propose_changes` delivery follows.
     pub fn link_run_delivery(&self, run: &str, change_ids: &[String]) -> Result<(), WatchdogError> {
@@ -758,6 +769,7 @@ impl Watchdog {
         let change_set_id = format!("cs-{}", Uuid::new_v4());
         let mut records = Vec::with_capacity(rendered.markers.len());
         let mut change_ids = Vec::with_capacity(rendered.markers.len());
+        let mut delivered = Vec::with_capacity(rendered.markers.len());
         for marker in &rendered.markers {
             let id = format!("chg-{}", Uuid::new_v4());
             records.push(ChangeRecord {
@@ -772,6 +784,12 @@ impl Watchdog {
                 change_set: Some(change_set_id.clone()),
                 note: None,
             });
+            delivered.push(DeliveredChange {
+                change_id: id.clone(),
+                kind: ChangeType::from(marker.kind),
+                note: None,
+                group: None,
+            });
             change_ids.push(id);
         }
 
@@ -783,11 +801,24 @@ impl Watchdog {
             .map_err(|e| WatchdogError::Io(e.to_string()))?;
 
         // The delivered markup is now the known-good baseline; a later write diffs against it.
-        self.baselines.insert(doc.to_string(), rendered.text);
+        self.baselines
+            .insert(doc.to_string(), rendered.text.clone());
 
+        let notice = Box::new(DeliveryNotice {
+            doc: doc.to_string(),
+            change_set_id: change_set_id.clone(),
+            revision: new_doc.revision().as_str().to_string(),
+            content: rendered.text,
+            replaced: Some(new_text.to_string()),
+            summary: format!("Direct edit to {doc}, shown as tracked changes"),
+            changes: delivered,
+            stale: 0,
+            unrepresentable: 0,
+        });
         Ok(WriteOutcome::Converted {
             change_set_id,
             change_ids,
+            notice,
         })
     }
 

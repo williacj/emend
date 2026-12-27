@@ -525,6 +525,12 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       try {
         const disk = await openDocument(root, adoptedPath);
         if (generation !== diskReadGenerationRef.current) return;
+        // A clean surface waits for the agent's own write, as `EditorShell`'s poll does.
+        const view = viewRef.current;
+        if (
+          disk.agentWritePending && view && !recoveryPhaseRef.current
+          && serializeDocumentState(view.state) === savedContentRef.current
+        ) return;
         diskRevisionRef.current = disk.revision;
         if (disk.content !== dismissedDiskContentRef.current) dismissedDiskContentRef.current = null;
         const isOwnPublication = ownPublicationRef.current === disk.content;
@@ -600,7 +606,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
       : [],
     changeGeneration: () => viewRef.current ? changeGeneration(viewRef.current.state) : null,
-    applyDelivery: (next: string, changes: ParsedChange[], generation: string) => {
+    applyDelivery: (next: string, changes: ParsedChange[], generation: string, replaced?: string | null) => {
       const view = viewRef.current;
       if (!view) return;
       // A file-backed (adopted) surface follows the UXR-Q3 rule `EditorShell.applyDelivery` states:
@@ -617,7 +623,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
         if (
           serializeDocumentState(view.state) !== savedContentRef.current
           || recoveryPhaseRef.current
-          || (captured && captured.diskContent !== next)
+          || (captured && captured.diskContent !== next && captured.diskContent !== replaced)
         ) {
           if (next !== diskContentRef.current) {
             diskRevisionRef.current = generation;

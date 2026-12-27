@@ -870,6 +870,13 @@ Review found that a refused script grant correctly left the callback pending but
 
 - [2026-07-29] **A checked-in lint workflow is not a gate when that workflow is disabled, and an unpinned `stable` formatter makes restoring the gate a repo-wide surprise (#817).** The disabled hosted `ci.yml` still described rustfmt, clippy, and test-matrix enforcement, but the only live self-hosted workflow ran none of them; CLAUDE.md and `docs/test-matrix.md` therefore claimed automation that no PR exercised. Rust 1.97.0's rustfmt exposed drift across 28 Rust files, while clippy found three warnings under `--workspace --all-targets -- -D warnings`. The repair puts all three checks in the live Windows workflow, adds the traceability-owning docs to its path filter, and pins Rust 1.97.0 plus rustfmt/clippy in `rust-toolchain.toml`; the disabled workflow names the same version so re-enabling it cannot select a different formatter. General rule: audit enforcement at the active trigger-to-command edge, not by the presence of a workflow file, and make formatter upgrades explicit before treating format as a hard gate. Traces test-plan §4/§9; regression contract: `NI-live-quality-gates`.
 
+## 2026-12-26 — #296: two suite failures under a cold Rust build
+
+Both were seen once, running `npm test` and `npm run test:e2e` beside a cold `cargo test --workspace`. Neither was reproduced afterwards, so both causes are inferred.
+
+- **e2e, `ECONNREFUSED` before the driver announced it was listening.** Playwright's `webServer.port` check is a bare TCP connect, so any listener on the released port reads as the driver. The driver is now ready only on its own `listening on` line (`webServer.wait`). Keeping `port` beside `wait` would not help: Playwright takes whichever answers first.
+- **Vitest, an `App.test.tsx` test past the 5s ceiling, then the next test missing its button.** The test takes about 50ms idle and waits only on conditions. The ceilings are now 20s per test and 5s per `waitFor`.
+
 ## 2026-12-25 — #256: wait for the editor view, not for what precedes it
 
 A resolved `openProject`, a called `openDocument`, a listed tab and a non-null `EditorShellHandle` all come before the view mounts. A test that then queries the editor, its toolbar or its gutter, or acts on the buffer, waits with `waitForActiveEditorView` (`src/editor/waitForActiveEditorView.ts`) or for the content it expects. Under fake timers use `vi.waitFor`, which advances them. To reproduce the race, delay the `Promise.all` load in `EditorShell` by 300 ms and run the full suite.

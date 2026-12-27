@@ -33,6 +33,8 @@ export type {
 export interface DocumentPayload {
   content: string;
   revision: string;
+  /** The bytes are a live run's direct write that the run's end will turn into tracked changes. */
+  agentWritePending?: boolean;
 }
 
 /** Mirrors `commands::document::CommandError` (`#[serde(tag = "kind", content = "message")]`). */

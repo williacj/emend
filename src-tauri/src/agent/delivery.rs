@@ -63,6 +63,9 @@ pub struct DeliveryNotice {
     /// result the atomic write just put on disk. Carried on the notice rather than re-read by the
     /// frontend so what the buffer reseeds from is exactly what landed, with no second read to race.
     pub content: String,
+    /// The bytes on disk this delivery rewrote, when they were the agent's own direct write. A tab
+    /// that read them before the conversion holds them as an outside change.
+    pub replaced: Option<String>,
     /// The agent's own summary of the revision — the change-set card's headline.
     pub summary: String,
     /// The applied subset, in proposal order.

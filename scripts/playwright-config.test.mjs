@@ -31,25 +31,29 @@ const probe = `
   };
   const { post } = await import("./e2e/support/testDriverClient.mjs");
   await post("probe", {});
+  const driverPort = Number(process.env.EMEND_E2E_TEST_DRIVER_PORT);
   const occupied = await Promise.all([
     listen(Number(new URL(vite.url).port)),
-    listen(driver.port),
+    listen(driverPort),
   ]);
   delete process.env.EMEND_E2E_VITE_PORT;
   delete process.env.EMEND_E2E_TEST_DRIVER_PORT;
   delete process.env.EMEND_E2E_TEST_DRIVER_URL;
   const independent = (await import("./playwright.config.mjs?independent-run")).default;
-  const [independentVite, independentDriver] = independent.webServer;
+  const [independentVite] = independent.webServer;
+  const independentDriverPort = Number(process.env.EMEND_E2E_TEST_DRIVER_PORT);
   await Promise.all(occupied.map(close));
   process.stdout.write(JSON.stringify({
     baseURL: config.use.baseURL,
     clientRequestURL,
     driverCommand: driver.command,
-    driverPort: driver.port,
+    driverPort,
+    driverProbesPort: "port" in driver || "url" in driver,
+    driverReadyOnStderr: driver.wait?.stderr?.source ?? null,
     driverReuse: driver.reuseExistingServer,
-    independentDriverPort: independentDriver.port,
+    independentDriverPort,
     independentVitePort: Number(new URL(independentVite.url).port),
-    reloadedDriverPort: reloadedDriver.port,
+    reloadedDriverCommand: reloadedDriver.command,
     reloadedViteURL: reloadedVite.url,
     viteCommand: vite.command,
     viteDriverURL: vite.env?.VITE_TEST_DRIVER_URL,
@@ -91,7 +95,7 @@ test("the allocated ports feed every consumer and both servers refuse foreign re
   assert.equal(config.baseURL, viteURL);
   assert.equal(config.viteURL, viteURL);
   assert.equal(config.reloadedViteURL, viteURL);
-  assert.equal(config.reloadedDriverPort, config.driverPort);
+  assert.equal(config.reloadedDriverCommand, config.driverCommand);
   assert.equal(config.viteDriverURL, driverURL);
   assert.equal(config.clientRequestURL, `${driverURL}/probe`);
   assert.match(config.viteCommand, /(?:^|\s)--strictPort(?:\s|$)/);
@@ -99,6 +103,17 @@ test("the allocated ports feed every consumer and both servers refuse foreign re
   assert.match(config.driverCommand, new RegExp(`(?:^|\\s)${config.driverPort}(?:\\s|$)`));
   assert.equal(config.viteReuse, false);
   assert.equal(config.driverReuse, false);
+});
+
+test("the test driver is ready only once it announces itself, never on an open port", () => {
+  // An open port proves nothing about who holds it: during a cold `cargo run` another process's
+  // ephemeral listener can take the released port, and the tests would start with no driver.
+  const config = inspectConfig();
+  const announced = new RegExp(config.driverReadyOnStderr ?? "(?!)");
+
+  assert.equal(config.driverProbesPort, false);
+  assert.match(`test-driver: listening on http://127.0.0.1:${config.driverPort}\n`, announced);
+  assert.doesNotMatch("   Compiling test-driver v0.1.0\n", announced);
 });
 
 /** The resolved config's #72 diagnostics wiring, evaluated with `diagnosticsDir` set or unset. */
@@ -117,7 +132,7 @@ function inspectDiagnostics(diagnosticsDir) {
       `const config = (await import("./playwright.config.mjs")).default;
        const driver = config.webServer[1];
        process.stdout.write(JSON.stringify({
-         driverPort: driver.port,
+         driverPort: Number(process.env.EMEND_E2E_TEST_DRIVER_PORT),
          driverTrace: driver.env.EMEND_TEST_DRIVER_TRACE ?? null,
          trace: config.use.trace ?? null,
          driverStdout: driver.stdout ?? null,

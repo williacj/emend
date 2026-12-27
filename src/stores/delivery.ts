@@ -38,6 +38,8 @@ export interface DeliveryNotice {
   revision: string;
   /** The delivered document text, CriticMarkup and all: what the buffer reseeds from. */
   content: string;
+  /** The agent's direct write that this delivery rewrote on disk, or `null`/absent. */
+  replaced?: string | null;
   summary: string;
   changes: DeliveredChange[];
   /** Proposal edits that could not be rebased (TD-7) / were unrepresentable (TD-11). */

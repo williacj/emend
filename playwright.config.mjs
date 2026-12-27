@@ -95,7 +95,9 @@ export default defineConfig({
         EMEND_COPILOT_BIN: "emend-test-no-copilot-installed",
         ...(TEST_DRIVER_TRACE ? { EMEND_TEST_DRIVER_TRACE: TEST_DRIVER_TRACE } : {}),
       },
-      port: TEST_DRIVER_PORT,
+      // Ready only on the driver's own announcement. A `port` probe would also accept whatever else
+      // took the released port while `cargo run` was still compiling.
+      wait: { stderr: new RegExp(`test-driver: listening on http://127\\.0\\.0\\.1:${TEST_DRIVER_PORT}\\b`) },
       reuseExistingServer: false,
       // #72: the driver's own stdout and stderr go through Playwright's reporter (as `[WebServer]`
       // lines) rather than being dropped — Playwright ignores a webServer's stdout by default.
