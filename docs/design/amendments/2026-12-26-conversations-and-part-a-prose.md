@@ -26,13 +26,13 @@ Tick **UXR-Q26** and record these answers. Where J2 or §2 says a point *is open
 
 ## 3. `ux-design.md`, Part A (36)
 
-A search of the file finds none of these behaviours, so each is an addition.
+Each is an addition, except deleting: §3 already has a line for *Delete a doc with history*, which the 20-2 item below replaces. *(Corrected in (49); this file first said there was none.)*
 
 - **Links (17-4).** With the cursor in a link, Ctrl+Enter or ⌘+Return opens it, overriding *insert blank line* only there. The editor's context menu has *Open Link*.
 - **Comment on Document (19-1, 19-3).** When the comments column is hidden, the box opens at the top right of the document and then confirms where the comment went, with *Show comments* and *Done*. An empty column says *No comments in this document*.
 - **Renaming (20-3).** One rule on both platforms: none of `\ / : * ? " < > |`, no name Windows reserves, and the name keeps `.md`. While a name isn't allowed, clicking away keeps the field open.
 - **Deleting with unsaved text (20-4).** Emend saves first, then moves the document to the system bin. It warns about losing changes only if that save fails.
-- **Deleting a document with comments, pending changes or a conversation (20-2, chosen 2026-12-26).** They go to the system bin with the document, and restoring it brings all of them back. The dialog names all three. **Hold this line until #365 confirms it can be built.**
+- **Deleting a document with comments, pending changes or a conversation (20-2, chosen 2026-12-26).** Replaces §3's *Delete a doc with history* line, whose prompt asks *"Delete the document and its history?"*. They go to the system bin with the document, and restoring it brings all of them back. The dialog names all three. **Hold this line until #365 confirms it can be built.**
 - **When the system bin refuses a document (43-4),** Emend says that it failed and why, says that nothing was deleted, and offers another try.
 - **A narrow Windows title bar (43-5).** The document name clips first. The icon, the menus and the window buttons never move.
 - **Menus (21-1).** The contents and shortcuts of File, Edit and Help are as drawn in `21b`.

@@ -56,3 +56,7 @@ Wording accepted (CJ, 2026-12-26). There is no button to load a web image.
 ## 900px
 
 `17a.5`/`17a.6`: code blocks and tables keep the column width and scroll inside themselves; nothing widens the page.
+
+## An image’s menu (`41f`, refresh (50)) (accepted, 50-12)
+
+Right-click, `Shift+F10` on Windows, `Control+Return` on macOS. `Choose another image…` · `Edit description…` · `Copy image path` | `Comment` | `Remove image`. On the web: `Edit description…` · `Copy address` · `Open in browser ↗` | `Comment` | `Remove image`. Never *Load*. An image that does show has the first menu.

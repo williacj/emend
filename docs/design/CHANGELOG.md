@@ -2,6 +2,42 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (51) — 50-1 to 50-14 accepted
+
+1. **Accepted by CJ:** 50-1 to 50-14, as recommended. New `amendments/2026-12-26-first-launch-settings-prose.md`.
+2. **Dictation for reviewers (50-14):** the comment box is `14c`’s, mic included. No new drawing.
+3. No drawing changes, only the tags.
+
+## 2026-12-26 (50) — Everything that was still to draw
+
+1. **Accepted by CJ:** 49-1 to 49-3. New `amendments/2026-12-26-integrity-prose.md`.
+2. **Turn 37, first launch.** The welcome screen with writing partners and GitHub, and choosing what to clone. New `specs/first-launch.md`. Finishes wireframe `1a`.
+3. **Turn 38, a project opens.** What Emend found, the writing partner’s menu and what it says when a partner goes away, and the draft-created card. Finishes `1l`.
+4. **Turn 39, Settings** other than Voice. New `specs/settings.md`. Finishes `1m`.
+5. **Turn 40, reviews.** Setting up inside the sheet, adding documents, removing a reviewer, and the text a reviewer reads.
+6. **Turn 41, the small states:** toolbar, rail, comments and Timeline when empty, loading or failed, margins, the untitled `Ask agent` lines, image menu, opening the Timeline, format buttons.
+7. **Turn 42, agent conversations:** *Start without it* before Send, and dark for the frames that were light only.
+8. **`state.md` *Known gaps*** is cleaned up. What is left is left on purpose.
+9. **No new colours.**
+10. **Proposed:** 50-1 to 50-14.
+
+## 2026-12-26 (49) — Missing on disk, and Compare
+
+1. **Accepted by CJ:** 48-1 to 48-3, and UXR-Q24.1 to .3. New `amendments/2026-12-26-crash-and-suggestion-prose.md`.
+2. **Turn 35, Missing on disk.** The bar and its failures, the button in the tab, and the questions on saving and closing. Also the line-endings notice, the last undrawn document moment.
+3. **Turn 36, Compare.** Two versions side by side, with what differs marked.
+4. **Corrected:** the Part A amendment said `ux-design.md` had nothing about deleting. §3 has a line, *Delete a doc with history*, which the 20-2 edit replaces.
+5. **No new colours.**
+6. **Proposed:** 49-1 to 49-3.
+
+## 2026-12-26 (48) — The crash screen's untitled sentence, and a reviewer's suggestion
+
+1. **Turn 33, for the J15 brief.** The author screen with the untitled sentence alone, and with the run sentence after it, on both platforms at 1400px and 660px. Layout, column, button and focus are turn 12's.
+2. **`render-failure-fallback.md` corrected:** two conditional sentences, not one; the refused close is assembled from clauses; a queued reviewer comment no longer blocks a close; each absence in §6 names its source. `ux-design.md` had recorded all four as owed. `state.md` *closeGuards* follows.
+3. **Turn 34.** The author's card for a suggestion, and *Re-anchor* for any comment. Finishes what turn 26 left.
+4. **No new colours.** The crash screen's dark version is proposed.
+5. **Proposed:** 48-1 to 48-3.
+
 ## 2026-12-26 (47) — J11 ratified
 
 1. **CJ ratified J11**, dismissing a comment or finding (#1162). `amendments/2026-12-26-dismissal-prose.md` has the edits that stop `ux-design.md` calling it a proposal.

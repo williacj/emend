@@ -8,3 +8,5 @@ Mocks: `23a`–`23d`, refresh (36). Behaviour: J8 Screen 1, J9, §5 UXR-Q8. The 
 - **Empty (accepted, 23-2):** the RECENT label stays, with *Projects you open appear here, newest first.*
 - **Missing folder:** not marked in advance (UXR-Q8). Choosing it fails as J9 says, in the band: *Emend couldn't open old-drafts.* + *That folder isn't available to Emend.* + *Try again*.
 - **Row menu (accepted, CJ 2026-12-26):** *Open*, *Show in Explorer* / *Show in Finder*, separator, *Remove from Recent*.
+
+**(50)** The rest of the welcome screen is drawn in `37a`: `first-launch.md`. Its one-line stand-in for writing partners in `23a` is superseded.

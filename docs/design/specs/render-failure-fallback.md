@@ -1,10 +1,10 @@
-# The render-failure fallback (#2130 / J15 / UXR-Q23)
+# The render-failure fallback (#2130 / J15 / UXR-Q24)
 
-**Appearance only.** Copy, states, flow, focus contract and every prohibition below bind in `../ux-design.md` §2 *Render-failure fallback states* and **J15**, *Recover from a render failure* — **proposed at the DH-7 gate (#2130, PR #2301), not ratified**. This file settles what the surface looks like and nothing else. Where a value here implies behavior J15 does not record, **raise it with CJ**.
+**Appearance only.** Copy, states, flow, focus contract and every prohibition below bind in `../ux-design.md` §2 *Render-failure fallback states* and **J15**, *Recover from a render failure* . **(48)** CJ ruled its behaviour on 2026-09-04 and 2026-09-07; and the last three points on 2026-12-26 (UXR-Q24.1 to .3). This file settles what the surface looks like and nothing else. Where a value here implies behavior J15 does not record, **raise it with CJ**.
 
 **Two behavioural questions the independent review of PR #2301 raised are now recorded in J15 and drawn here:** the **narrow Principle 3 / J7 exception** (live agent activity, permission controls and `[Stop]` unavailable until a successful reload/remount — accepted 2026-09-04), and **native close** (§5a / `12f` — accepted 2026-09-04).
 
-Mocks: **`12a`** (Windows 11, author with a project, focus on mount) · **`12b`** (macOS, same state) · **`12c`** (Windows-led set: the remaining copy states and the two reload outcomes) · **`12d`** (macOS mirror set) · **`12f`** (native close — safe close, or a mode-safe refusal) · **`12e`** (mount transition, focus order, and what the surface refuses).
+Mocks: **`12a`** (Windows 11, author with a project, focus on mount) · **`12b`** (macOS, same state) · **`12c`** (Windows-led set: the remaining copy states and the two reload outcomes) · **`12d`** (macOS mirror set) · **`12f`** (native close — safe close, or a mode-safe refusal) · **`12e`** (mount transition, focus order, and what the surface refuses) · **(48) `33a`–`33c`** (an untitled document open, the longest body, the longest refusal, and dark).
 
 Traces FR-X-5, Principle 2 (the named exception), Principle 3 / J7 (the accepted narrow exception), Principle 4, Principle 7. Distinct from #2102's *Unattributed internal failure* status line by mechanism and by consequence; that line is drawn nowhere in this folder and this surface is not its spec.
 
@@ -46,7 +46,16 @@ Both heading and body carry `text-wrap: pretty`. The column is horizontally cent
 
 **The strings are `../ux-design.md` §2's, verbatim.** They are reproduced here only so the drawing can be checked against them. If they differ, §2 wins and the difference is a refresh bug — raise it.
 
-**Sentence three of the author-project body is conditional** — see the note below the table, and `12c`.1 / `12d`.1 for the rendering without it. §2 gives the row as one string; the conditional is J15 Phase B’s.
+**(48) The author-project body has two conditional sentences, always in this order: untitled, then agent run.** Each shows only where its fact held. Four renderings, one row:
+
+| Untitled document open | Run working or waiting | Drawn in |
+|---|---|---|
+| no | no | `12c`.1, `12d`.1 |
+| no | yes | `12a`, `12b` |
+| yes | no | `33b.1` |
+| yes | yes | `33a.1` (full size), `33b.2` |
+
+The untitled sentence: `Reloading brings back only what Emend last kept of an untitled document, so it may come back with earlier text, come back empty, or not come back.` It is a body sentence like the others: no icon, colour, emphasis or block of its own. It never shows on the no-project, reviewer or unknown rows.
 
 | Row | Heading | Body | Drawn in |
 |---|---|---|---|
@@ -56,7 +65,7 @@ Both heading and body carry `text-wrap: pretty`. The column is horizontally cent
 | Reviewer mode established | `Emend can’t show this review right now.` | `A comment or suggestion that was in progress may not have been sent. Reloading starts this window again from the last review state Emend can restore.` | `12c`.3 (Win frame), `12d`.3 (mac frame) |
 | Context not established | `Emend can’t show this window right now.` | `Reloading starts Emend again.` | `12c`.4, `12d`.4 |
 
-**The agent sentence is conditional, and its absence is a drawn state.** Sentence three of the author-project body renders only where a run was working or waiting for permission. `12c`.1 / `12d`.1 exist to fix the shorter rendering's appearance, because a three-sentence and a four-sentence body are the same row with different measures — nothing about the layout, column width or button position changes between them. No stale `working` or `waiting` row, elapsed clock, activity item or permission control appears in either.
+**The agent sentence is conditional, and its absence is a drawn state.** The run sentence renders only where a run was working or waiting for permission. `12c`.1 / `12d`.1 exist to fix the shorter rendering's appearance, because a three-sentence and a four-sentence body are the same row with different measures — nothing about the layout, column width or button position changes between them. No stale `working` or `waiting` row, elapsed clock, activity item or permission control appears in either.
 
 **Reviewer copy leaks nothing.** No project path, managed checkout, branch, sync detail, autosave state or author recovery control is drawn in `12c`.3 / `12d`.3, and the heading names the *review*. Where the last mode cannot be established, the neutral row is drawn — the fallback never guesses author or reviewer context.
 
@@ -116,8 +125,8 @@ Drawn in **`12f`**. **Recorded in J15** (ruled 2026-09-04). J15 originally defin
 
 | Guard situation | Native close (Windows `✕`, macOS red light) does |
 |---|---|
-| **No guard applies** — nothing unsaved, no untitled buffer, no active or awaiting run, no unsent reviewer work | **Closes the window**, exactly as from the ordinary shell. Nothing is drawn; there is no fallback-specific confirmation |
-| **Any guard would normally hold** — dirty or untitled author work, an active or awaiting run, unsent reviewer comment or suggestion | **Refuses.** The fallback stays mounted, the protected work stays protected, a mode-safe reason appears in the status slot, and `[Reload window]` remains the only action |
+| **No guard applies** — nothing unsaved, no untitled buffer, no active or awaiting run, no reviewer draft being written | **Closes the window**, exactly as from the ordinary shell. Nothing is drawn; there is no fallback-specific confirmation |
+| **Any guard would normally hold** — dirty or untitled author work, an active or awaiting run, a reviewer comment or suggestion still being written | **Refuses.** The fallback stays mounted, the protected work stays protected, a mode-safe reason appears in the status slot, and `[Reload window]` remains the only action |
 
 **Why refusal and not a confirm-and-discard.** The dirty-close guard, the untitled-close guard, the run-refusal dialog and the reviewer send confirmation all lived in the failed tree. A discard offer here would assert loss semantics the body has already declined to assert — it says Emend *can’t confirm whether every unsaved edit was kept* — so a `Close anyway` directly above that sentence would contradict it. Refusal is the only disposition consistent with the copy, and recovering the real guards is what the one button is for.
 
@@ -127,14 +136,17 @@ Drawn in **`12f`**. **Recorded in J15** (ruled 2026-09-04). J15 originally defin
 
 **Mode-safe, and assembled from the guards actually holding.** No document, project, path, branch, checkout or run is named in either mode; where only one guard holds, only that clause renders. No `Close anyway`, `Discard`, `Stop` or `Send` appears — those are ordinary controls.
 
-**The two refusal strings are adopted in §2.** Every string in turn 12 is §2 verbatim, these two included. What `12f` settles is the composition and the disposition:
+**(48) The refusal is assembled, not picked from a list** (CJ, 2026-09-07; §2). Opener, then one clause for each guard that holds, then closer:
 
-- Author, guards holding — `Emend can’t close this window yet. There’s unsaved work, and an agent run may still be active. Reload the window to get the ordinary controls back.`
-- Reviewer, guards holding — `Emend can’t close this review yet. A comment or suggestion may not have been sent. Reload the window to get the ordinary controls back.`
+- **Opener:** `Emend can’t close this window yet.` **Closer:** `Reload the window to get the ordinary controls back.`
+- **Clauses, in order:** `There’s unsaved work` · `An untitled document is open` · `An agent run may still be active`.
+- **Joining:** one stands alone; two take `, and`; three take commas with `, and` before the last. Only the first keeps its capital.
+- **Drawn:** unsaved and run (`12f`); untitled alone (`33c.1`); all three, the longest (`33c.2`).
+- **Reviewer:** always `Emend can’t close this review yet. A comment or suggestion may not have been sent. Reload the window to get the ordinary controls back.` Only a draft still being written holds the close. A queued comment is safe and doesn't (CJ, 2026-09-07).
 
 ## 6. Deliberately absent
 
-Every item below is absent by ruling, not undrawn. Do not add it, and do not derive it from another surface in this folder.
+**(48) Where each absence comes from.** Ruled by CJ on 2026-09-04: no Dismiss or discard, no second action, and no agent activity, permission controls or Stop. Appearance, decided here: no alarm icons, no responsive rule. Accepted by CJ on 2026-12-26 (UXR-Q24.3): no raw error detail, no toast or status band, and no reassurance, as standing rules. Do not add any of them, and do not derive them from another surface in this folder.
 
 - **No `Dismiss`**, and no in-surface close or discard. Dismissal would recreate the blank window this state exists to prevent, and an in-surface discard would need loss semantics the failed tree took with it. Closing stays the platform frame's job — governed by §5a.
 - **No `Try another way`**, alternate route, safe-mode entry or second action of any kind. One control.
@@ -147,6 +159,6 @@ Every item below is absent by ruling, not undrawn. Do not add it, and do not der
 
 ## 7. What is not settled here
 
-- **Behavior is not.** J15 and §2 are **proposed, not ratified** — though the Principle 3 / J7 exception and the native-close disposition (§5a) are **recorded in J15**, not open questions. The render-boundary signal, structured logging without consuming the runtime signal, mode establishment outside the failed tree, and the remount success / rejection / bounded-noncompletion contract are the **Architect's**, and J15 states they do not inherit TD-25 by analogy.
+- **Behavior is not this file's.** J15 and §2 own it; UXR-Q24 is closed. The render-boundary signal, structured logging without consuming the runtime signal, mode establishment outside the failed tree, and the remount success / rejection / bounded-noncompletion contract are the **Architect's**, and J15 states they do not inherit TD-25 by analogy.
 - **The pending → success transition is undrawn.** `12c`.5 / `12d`.5 draw the pending state; what the window shows between a successful remount request and the ordinary entry path rendering is not drawn, deliberately — it is the ordinary entry path's own first frame.
-- **No dark mode**, consistent with the rest of this folder.
+- **(48) Dark, accepted (48-1), drawn in turn 33.** Until it is built the app shows the light screen in its dark theme. Values, all existing: title bar `#1E1F22`, body `#26282C`, line `#3A3D42`, heading, text and status `#E6E7EA` (11.9:1), reload-failure line `#F87171` (5.34:1), button `#E6E7EA` with `#1E1F22` text, pending button `#3A3D42` with `#9AA0A6` text. Focus: Windows 2px `#E6E7EA`; macOS 3px `rgba(165,176,255,.72)`.

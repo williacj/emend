@@ -36,4 +36,12 @@ Absent, not greyed out: rail, tabs, agent, formatting, Accept, Reject, Resolve, 
 
 ## Not drawn
 
-The author's card for a reviewer's suggestion with `Apply` (J4), `Set up` and GitHub sign-in for the author, choosing documents behind `+ Add documents…`, removing a reviewer's access, and the invitation email.
+**(48)** The author's card for a suggestion is drawn: `34a`–`34d`, `comments.md`. **(50)** The rest is drawn in turn 40, below.
+
+## Setting up, adding, removing (`40a`–`40d`, refresh (50))
+
+- **Set up (`40a`).** The line in the sheet changes in place: `Setting up this folder…`; then, if GitHub isn’t connected, the code and `Open GitHub`; then the offer of a private copy, which always waits for a press because it sends the project off this computer; then `Private copy ready: <owner>/<name>. Only you and your reviewers can see it.` Finished steps stay as `✓` lines. A failure names the step, and the finished ones stay finished. Nothing typed in the sheet is lost.
+- **`+ Add documents…` (`40b`) (accepted, 50-5).** 360px, under the link: a search field, the project’s documents by folder with checkboxes, `Add 2`, `Cancel`. Documents already in the review are ticked, unavailable and say `already in`. An untitled document isn’t offered.
+- **`Reviewers…` (`40c`) (accepted, 50-6)** on the review’s card, live or ended. Lists everyone who can read the project because of an invitation, from any review: `Send again` for an invitation not accepted, `Remove…` for all. The question says it covers every review in the project and that posted comments stay; focus on `Cancel`. An ended review’s card names who can still read.
+- **What the reviewer reads (`40d`).** GitHub sends the email and sets its look, so it isn’t drawn. Emend writes the text: who asks, the review’s name, the note if there is one, the documents, how to open it in Emend, and `Prefer GitHub? You can comment on this page directly.` (accepted, 50-7: J6 says *PR*.)
+- **Dictation (accepted, 50-14).** The reviewer’s comment box is `14c`’s, mic included, with the same states. The box in `26g` was drawn before this and doesn’t show it. The *Suggest* box has none; that wasn’t asked.

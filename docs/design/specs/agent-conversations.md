@@ -167,4 +167,9 @@ Representative frames: Workshop (Win light, mac dark), permission cue expanded a
 
 ## 9. Not drawn
 
-Archive and export (F14 draws Delete only); a finished frame for *Start without it* before Send (its marker is `16g.16`); a filter or sort for the long list; the in-flight run card itself (still #1391’s — every run card in turn 16 is illustrative context).
+Archive and export, which no requirement asks for (F14 draws Delete only); a filter or sort for the long list; the in-flight run card itself (still #1391’s — every run card in turn 16 is illustrative context).
+
+## (50) The last frames (`42a`–`42d`)
+
+- **`Start without it`, before Send (`42a`):** the notice is replaced by one line, `42 earlier turns go with your next message. The Workshop summary and 9 older turns are left out.`, with `Undo`, which brings the notice back. The header says `Next message starts fresh`. Send is available; nothing has been sent.
+- **Dark (`42b`–`42d`)** for `16f`, `16g.2`, `.5`, `.6`, `.14`, `.15` and `16l.1`, `.2`, `.3`, `.5`. Same words and sizes.

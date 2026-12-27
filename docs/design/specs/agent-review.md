@@ -40,3 +40,7 @@ The emphasized card. `STAGE DONE` badge, the skill, `1 of 3` · `Verdict:` and t
 - **Comment icon:** the ordinary 24×20 icon in the right gutter, with the letter in it and its edge in the severity's colour; the accent when selected.
 - **Findings filter:** under the pills, `launch-review ▾`, `All severities ▾` and `4 findings`.
 - Marks follow the text; the report orders by severity. A finding that arrives moves nothing.
+
+## Two findings on one line (`41d`, refresh (50)) (accepted, 50-11)
+
+One margin mark and one comment icon: the letter of the higher severity, with `+1` under it in secondary ink, 500 9.5px mono. The button is 28px high and is called *2 findings on this line. Highest: High. Show them*. Pressing it shows every card, higher first.

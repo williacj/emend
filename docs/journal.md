@@ -5,6 +5,17 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#392: design refresh (51) import
+
+- Imported refresh (51) wholesale over (47). It holds refreshes (48) to (51): turns `33` to `42` draw the crash screen with an untitled document and in dark, a reviewer's suggestion on the author's side, *Missing on disk*, Compare, first launch, cloning, a project opening, Settings, the rest of reviews, the small states, and the last agent conversation frames. It records the owner's answers to 48-1 to 48-3, 49-1 to 49-3, 50-1 to 50-14 and UXR-Q24. A recursive comparison with the owner's handoff folder shows no difference.
+- The contrast figures it states for the dark *Missing on disk* bar and the dark crash screen were recomputed and match.
+- Faults in the generated files, for the next refresh:
+  - `README.md` (*Render-failure fallback*), `specs/state.md` (*Known gaps*), `specs/platform-variants.md` and `screen-map.md` still call J15 proposed and not ratified. The owner ratified it on 2026-12-26 (#385 question 5). `README.md` and `screen-map.md` also still cite UXR-Q23 or PR #2301 for it, where the question was UXR-Q24.
+  - `specs/state.md` *Known gaps* says in one line that turns `17` to `42` are drawn in dark, and in the next that dark stops at turn `36`.
+  - `README.md` still says that *Missing on disk* is undrawn. Turn `35` draws it.
+  - `specs/comments.md` still says that Dismissed's gutter icon is undrawn. Turn `32` draws it. This was already so in (47), and the #383 entry below missed it.
+- Still undrawn: an ordinary saved document while its pane is frozen during a close (UXR-Q14.7).
+
 # 2026-12-26 — williacj/emend#383: design refresh (47) import
 
 - Imported refresh (47) wholesale over (44). It holds refreshes (45) to (47): turn `32` draws a dismissed comment, and `21b` and `21c` draw *Open Workshop*. It records the owner's answers to UXR-Q12 and 45-1 and the ratification of J11. A recursive comparison with the owner's handoff folder shows no difference.

@@ -100,3 +100,7 @@ Pinned at the bottom: 1px top `#E3DFD6`, bg `#F0EDE6` (Win) / `#EDEAE2` (mac), p
 **Composer mic** (`4f`): the composer input carries the same 28×26 mic chip and states as the editor toolbar (`authoring-shell.md`), right-aligned inside the input. **(22) Provisional text** (`14d`) sits below the 38px input inside the input’s column — 4px under it, 12px inset, wrapping within the input width and never under `Send`; `Send` stays level with the input. An error echo takes the same slot in `#A33A2E`. **Collapsed return control** at 900/1000px: `14a`, `voice.md` §2.
 
 **Keyboard activation of `Timeline ››`** moves focus to the composer input; pointer activation leaves focus where it was. **Ruled by CJ, 2026-10-01 (18).**
+
+## Empty and failed (`41c`, refresh (50))
+
+Drawn as ratified in `../../ux-design.md` §2 (#1727, #1813). `No activity yet`, `No chat yet`, `No comments yet`, `No changes yet`, `No findings yet`: one line, padding 12px 14px, 12.5px, secondary ink. While loading it says nothing. A failed load keeps the cards already there and adds `Activity unavailable` / `Earlier activity could not be loaded.` / `Try again`.

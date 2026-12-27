@@ -113,6 +113,17 @@ Shown when resolved threads are expanded. Windows: 1px **dashed** `#D5D0C4`, bg 
 - **Reopened (`32b.9`):** an open card with a `Reopened` pill (500 11px body ink, edge `#CF5B22` / `#F87171`). After a hand reopen it keeps the history: `⊘ You dismissed this · 2d ago` with the note, then `↺ You reopened this · just now`. A reopen caused by a rejected change has no such lines (§2).
 - **Changes still to decide (`32b.3`):** `Mark as resolved`, `Dismiss` and `✓` are unavailable, with the reason on the card and `Go to changes`.
 
+## A reviewer's suggestion, and re-anchoring (`34a`–`34d`, refresh (48); FR-COLLAB-2b, D17, D19)
+
+- **The card.** An ordinary comment card with a `Suggestion` pill (500 11px body ink, edge `#A9C4B2` / `#86EFAC`), any words Dana wrote, then the text box of `29a`: `Now` struck through, `Proposed` underlined. Then `Apply` (ink button) and `Address with AI`.
+- **Apply** puts the words in the document as a tracked change under the reviewer's name. It doesn't accept them. The card then reads `◐ ADDRESSED — pending review` and `↳ 1 change from Dana R. · you applied it just now`, with Accept, Reject and `Go to →`. `✓`, *Mark as resolved* and *Dismiss* are unavailable until it is decided.
+- **Accepted:** the comment resolves, and says `You applied this and accepted it`. **Rejected:** it reopens with `✕ You rejected this change`, and `Apply` is offered again (accepted, 48-2).
+- **While a run has the comment,** `Apply` is unavailable, with the reason in the status box (accepted, 48-3).
+- **The words are gone:** the `original text changed` chip, `Was` in place of `Now`, one line of why, `Re-anchor`, and `Apply` unavailable.
+- **Re-anchor, for any comment.** Pressed, the card shows a box with the accent edge: `Select the new home text in the document…`, then `New home: “…”`, with `Confirm` (unavailable until there is a selection) and `Cancel`. Esc cancels. These are the app's own words. Afterwards the card keeps `Written about “…”`.
+- **The words change just as Apply is pressed:** `Not applied. The words changed just now. Nothing in the document was touched.` The box shows the new words and `Apply` works again.
+- **In the change window** (`34c`): the reviewer's name, and `From Dana's suggestion. Accepting resolves it.`
+
 ## Hidden-threads chip
 
 Centered pill: 11.5px `#6B665C`, padding 5px 12px, radius 12px, bg `#F7F5EF` (Win) / `#F5F3ED` (mac), hairline. Activating it reveals the **entire** hidden set inline.
@@ -356,3 +367,10 @@ Behaviour: `../../ux-design.md` J4 (*The `@` autocomplete*, *One post, one run*)
 - Each delivery is its own box, `↳ 2 changes from Agent · 26m ago`, with `Go to →`, `Accept both`, `Reject` (`24f`). While any change is undecided, `✓` is inert with the reason in the status box, counting **all** undecided changes.
 - On another person's comment `✎` is **absent** (J10).
 - **Untitled document (`24g`):** while it is saved, the status box reads `Saving this document before the agent starts — you can’t edit or delete this comment yet.` After a failed or cancelled save, the line from §2, and a `Save As…` button under it (accepted, CJ 2026-12-26, 39-1). `docs/mention-dispatch-visual-refresh-brief.md` predates D40 on this point; §2 wins.
+
+# Loading, failed, and icons that meet (`41c`, `41d`, refresh (50))
+
+- **Loading (accepted, 50-10):** `Loading comments…` in secondary ink under a heading with no count.
+- **Failed:** `Comments unavailable` (500) / `This document’s comments could not be loaded.` / `Try again`. The same treatment as the Timeline’s *Activity unavailable*.
+- Until they load, the toolbar, the status bar and `Address all…` show no count either. `No comments in this document` appears only after a load that found none.
+- **Two icons close together (`41d.3`):** at least 4px between them. The later one moves down, never sideways; its passage still lights up when it is chosen.

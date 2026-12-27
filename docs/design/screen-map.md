@@ -52,3 +52,13 @@ Which repo files each mock option was built from.
 | 30a–30c What comes back from *Address all* (hi-fi, (41)) | ux-design.md J4 *Batch*; src/timeline/ChangeSetCard.tsx; 15a, 25a |
 | 31a–31d Sharing conversations, and marks for unseen work (hi-fi, (43)) | ux-design.md J2 *Where history is*, §2 *Conversation states*, UXR-Q26.8, .9; functional-spec.md FR-CONV-8, D14; 16c, 16g, 26a |
 | 32a–32d A dismissed comment (hi-fi, (45)) | ux-design.md J11, §2 *Closure has two outcomes*, UXR-Q12; functional-spec.md D25, D28, D29, FR-CMT-14..21; src/comments/CommentThreadCard.tsx; 4a, 5a.4, 25c.4, 26g |
+| 33a–33c The crash screen with an untitled document open (hi-fi, (48)) | ux-design.md J15, §2 *Render-failure fallback states*; docs/j15-reload-untitled-visual-refresh-brief.md; src/renderRecovery/RenderFailureFallback.tsx; 12a–12f |
+| 34a–34d A reviewer’s suggestion, on the author’s side, and re-anchoring (hi-fi, (48)) | ux-design.md J4, J6; functional-spec.md D17, D19, FR-COLLAB-2b, FR-CMT-6; src/comments/CommentThreadCard.tsx; 24d, 26g, 29a, 32b |
+| 35a–35d Missing on disk, and line endings on opening (hi-fi, (49)) | ux-design.md *Document integrity & lifecycle moments*, J2; FR-ED-2, FR-ED-7; src/editor/MissingOnDiskBanner.tsx, MissingDocumentGuard.tsx, CrlfBanner.tsx; 11a |
+| 36a–36b Compare (hi-fi, (49)) | FR-ED-7; src/editor/ExternalChangeCompare.tsx; wireframe 1n |
+| 37a–37c First launch, and choosing what to clone (hi-fi, (50)) | ux-design.md J8 Screen 1, J9; FR-X-7, FR-X-9; src/onboarding/; wireframe 1a; 13a, 23a, 27a |
+| 38a–38d A project opens, the writing partner, a draft is born (hi-fi, (50)) | ux-design.md J8 Screen 2, J2 Phase B, §4 *Provider chip*; FR-X-5, FR-X-7, FR-SKILL-1; src/timeline/ProjectGroundingCard.tsx, DocumentBirthCard.tsx; wireframe 1l; 16e |
+| 39a–39d Settings (hi-fi, (50)) | ux-design.md §4 *Settings*, J7; FR-ED-2, FR-X-6, FR-X-7, FR-X-9; src/settings/SettingsDialog.tsx; wireframe 1m; 14b |
+| 40a–40d Reviews: setting up, adding, removing (hi-fi, (50)) | ux-design.md J5, J6; D12, FR-COLLAB-1, -5, -7, -8; 26a–26d |
+| 41a–41h The small states (hi-fi, (50)) | ux-design.md §2 *Timeline facet empty states*, §4, J3, J12 Phase G, UXR-Q14.1; 3a, 4c, 6a, 9g, 17e, 25d |
+| 42a–42d Agent conversations: the missing frames (hi-fi, (50)) | functional-spec.md FR-CONV-3, -7, -9; 16f, 16g, 16l, 31a |

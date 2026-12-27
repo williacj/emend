@@ -403,3 +403,7 @@ Present on the pathless pane before and after adoption (UXR-Q14.1). Under finali
   - **(21) Omission-only (`9h.2`, Windows and macOS), ruled by CJ 2026-10-01:** the tab **stays selected** after refusal. It is labelled by its **basename** (`survey-export.csv`), no `UNTITLED` qualifier, with the **amber loss marker** — a **6px `#B5871F` dot before the label** — matching Emend’s capture `docs/alignment-after/win-9h-omission-refusal-1400.png`. The accessible name carries *— earlier unsaved work was not preserved*. It has **no editable recovered buffer**: no toolbar, standing strip, caret, footer or `Save As…`, and the pane is empty `#FCFBF8`. Window title `Emend — survey-export.csv`. No active rail row. Supersedes (17)–(20) “the tab closes” for this case.
 
   Remaining lines for both cases: Proposed lines: *`<name>` can’t open as a Emend document. Its tab was closed.* / *`<name>` can’t open as a Emend document.* + muted reason run *Its unsaved work was over the session limit and wasn’t kept.*, which gives way first. Placement and both sentences are **ruled as drawn (18)**.
+
+## When `Ask agent` starts nothing (`41e`, refresh (50))
+
+In the place of the Save As failure line, in the ordinary band colours: `The agent was not started — Emend couldn’t save this document. <reason>` with `Save As…`; without a reason it ends at the first sentence; after a cancelled Save As, `The agent was not started.` and no button. No `✕` and no timer: it leaves as J12 Phase G says.

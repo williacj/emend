@@ -1,5 +1,49 @@
 # Open conflicts
 
+**No question is open for CJ after (51).**
+
+## Questions (50): all accepted
+
+**CJ accepted 50-1 to 50-14 on 2026-12-26.** The edits are in `../amendments/2026-12-26-first-launch-settings-prose.md`.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 50-1 | What does `Clone from GitHub…` open? J8 names the button only. | One dialog: choose or paste a project, then a folder (`37c`). |
+| 50-2 | Does disconnecting GitHub ask first? | Yes, because reviews stop updating (`39b.5`). |
+| 50-3 | Can people turn off *When an agent needs you*? §4 lists only the completion switch. | Yes, on by default (`39c.1`). |
+| 50-4 | How does feedback reach GitHub? | It opens a filled-in public page in the browser and the person sends it (`39c.3`). |
+| 50-5 | What does `+ Add documents…` show? | The project’s documents by folder, with ticks and a search (`40b`). |
+| 50-6 | J5 says reviewers keep read access *until you remove them*. Where do you remove them? | `Reviewers…` on the review’s card, live or ended. The question says it covers the whole project (`40c`). |
+| 50-7 | J6’s text for reviewers says *comment on this PR directly*. Keep it? | Say *this page*; some reviewers have never used GitHub (`40d`). |
+| 50-8 | How does the change group arrive in the toolbar? | At once, no movement, into the empty middle; nothing remembered about overflow (`41a`). |
+| 50-9 | How long can a skill’s description be in the rail, and do labels stay when it scrolls? | Two lines, the rest on hover and focus. The current section’s label stays at the top (`41b`). |
+| 50-10 | What does the comments column say while loading, or when it fails? | `Loading comments…`; `Comments unavailable` with `Try again`; no count anywhere until loaded (`41c`). |
+| 50-11 | Two findings on one line? | One mark: the higher letter and `+1`. It shows both cards (`41d`). |
+| 50-12 | Does an image have a right-click menu? | Yes, the short one in `41f`, never *Load*. |
+| 50-13 | Is the Timeline’s opening animated? | No. The two panels are the same width and swap at once (`41g`). |
+
+One more, with no drawing: **50-14, dictation for reviewers.** `ux-design.md` §2 has voice for the editor, chat and comments, and nothing says whether a reviewer’s comment box has the mic. Recommendation: yes, the same mic as `14c`, because it is the same box.
+
+## Questions (49): all accepted
+
+**CJ accepted 49-1 to 49-3 on 2026-12-26.** The edits are in `../amendments/2026-12-26-integrity-prose.md`.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 49-1 | In the *Missing on disk* bar, should one button be highlighted? The app treats them alike. | *Save As…*, because the open copy is the only one there is (`35a`). |
+| 49-2 | Does Compare mark what differs? v1 is two plain panes today. | Yes: tint and underline the differing words the same way on both sides, step between them, and scroll the sides together (`36a`). |
+| 49-3 | What does Compare do when there is no room for two versions? | Under 560px, one at a time with a switch (`36b.2`). |
+
+## Questions (48): all accepted
+
+**CJ accepted 48-1 to 48-3, and UXR-Q24.1 to .3, on 2026-12-26.** The edits are in `../amendments/2026-12-26-crash-and-suggestion-prose.md`.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 48-1 | The crash screen is light even when Emend is in its dark theme. Should it have a dark version? | Yes, as drawn in turn 33, with colours the app already has. |
+| 48-2 | After the author rejects an applied suggestion, can it be applied again? | Yes. The old words are back, so `Apply` comes back too (`34a.6`). |
+| 48-3 | Can a suggestion be applied while an agent is working on the same comment? | No. `Apply` waits for the run, so two answers never land on the same words (`34a.7`). |
+
 ## Questions (45): accepted
 
 **CJ accepted 45-1 on 2026-12-26.**
@@ -8,7 +52,7 @@
 |---|---|---|
 | 45-1 | Can a dismissal's note be changed or added to? J11 says a note can be added, not what happens after. | One note, not editable in the first release. To say something else, reopen and dismiss again; both stay in the history (`32b.6`). |
 
-**UXR-Q12 is accepted (CJ, 2026-12-26)** and drawn in turn 32. **20-2** waits on the Architect (#365). **(46) CJ chose:** restoring a document brings back its comments, pending changes and conversation. #365 has to make that possible before the dialog says it; `20d` keeps the other wording only as a fallback. **No design question is open for CJ.**
+**UXR-Q12 is accepted (CJ, 2026-12-26)** and drawn in turn 32. **20-2** waits on the Architect (#365). **(46) CJ chose:** restoring a document brings back its comments, pending changes and conversation. #365 has to make that possible before the dialog says it; `20d` keeps the other wording only as a fallback. 
 
 ## Questions (43): all accepted
 

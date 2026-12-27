@@ -179,3 +179,12 @@ The right rail holds **either** the timeline (372px) **or** the comments column 
 **(17) Drawn:** the empty column (`4c`/`4d`, see `comments.md`), the per-window preference across tab switches (`4c.1`), the comment-card run link (`4e`), the return to the composer (`4f`), and the automatic expansion for a run started outside a comment card (`4g`). The transition swaps the occupant 400 → 372px in one step (the document column widens by 28px and the toolbar is re-measured); no animated width is specified. The composer, provider switcher, composer mic and J13 standing line exist **only** in expanded Timeline.
 
 See `timeline-rail.md` and `comments.md`.
+
+## Small states (`41a`, `41b`, `41f`–`41h`, refresh (50))
+
+- **Toolbar (`41a`).** No changes and no comments: neither group is there, and the middle is empty. Both: changes, a 1px divider, then `Address all… ▾`. They leave for `⋯` in the ruled order: Timeline, Share, `Address all…`, `Bulk`.
+- **The change group arriving or leaving (accepted, 50-8):** at once, with no animation. It is laid out from the right, so nothing to its left moves. If the row is short, the overflow is worked out again each time; nothing is remembered.
+- **Rail (`41b`) (accepted, 50-9).** Descriptions stop at two lines. All of it is in a tooltip on hover and keyboard focus, and in the accessible name. The project name and `Workshop` stay put; the three sections scroll together under them, and the label of the section you are in stays at the top with a 1px line below it.
+- **Opening the Timeline (`41g`) (accepted, 50-13).** The comments column and the Timeline are both 372px and swap in one step. The text doesn’t move. From the keyboard, focus goes to the control that closes it, and back to the chip after.
+- **Format buttons (`41h`).** 28×26, radius 5px. **B** 700 13px, *I* 500 13.5px serif italic, `H1` 600 12px are type; the list button is a 16px drawing, three dots and three lines, 1.5px stroke. Hover `#F0EDE6` / `#3A3D42`; on `#E1E0F8` with `#4F46E5` / `#23284D` with `#B7C0FF`, and `aria-pressed`; focus 2px at 1px; unavailable 55%. No longer placeholders.
+- **Images that can’t be shown (`41f`).** Hover: hover fill, edge in secondary ink. Selected: 2px accent outline at 1px. Its menu is in `formatted-view.md`.
