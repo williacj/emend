@@ -5,7 +5,7 @@
 // ABOUTME: the editor-anchored comment popover's wiring: the create trigger, the highlight click
 // ABOUTME: deep-link, and the revision-gated seed the highlight layer reads.
 import { createRef } from "react";
-import { undoDepth } from "@codemirror/commands";
+import { redo, undo, undoDepth } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -663,6 +663,31 @@ describe("editor/EditorShell — ref.decideChanges(): the ids-in seam for a call
 
     expect(ref.current?.decideChanges(["7"], "accept")).toEqual(["7"]);
     expect(ref.current?.getContent()).toBe("Hello brave world\n");
+  });
+
+  it("reports what each accept, undo and redo left a change as (FR-CMT-3/7)", async () => {
+    const content = "Hello {++brave ++}world\n";
+    openDocumentMock.mockResolvedValueOnce({ content, revision: "blake3:abc" });
+    parseChangesMock.mockResolvedValueOnce([
+      { id: "7", full: { from: 6, to: 18 }, kind: "insertion", text: { from: 9, to: 15 } },
+    ]);
+    const onChangeOutcomes = vi.fn();
+    const ref = createRef<EditorShellHandle>();
+    const { container } = render(
+      <EditorShell ref={ref} root="/project" path="a.md" onChangeOutcomes={onChangeOutcomes} />,
+    );
+    await waitFor(() => expect(screen.getByText("1 of 1")).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+
+    act(() => { ref.current?.decideChanges(["7"], "accept"); });
+    act(() => { undo(view); });
+    act(() => { redo(view); });
+
+    expect(onChangeOutcomes.mock.calls).toEqual([
+      [["7"], "accept"],
+      [["7"], null],
+      [["7"], "accept"],
+    ]);
   });
 
   it("returns an empty array and changes nothing when none of the ids is a live change", async () => {
@@ -4245,6 +4270,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
     pending_guidance: null,
     concluded_run: null,
     linked_changes: [],
+    changes_after_resolve: 0,
   };
 
   beforeEach(() => {

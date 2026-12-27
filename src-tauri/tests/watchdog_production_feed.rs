@@ -40,6 +40,9 @@ fn wait_until(timeout: Duration, description: &str, predicate: impl Fn() -> bool
 fn open_production_project(
     root: &Path,
 ) -> (emend_lib::agent::project::SharedOpenProject, RunQueue) {
+    // The first call builds the binary and can wait on another cargo process's build lock, so it
+    // is made here rather than by the spawner inside a test's timed wait.
+    fake_agent_bin();
     let session = new_session();
     open_project_on(
         &session,

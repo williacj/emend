@@ -228,6 +228,23 @@ export async function parseChanges(doc: DocRef | DocIdRef | null, content: strin
   return callBackend<ParsedChange[]>("parse_changes", { doc, content });
 }
 
+/** The project-relative document whose saved text still carries each of `changeIds` as a pending
+ * change. An id no document carries is left out. */
+export async function standingChanges(root: string, changeIds: string[]): Promise<Record<string, string>> {
+  return callBackend<Record<string, string>>("standing_changes", { root, changeIds });
+}
+
+/** Returns to undecided every comment-linked change `path`'s saved text still carries as pending,
+ * for a buffer that has just taken that text. Resolves whether any thread changed. */
+export async function reconcileChangeDecisions(
+  root: string,
+  path: string,
+  author: string,
+  timestamp: number,
+): Promise<boolean> {
+  return callBackend<boolean>("reconcile_change_decisions", { root, path, author, timestamp });
+}
+
 /**
  * Captures a `textops::Anchor` (TD-4's shared anchor shape) at `[utf16Offset, utf16Offset +
  * utf16Length)` of `content` — the quote-bar's selection→anchored-message flow (P2b-7, UX

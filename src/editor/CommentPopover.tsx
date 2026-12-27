@@ -80,6 +80,9 @@ export interface CommentPopoverProps {
   /** Accepted run identity and D31 fact, captured with the same submit envelope sent to transport. */
   onCommentRunLink?: (root: string, owner: CommentDocumentOwner, threadId: string, link: CommentRunLink) => void;
   onFocusChange?: (changeId: string) => boolean;
+  /** Enacts an accept or reject of linked changes in the document's text, which is what records it
+   * on the thread. Without an editor to enact it, the decision is recorded directly. */
+  onDecideInDocument?: (root: string, path: string, changeIds: string[], decision: LinkedChangeDecision) => void;
   /** Sends an anchored thread's passage to the containing live editor for resolution. */
   onFocusAnchor?: (anchor: Anchor) => void;
   /** Reads every open document at submit time for FR-CHAT-4's `open_documents` envelope (#1724) —
@@ -123,6 +126,7 @@ export function CommentPopover({
   onAddressRunStarted,
   onCommentRunLink,
   onFocusChange,
+  onDecideInDocument,
   onFocusAnchor,
   openDocuments = NO_OPEN_DOCUMENTS_READER,
   liveRunIds,
@@ -327,6 +331,10 @@ export function CommentPopover({
             void dispatchAddress(thread, guidance);
           } : undefined}
           onDecideLinkedChanges={(changeIds: string[], decision: LinkedChangeDecision) => {
+            if (owner.kind === "path" && onDecideInDocument) {
+              onDecideInDocument(root, owner.path, changeIds, decision);
+              return;
+            }
             const updated = owner.kind === "id"
               ? decideLinkedChanges(root, owner, thread.id, author, timestamp(), changeIds, decision, liveContent())
               : decideLinkedChanges(root, owner.path, thread.id, author, timestamp(), changeIds, decision);

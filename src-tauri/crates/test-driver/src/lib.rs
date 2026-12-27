@@ -27,7 +27,9 @@ use emend_lib::commands::agent::{
     start_run_on, CommandError as AgentCommandError, COMMENT_EVENT, DELIVERY_EVENT,
     DOCUMENT_BIRTH_EVENT,
 };
-use emend_lib::commands::changes::{parse_changes, parse_changes_by_id, DocRef};
+use emend_lib::commands::changes::{
+    parse_changes, parse_changes_by_id, reconcile_change_decisions, standing_changes, DocRef,
+};
 use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
 use emend_lib::commands::diagnostics::{report_render_failure_on, RenderFailureDiagnosticInput};
 use emend_lib::commands::document::{
@@ -293,6 +295,9 @@ struct ProposeChangesArgs {
     edits: serde_json::Value,
     summary: String,
     change_set_meta: Option<serde_json::Value>,
+    /// The run delivering, as a spawned CLI's own `X-Emend-Run` header would name it.
+    #[serde(default)]
+    run_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1492,6 +1497,32 @@ struct DecideLinkedChangesArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StandingChangesArgs {
+    root: String,
+    change_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReconcileDecisionsArgs {
+    root: String,
+    path: String,
+    author: String,
+    timestamp: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordChangeDecisionsArgs {
+    root: String,
+    change_ids: Vec<String>,
+    decision: Option<LinkedChangeDecision>,
+    author: String,
+    timestamp: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DecideLinkedChangesByIdArgs {
     root: String,
     doc_id: String,
@@ -2106,6 +2137,12 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         }),
         "/open_document" => run(body, |a: OpenArgs| open_document(a.root, a.path)),
         "/parse_changes" => run(body, |a: ParseChangesArgs| parse_changes(a.doc, a.content)),
+        "/standing_changes" => run(body, |a: StandingChangesArgs| {
+            standing_changes(a.root, a.change_ids)
+        }),
+        "/reconcile_change_decisions" => run(body, |a: ReconcileDecisionsArgs| {
+            reconcile_change_decisions(a.root, a.path, a.author, a.timestamp)
+        }),
         "/parse_changes_by_id" => run(body, |a: IdContentArgs| {
             parse_changes_by_id(a.root, a.doc_id, a.content)
         }),
@@ -2300,6 +2337,7 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                 a.summary,
                 a.change_set_meta,
                 Some(observer),
+                a.run_id.as_deref(),
             )
         }),
         // The agent's two comment tools, through the same `McpContext` and observer edge the app's
@@ -2533,6 +2571,15 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                 a.timestamp,
                 a.change_ids,
                 a.decision,
+            )
+        }),
+        "/record_change_decisions" => run(body, |a: RecordChangeDecisionsArgs| {
+            comments::record_change_decisions(
+                a.root,
+                a.change_ids,
+                a.decision,
+                a.author,
+                a.timestamp,
             )
         }),
         "/decide_linked_changes_by_id" => run(body, |a: DecideLinkedChangesByIdArgs| {

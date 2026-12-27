@@ -30,6 +30,7 @@ const recreateCapabilityMock = vi.fn<
   (path: string) => Promise<import("./editor/ipc").RecreateCapability>
 >(async (path: string) => ({ path, status: "confinement_unavailable" }));
 vi.mock("./editor/ipc", () => ({
+  reconcileChangeDecisions: async () => false,
   openDocument: (...args: unknown[]) => openDocumentMock(...args),
   saveDocument: (...args: unknown[]) => saveDocumentMock(...args),
   saveDocumentAs: (...args: unknown[]) => saveDocumentAsMock(...args),

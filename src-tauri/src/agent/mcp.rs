@@ -586,7 +586,10 @@ fn call_tool(
         }
         "list_documents" => ctx.list_documents(),
         "create_document" => ctx.create_document(arguments),
-        "propose_changes" => ctx.propose_changes(arguments),
+        "propose_changes" => match run_id {
+            Some(id) => ctx.propose_changes_for_run(arguments, id),
+            None => ctx.propose_changes(arguments),
+        },
         "add_comments" => ctx.add_comments(arguments),
         "reply_to_comment" => match run_id {
             Some(id) => ctx.reply_to_comment_for_run(arguments, id),
@@ -720,6 +723,7 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::comments;
 
     #[test]
     fn bind_listens_on_loopback_only() {
@@ -745,5 +749,147 @@ mod tests {
         assert!(!authorized("secret", Some("Bearer secre"))); // length mismatch
         assert!(!authorized("secret", Some("secret"))); // no scheme
         assert!(!authorized("secret", None)); // absent
+    }
+
+    /// A project holding `draft.md` and one comment per entry of `bodies`, each addressed by
+    /// `run-1`.
+    fn addressed_project(bodies: &[&str]) -> (tempfile::TempDir, String, Vec<String>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        std::fs::write(dir.path().join("draft.md"), "Hello world.\n").unwrap();
+        let mut thread_ids: Vec<String> = Vec::new();
+        for (index, body) in bodies.iter().enumerate() {
+            comments::create_comment(
+                root.clone(),
+                "draft.md".into(),
+                "cj".into(),
+                (*body).into(),
+                None,
+                index as i64,
+            )
+            .unwrap();
+            let id = reload(&root)
+                .into_iter()
+                .map(|thread| thread.id)
+                .find(|id| !thread_ids.contains(id))
+                .unwrap();
+            thread_ids.push(id);
+        }
+        for id in &thread_ids {
+            comments::address_with_ai(
+                root.clone(),
+                "draft.md".into(),
+                id.clone(),
+                "cj".into(),
+                10,
+                "run-1".into(),
+                None,
+            )
+            .unwrap();
+        }
+        (dir, root, thread_ids)
+    }
+
+    /// Delivers two changes through the dispatch a spawned CLI reaches, as `run_id`.
+    fn deliver_as_run(root: &str, run_id: &str) -> Vec<String> {
+        let ctx = McpContext::new(root, Vec::new());
+        let revision = ctx.get_document_state("draft.md").unwrap()["revision"].clone();
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "propose_changes", "arguments": {
+                "doc": "draft.md",
+                "revision": revision,
+                "edits": [
+                    { "range": { "offset": 0, "length": 5 }, "replacement": "Howdy" },
+                    { "range": { "offset": 11, "length": 1 }, "replacement": "!" },
+                ],
+                "summary": "Reworded.",
+                "change_set_meta": {},
+            }},
+        });
+        let response: Value =
+            serde_json::from_str(&dispatch(&body.to_string(), &ctx, Some(run_id))).unwrap();
+        response["result"]["structuredContent"]["applied"]
+            .as_array()
+            .unwrap_or_else(|| panic!("delivery refused: {response}"))
+            .iter()
+            .map(|change| change["change_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn reload(root: &str) -> Vec<comments::ThreadWire> {
+        comments::load_comment_threads_on(
+            root,
+            "draft.md",
+            &std::collections::HashSet::from(["run-1".to_string()]),
+            &Default::default(),
+            || 100,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_delivery_by_a_one_comment_address_run_links_every_change_to_that_thread() {
+        let (_dir, root, _) = addressed_project(&["Reword this."]);
+
+        let delivered = deliver_as_run(&root, "run-1");
+
+        assert_eq!(delivered.len(), 2);
+        let linked: Vec<String> = reload(&root)[0]
+            .linked_changes
+            .iter()
+            .map(|change| change.change_id.clone())
+            .collect();
+        assert_eq!(linked, delivered);
+    }
+
+    #[test]
+    fn a_delivery_by_a_run_addressing_two_comments_links_nothing() {
+        let (_dir, root, _) = addressed_project(&["Reword this.", "And this."]);
+
+        deliver_as_run(&root, "run-1");
+
+        for thread in reload(&root) {
+            assert!(thread.linked_changes.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_delivery_by_a_run_addressing_no_comment_links_nothing() {
+        let (_dir, root, _) = addressed_project(&["Reword this."]);
+
+        deliver_as_run(&root, "run-chat");
+
+        assert!(reload(&root)[0].linked_changes.is_empty());
+    }
+
+    #[test]
+    fn a_delivery_into_a_thread_resolved_mid_run_brings_it_back_undecided() {
+        let (_dir, root, ids) = addressed_project(&["Reword this."]);
+        comments::resolve_comment(
+            root.clone(),
+            "draft.md".into(),
+            ids[0].clone(),
+            "cj".into(),
+            20,
+        )
+        .unwrap();
+
+        deliver_as_run(&root, "run-1");
+
+        let thread = &reload(&root)[0];
+        assert!(!thread.resolved);
+        assert!(!thread.reopened);
+        assert_eq!(thread.linked_changes.len(), 2);
+        assert_eq!(thread.changes_after_resolve, 2);
+    }
+
+    #[test]
+    fn a_delivery_into_a_thread_no_one_resolved_reports_no_changes_after_a_resolve() {
+        let (_dir, root, _) = addressed_project(&["Reword this."]);
+
+        deliver_as_run(&root, "run-1");
+
+        assert_eq!(reload(&root)[0].changes_after_resolve, 0);
     }
 }

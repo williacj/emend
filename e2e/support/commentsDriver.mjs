@@ -34,6 +34,18 @@ export function replyToComment(root, path, threadId, author, body, defense, publ
   return post("reply_comment", { root, path, threadId, author, body, defense, published, timestamp });
 }
 
+/** Records an Address run as started on a thread — mirrors `commands::comments::address_with_ai`.
+ * For a run that must still be working while something else happens, which the driver's own runs
+ * cannot be: they end at once. */
+export function addressWithAi(root, path, threadId, author, timestamp, runId) {
+  return post("address_with_ai", { root, path, threadId, author, timestamp, runId });
+}
+
+/** Resolves a thread by hand — mirrors `comments/ipc.ts#resolveComment`. */
+export function resolveComment(root, path, threadId, author, timestamp) {
+  return post("resolve_comment", { root, path, threadId, author, timestamp });
+}
+
 /**
  * Arms the driver's one-shot batch fault window (#538): the **next** `address_all_with_ai` — the
  * app's own, made by the real UI — has its sidecar made read-only once `failAfter` appends have

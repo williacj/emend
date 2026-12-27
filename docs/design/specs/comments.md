@@ -295,3 +295,13 @@ The 340px popover composer carries the shared 28×26 mic. **Placement:** the lef
 - **Retained as the target:** M3, the shipped filter order and labels.
 - **Ruled by CJ:** M2 (omit the clause at 0 held), M4 (filter scope), M10 (focus on open; Escape returns focus to the invoker, an outside click leaves it with the clicked target), and **M11 (run-card focus after admission from either Timeline state)**. M11 shipped in #2678.
 - **Nothing is open.**
+
+## Comment on the whole document (`19a`–`19e`, refresh (36))
+
+- **Header button.** *+ Comment on document*: a secondary button in the column header, between the count and the sort chip, 11.5px, padding 4px 10px. Rest, hover (`#F0EDE6` / `#3A3D42`), pressed (`#E8E4DB`), keyboard focus (2px accent ring, 1px offset) and disabled (tertiary ink) are drawn in `19a`. Disabled where the document can't take comments.
+- **The box (`19b`).** Opens at the top of the column, above every card, with focus in it. A *¶ Whole document* chip names its target instead of a quote (11px 500, toolbar fill, 1px edge, radius 10px). The field takes the accent edge and the `.18` focus halo. *Comment* is disabled until there is text. Esc and *Cancel* close it and return focus to the header button.
+- **The card (`19c`).** An ordinary thread card with the chip in place of the quote. No gutter icon and no highlight in the text: it has no anchor (§2, the fourth carrier binds only where a live anchor exists).
+- **Order (accepted, CJ 2026-12-26).** Position order already puts document-level threads in the unpositioned tail (UXR-Q13). A quiet divider, *ABOUT THE WHOLE DOCUMENT* (10.5px 500, `.08em`, with a 1px rule), separates them from anchored threads. Recency shows no divider.
+- **Empty column (`19d`, Proposed copy).** *No comments in this document* (500 12.5px) and *Select text to comment on it, or use Comment on document above.* (12px secondary). The header button stays.
+- **App menu (`19e`).** Edit › *Comment on Document*, after Select All, on both platforms. No shortcut.
+- **When the comments column is hidden (Proposed, question 19-1).** The Timeline keeps the rail. The box opens as the editor's comment popover (340px, popover shadow), pinned to the top right of the document pane. After *Comment* it does not vanish: it becomes a confirmation, *Comment added to the whole document.* / *It's in the comments column, which the Timeline is covering.*, with *Show comments* (switches the rail to the comments column and selects the new thread) and *Done* (focused). The toolbar's comment count steps up and takes a brief accent tint; under reduced motion the tint simply appears and clears. No timer closes the confirmation.

@@ -134,6 +134,8 @@ export interface CommentThread {
    * clears it on the backend — "the user's next action on the thread" the exit table names. */
   concluded_run: ConcludedRun | null;
   linked_changes: LinkedChange[];
+  /** Changes delivered over a manual resolve taken mid-run (FR-CMT-21(b)); `0` when none. */
+  changes_after_resolve: number;
 }
 
 /** A targeted run holds the comment through partial delivery. A pending marker is conservative
