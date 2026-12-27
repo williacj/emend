@@ -107,4 +107,8 @@ pub trait DeliveryOutcomeObserver: Send + Sync {
     /// Called only after a delivery outcome has persisted. Implementations should be idempotent:
     /// one run may land more than one delivery before it completes.
     fn landed(&self);
+
+    /// Called after `create_document` has written its file. Separate from [`landed`](Self::landed):
+    /// a new document is no tracked change or comment, so it suppresses no reply (#1118).
+    fn document_created(&self) {}
 }

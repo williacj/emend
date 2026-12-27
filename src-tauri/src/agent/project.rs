@@ -76,6 +76,7 @@ struct RunDeliveryOutcomes(Mutex<Option<RunDeliveryOutcome>>);
 struct RunDeliveryOutcome {
     run_id: String,
     landed: bool,
+    created_document: bool,
 }
 
 impl RunDeliveryOutcomes {
@@ -83,7 +84,16 @@ impl RunDeliveryOutcomes {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(RunDeliveryOutcome {
             run_id: run_id.to_string(),
             landed: false,
+            created_document: false,
         });
+    }
+
+    fn created_document_for(&self, run_id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|outcome| outcome.run_id == run_id && outcome.created_document)
     }
 
     fn landed_for(&self, run_id: &str) -> bool {
@@ -114,6 +124,17 @@ impl DeliveryOutcomeObserver for RunDeliveryOutcomes {
             .as_mut()
         {
             outcome.landed = true;
+        }
+    }
+
+    fn document_created(&self) {
+        if let Some(outcome) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            outcome.created_document = true;
         }
     }
 }
@@ -521,6 +542,14 @@ impl RunObserver for OpenProjectRunObserver {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_some_and(|project| project.delivery_outcomes.landed_for(run_id))
+    }
+
+    fn created_document(&self, run_id: &str) -> bool {
+        self.session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|project| project.delivery_outcomes.created_document_for(run_id))
     }
 
     /// D4 continuity (#1723): persists the run's captured provider session id as this project's

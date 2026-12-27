@@ -90,8 +90,9 @@ pub enum RunPhase {
     /// Resolved after [`RunQueue::stop`] signaled it (FR-X-3 cancellable). `delivered`
     /// distinguishes ux-design.md §2/J7's two honest stop outcomes — `false` renders "STOPPED —
     /// nothing applied", `true` renders "STOPPED — partial delivery" — from whether any TD-1 §3.2
-    /// delivery call (`propose_changes`, `add_comments`, `reply_to_comment`) was ever observed in
-    /// the stream before the kill ([`AgentSession::saw_delivery`], TD-1/FR-AGENT-6 by architecture).
+    /// delivery call (`propose_changes`, `add_comments`, `reply_to_comment`) was observed in the
+    /// stream before the kill ([`AgentSession::saw_delivery`]), or a file write completed
+    /// ([`AgentSession::completed_file_write`], [`RunObserver::created_document`]).
     /// **#1404:** this used to read `AgentSession::saw_propose_changes` alone, so a run stopped
     /// after it had already filed a comment — durably on the TD-4 sidecar — reported "nothing
     /// applied" regardless; `saw_delivery` is the wider, comment-inclusive signal #1118 introduced
@@ -277,6 +278,12 @@ pub trait RunObserver: Send + Sync {
     /// suppress the agent's only explanation (#1420, FR-X-5). The default keeps bare queue users
     /// prose-only unless their owning project supplies the persistence fact.
     fn delivery_landed(&self, _run_id: &str) -> bool {
+        false
+    }
+
+    /// Whether this run's `create_document` call wrote a file, as the project's MCP boundary
+    /// recorded it. A Stop can kill the child before the stream echoes that call's result.
+    fn created_document(&self, _run_id: &str) -> bool {
         false
     }
 
@@ -672,7 +679,8 @@ fn spawn_pending_until_running(
 /// Drains `session`'s stream to end-of-stream (or a read error) — pushing `emitter` an updated
 /// [`RunStatus`] every time a line carries a new J1 activity-feed entry — decides the terminal
 /// [`RunPhase`] (`Stopped { delivered }` iff a stop was requested, `delivered` from
-/// [`AgentSession::saw_delivery`]; else `Failed`, or `Completed { reply }` carrying
+/// [`AgentSession::saw_delivery`], [`AgentSession::completed_file_write`] and
+/// [`RunObserver::created_document`]; else `Failed`, or `Completed { reply }` carrying
 /// [`AgentSession::reply`] — but only for a run that landed no delivery, per
 /// [`RunObserver::delivery_landed`] and `RunPhase::Completed`'s own docs), records it against `id`
 /// if it's still the active run (pushing one final `emitter` update), and, if something is
@@ -726,16 +734,18 @@ fn drain_and_advance(
         }
     };
     let mut read_error = drain_session(&mut session);
-    // All three captured before `stop()` consumes `session`: `delivered` is the one signal this
-    // layer has for J7's "nothing applied" vs. "partial delivery" distinction
-    // (`RunPhase::Stopped`'s own docs) — `saw_delivery`, not `saw_propose_changes`, so a stop after
-    // a filed comment reports honestly too (#1404: a comment is as durable on the TD-4 sidecar as a
-    // change set is on the document, and reporting "nothing applied" over it was the same dishonest
-    // stop card J7's two-outcome split exists to prevent, FR-X-5) — and `reply` is the agent's
+    // All captured before `reap()` consumes `session`. `delivered` and `wrote_file` feed J7's
+    // "nothing applied" vs. "partial delivery" distinction (`RunPhase::Stopped`'s own docs);
+    // only `delivered` gates the resume fallback. It is `saw_delivery`, not
+    // `saw_propose_changes`, so a stop after a filed comment reports honestly too (#1404: a comment
+    // is as durable on the TD-4 sidecar as a change set is on the document, and reporting "nothing
+    // applied" over it was the same dishonest stop card J7's two-outcome split exists to prevent,
+    // FR-X-5) — and `reply` is the agent's
     // answer for the turn — kept only for a run that landed no delivery, so the answer never
     // doubles as a second, competing report of a change set or comment the timeline is already
     // showing (`RunPhase::Completed`'s own docs, CJ's ruling on #1118).
     let mut delivered = session.saw_delivery();
+    let mut wrote_file = session.completed_file_write();
     let mut delivery_landed = observer.delivery_landed(&id);
     let mut reply = session
         .reply()
@@ -801,6 +811,7 @@ fn drain_and_advance(
                     read_error = drain_session(&mut fresh);
                     recovered = fresh.completed_successfully();
                     delivered |= fresh.saw_delivery();
+                    wrote_file |= fresh.completed_file_write();
                     delivery_landed = observer.delivery_landed(&id);
                     reply = fresh
                         .reply()
@@ -825,10 +836,14 @@ fn drain_and_advance(
             },
         }
     }
+    // Read after the child is reaped and before `end_run` discards the run's record.
+    wrote_file |= observer.created_document(&id);
     observer.end_run(&id);
 
     let phase = if stop_requested.load(Ordering::SeqCst) {
-        RunPhase::Stopped { delivered }
+        RunPhase::Stopped {
+            delivered: delivered || wrote_file,
+        }
     } else if let Some(message) = read_error {
         RunPhase::Failed { message }
     } else if let Some(message) = provider_error {

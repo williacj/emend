@@ -523,6 +523,10 @@ impl McpContext {
                 ToolError::Io(e.to_string())
             }
         })?;
+        // The file is on disk from here, whatever the identity mint below does.
+        if let Some(observer) = &self.outcome_observer {
+            observer.document_created();
+        }
 
         let normalized = self.relative_to_root(&identity)?;
         let doc_id = self.store.get_or_mint_for_path(&normalized)?;

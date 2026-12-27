@@ -12,6 +12,7 @@ use emend_lib::agent::run_queue::{
     StopOutcome,
 };
 use emend_lib::agent::session::{AgentSession, SessionError};
+use serde_json::{json, Value};
 
 mod common;
 use common::{fake_agent_bin, fake_agent_scenario, workdir};
@@ -1106,6 +1107,150 @@ fn stopping_a_run_after_an_add_comments_announcement_resolves_delivered_true() {
     let phase = wait_until_terminal(&queue, &id, Duration::from_secs(10));
 
     assert_eq!(phase, RunPhase::Stopped { delivered: true });
+}
+
+// --- #297: a stopped run must not claim nothing was applied when it changed files ---------------
+
+fn tool_use(id: &str, name: &str, input: Value) -> Value {
+    json!({ "type": "assistant", "message": { "role": "assistant", "content": [
+        { "type": "tool_use", "id": id, "name": name, "input": input }
+    ] } })
+}
+
+fn tool_result(id: &str, is_error: bool) -> Value {
+    json!({ "type": "user", "message": { "role": "user", "content": [
+        { "type": "tool_result", "tool_use_id": id, "is_error": is_error, "content": "result" }
+    ] } })
+}
+
+/// A call of `name` on `path` under the project root, answered with a result.
+fn answered(name: &str, path: &str, is_error: bool) -> Vec<Value> {
+    let path = format!("${{PROJECT_ROOT}}/{path}");
+    let input = json!({ "file_path": path, "notebook_path": path });
+    vec![
+        tool_use("toolu_1", name, input),
+        tool_result("toolu_1", is_error),
+    ]
+}
+
+/// A scenario that emits `events`, then a marker the test can wait for, then hangs until stopped.
+fn hanging_scenario(dir: &Path, events: Vec<Value>) -> PathBuf {
+    let marker = tool_use("toolu_marker", "TodoWrite", json!({}));
+    let mut steps: Vec<Value> = events
+        .into_iter()
+        .chain([marker])
+        .map(|event| json!({ "emit": event }))
+        .collect();
+    steps.push(json!("hang"));
+    let path = dir.join("scenario.json");
+    std::fs::write(
+        &path,
+        json!({ "name": "stop-after-tools", "steps": steps }).to_string(),
+    )
+    .unwrap();
+    path
+}
+
+fn stop_after_marker(queue: &RunQueue, id: &str) -> bool {
+    wait_until_activity_carries(queue, id, "Planning", Duration::from_secs(10));
+    assert_eq!(queue.stop(id), StopOutcome::Stopped);
+    match wait_until_terminal(queue, id, Duration::from_secs(10)) {
+        RunPhase::Stopped { delivered } => delivered,
+        other => panic!("expected a stopped run, got {other:?}"),
+    }
+}
+
+/// The `delivered` a run resolves with when stopped after its stream has carried `events`.
+fn delivered_after_stopping(name: &str, events: Vec<Value>) -> bool {
+    let dir = workdir(name);
+    let queue = queue();
+    let id = queue.start(request(&dir, &hanging_scenario(&dir, events)));
+    stop_after_marker(&queue, &id)
+}
+
+#[test]
+fn stopping_a_run_that_created_a_document_resolves_delivered_true() {
+    let events = vec![
+        tool_use(
+            "toolu_1",
+            "mcp__emend__create_document",
+            json!({ "path": "draft.md", "content": "text" }),
+        ),
+        tool_result("toolu_1", false),
+    ];
+    assert!(delivered_after_stopping("stop-after-create", events));
+}
+
+#[test]
+fn stopping_a_run_after_a_completed_file_write_or_edit_resolves_delivered_true() {
+    for tool in ["Write", "Edit", "MultiEdit", "NotebookEdit"] {
+        let events = answered(tool, "notes.md", false);
+        assert!(
+            delivered_after_stopping(&format!("stop-after-{tool}"), events),
+            "{tool} changed a project file"
+        );
+    }
+}
+
+#[test]
+fn a_refused_or_failed_file_write_alone_does_not_make_a_stopped_run_delivered() {
+    for tool in ["Write", "Edit", "mcp__emend__create_document"] {
+        let events = answered(tool, "notes.md", true);
+        assert!(
+            !delivered_after_stopping(&format!("stop-after-failed-{tool}"), events),
+            "a failed {tool} changed nothing"
+        );
+    }
+}
+
+#[test]
+fn an_unanswered_file_write_does_not_make_a_stopped_run_delivered() {
+    let mut events = answered("Write", "notes.md", false);
+    events.truncate(1);
+    assert!(!delivered_after_stopping("stop-awaiting-write", events));
+}
+
+#[test]
+fn a_completed_write_outside_the_project_does_not_make_a_stopped_run_delivered() {
+    let events = answered("Write", "../outside.md", false);
+    assert!(!delivered_after_stopping(
+        "stop-after-outside-write",
+        events
+    ));
+}
+
+#[test]
+fn stopping_a_run_that_only_read_files_resolves_delivered_false() {
+    let events = answered("Read", "notes.md", false);
+    assert!(!delivered_after_stopping("stop-after-read", events));
+}
+
+#[test]
+fn a_successful_write_beside_a_failed_one_still_resolves_delivered_true() {
+    let mut events = answered("Write", "refused.md", true);
+    events.push(tool_use(
+        "toolu_2",
+        "Edit",
+        json!({ "file_path": "notes.md" }),
+    ));
+    events.push(tool_result("toolu_2", false));
+    assert!(delivered_after_stopping("stop-after-mixed", events));
+}
+
+/// A batch: the writing run waits behind another one and is stopped after the queue advances to it.
+#[test]
+fn a_stopped_queued_run_that_wrote_a_file_resolves_delivered_true() {
+    let dir = workdir("stop-queued-write");
+    let queue = queue();
+    let first = queue.start(request(
+        &dir,
+        &fake_agent_scenario("claude-never-terminates.json"),
+    ));
+    let writing = hanging_scenario(&dir, answered("Write", "notes.md", false));
+    let second = queue.start(request(&dir, &writing));
+    assert_eq!(queue.stop(&first), StopOutcome::Stopped);
+
+    assert!(stop_after_marker(&queue, &second));
 }
 
 /// Issue #1118 / J2 / Principle 5: a chat turn's answer has to survive the whole way out of the
