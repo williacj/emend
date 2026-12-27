@@ -90,7 +90,7 @@ The one surface where **only the outer platform frame** is drawn. Every ordinary
 | Native close (`12f`) | `✕` cell highlights `#C4402F` on the attempt; refusal leaves the fallback mounted | Red traffic light takes the platform focus halo on the attempt; same refusal |
 | Composition, copy, hierarchy, measure, focus order | **Identical on both platforms** — the column, type, gaps, the four copy rows, the pending and failed treatments and the whole mount transition do not vary. The five rows above are the complete platform delta | |
 
-See `render-failure-fallback.md`. Behavior is `../ux-design.md` J15 — **proposed, not ratified**.
+See `render-failure-fallback.md`. Behavior is `../ux-design.md` J15, **ratified by CJ 2026-12-26**.
 
 ### Live over-cap, run refusal and provenance-pending (`9e`, `9f`)
 

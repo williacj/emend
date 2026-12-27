@@ -1,6 +1,14 @@
 # Open conflicts
 
-**No question is open for CJ after (51).**
+**No question is open for CJ after (53).**
+
+## Question (52): accepted
+
+**CJ accepted 52-1 on 2026-12-26.** The edits are in `../amendments/2026-12-26-close-freeze-prose.md`.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 52-1 | While a window saves itself to close, how much of it freezes? §3 names the document pane; UXR-Q14.7 asks about the toolbar, status bar and review bar. | Everything Emend draws except *Saving your session…* (`43a`). Opening a document from the project list, or sending a message, would change what is being saved. |
 
 ## Questions (50): all accepted
 

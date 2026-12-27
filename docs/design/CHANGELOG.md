@@ -2,6 +2,19 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (53) — 52-1 accepted
+
+1. **Accepted by CJ:** 52-1. New `amendments/2026-12-26-close-freeze-prose.md`.
+2. No drawing changes, only the tag.
+
+## 2026-12-26 (52) — A saved document while its window is closing
+
+1. **Turn 43**, for UXR-Q14.7: with and without a live review, at 900px, and the status bar. It had been missed: `14f` was counted as covering it, and `14f` is an untitled document.
+2. **Out of date, corrected:** J15 is ratified (`README.md`, `state.md`, `platform-variants.md`, `screen-map.md`, turn 12’s two notes) and its question is UXR-Q24. *Missing on disk* is drawn (`README.md`). Dismissed’s gutter icon is drawn (`comments.md`). Dark runs to turn 43 (`state.md`).
+3. **Four more of the same kind**, not on the journal’s list: `project-open-status.md`, `review-with-others.md`, `timeline-rail.md`, and the reviewer’s mic in `state.md`.
+4. **No new colours.**
+5. **Proposed:** 52-1.
+
 ## 2026-12-26 (51) — 50-1 to 50-14 accepted
 
 1. **Accepted by CJ:** 50-1 to 50-14, as recommended. New `amendments/2026-12-26-first-launch-settings-prose.md`.

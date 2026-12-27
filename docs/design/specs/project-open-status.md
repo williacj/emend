@@ -264,4 +264,4 @@ J9 sends a finished clone through the same outcomes as any other open and gives 
 - **Failed:** `Emend couldn’t get partner-playbook from GitHub.` then the reason in secondary ink, `Try again`.
 - *Clone* stays in the menu item and the welcome button only.
 - From a window that has a project, work goes on underneath and the project opens in its own window (FR-X-10).
-- Not drawn: choosing what to clone and where to put it.
+- **(50)** Choosing what to clone and where to put it is `37c`, `first-launch.md`.

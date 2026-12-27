@@ -407,3 +407,13 @@ Present on the pathless pane before and after adoption (UXR-Q14.1). Under finali
 ## When `Ask agent` starts nothing (`41e`, refresh (50))
 
 In the place of the Save As failure line, in the ordinary band colours: `The agent was not started — Emend couldn’t save this document. <reason>` with `Save As…`; without a reason it ends at the first sentence; after a cancelled Save As, `The agent was not started.` and no button. No `✕` and no timer: it leaves as J12 Phase G says.
+
+## The same freeze on a saved document (`43a`, `43b`, refresh (52), UXR-Q14.7)
+
+Behaviour: `../../ux-design.md` §3 *Save-as latching, session-write finalization, and focus*, which binds every document pane. `9d.1` and `14f` draw it for an untitled one.
+
+- **What freezes (accepted, 52-1):** everything Emend draws except the words `Saving your session…`. The project list, the review bar, tabs, toolbar, text, the Timeline or the comments column, the rest of the status bar, `File`, `Edit` and `Help` on Windows, and `Share` in the macOS title bar. On macOS the system menu’s commands are unavailable. The same applies around an untitled document.
+- **How:** one 55% fade, `inert`, `aria-busy`. No control has a fade of its own, nothing is hidden, and nothing changes size or place. The review bar keeps its 36px and its last words.
+- **What doesn’t:** the title and the window’s own buttons. Closing again joins the attempt.
+- **Status bar:** after 400ms the leading slot becomes the 6px amber dot and `Saving your session…` at full contrast. The counts, `Display:` and, on Windows, the saved state stay in place, faded.
+- **Focus** goes to those words before anything freezes, with a 2px ring at 3px when the close came from the keyboard. Success closes the window. A failure raises `9c.8` over the frozen window. *Stay open* restores everything, and focus returns to the recorded cursor or selection.

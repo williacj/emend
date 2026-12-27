@@ -5,6 +5,11 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#399: design refresh (53) import
+
+- Imported refresh (53) wholesale over (51). It holds refreshes (52) and (53): turn `43` draws a saved document while its window is closing (UXR-Q14.7), and the owner's answer to 52-1 is recorded. A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs every fault that the #392 entry below lists, and draws the state that entry names as undrawn. No new fault was found.
+
 # 2026-12-26 — williacj/emend#392: design refresh (51) import
 
 - Imported refresh (51) wholesale over (47). It holds refreshes (48) to (51): turns `33` to `42` draw the crash screen with an untitled document and in dark, a reviewer's suggestion on the author's side, *Missing on disk*, Compare, first launch, cloning, a project opening, Settings, the rest of reviews, the small states, and the last agent conversation frames. It records the owner's answers to 48-1 to 48-3, 49-1 to 49-3, 50-1 to 50-14 and UXR-Q24. A recursive comparison with the owner's handoff folder shows no difference.

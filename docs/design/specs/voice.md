@@ -171,3 +171,5 @@ Evidence: the per-surface list at the top of this file. Two drawn surfaces lack 
 
 **(50)** The rest of Settings is drawn in turn 39: `settings.md`. Voice stays inside General, unchanged.
 **(51)** A reviewer’s comment box has the same mic as `14c` (accepted by CJ, 50-14).
+
+**(52)** `14f` draws the freeze on an untitled document. A saved one, and what freezes around it, is turn 43: `recovered-document.md`.

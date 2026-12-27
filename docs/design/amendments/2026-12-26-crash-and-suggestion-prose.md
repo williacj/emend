@@ -17,3 +17,5 @@
 ## Suggestions (48-2, 48-3)
 
 - **J4, the author side of a reviewer suggestion, add:** after the author rejects an applied suggestion, the thread reopens and `[Apply]` is offered again. While an agent run has the thread, queued or working, `[Apply]` is unavailable and the card says why.
+
+**(52)** J15 itself is ratified by CJ 2026-12-26. Where `ux-design.md` still heads §2 *Render-failure fallback states*, J15 or the #2130 entry as a proposal, that wording goes too.

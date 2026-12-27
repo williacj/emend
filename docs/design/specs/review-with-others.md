@@ -34,7 +34,7 @@ Absent, not greyed out: rail, tabs, agent, formatting, Accept, Reject, Resolve, 
 - **Review-level messages (`26h`):** the reviewer's status line, 46px, above the top bar, not dismissible: can't be loaded (`Try again`, `Back to reviews`), completed, ended. Ended keeps the page, read-only; with the comments discarded, the column says `The review history was discarded by CJ` and keeps what this reviewer hadn't sent.
 - **Windows menus:** Edit and Help (accepted, 39-6); an empty list says `No reviews waiting`.
 
-## Not drawn
+## Drawn since
 
 **(48)** The author's card for a suggestion is drawn: `34a`–`34d`, `comments.md`. **(50)** The rest is drawn in turn 40, below.
 

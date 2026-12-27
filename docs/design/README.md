@@ -12,7 +12,15 @@ Read `specs/` for the implementable detail. Each spec file covers one surface an
 
 Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md` wins. Where they disagree on **appearance**, the hi-fi mocks win. Where they disagree about the *same* thing, or a mock implies behavior `ux-design.md` does not record, **raise it with CJ** — neither document is amended by the reader (`CLAUDE.md`, "Reading `docs/design/`").
 
-## Current status (51)
+## Current status (53)
+
+**Refresh (53): CJ accepted 52-1.** No design question is open for CJ. The `ux-design.md` edits are in `amendments/2026-12-26-close-freeze-prose.md`. No drawing changes.
+
+## Status (52)
+
+**Refresh (52).** Turn `43`: a saved document while its window is closing (UXR-Q14.7), in `recovered-document.md`. Notes that still called J15 unratified, and others the repository’s journal listed, are corrected. One question for CJ: 52-1.
+
+## Status (51)
 
 **Refresh (51): CJ accepted 50-1 to 50-14.** No design question is open for CJ. The `ux-design.md` edits are in `amendments/2026-12-26-first-launch-settings-prose.md`. No drawing changes.
 
@@ -217,6 +225,7 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/render-failure-fallback.md` | **The render-failure fallback (#2130 / J15)** — one terminal whole-window state: outer platform frame only, the four copy rows, focus and the single announcement, the one `[Reload window]` control and its pending / failed treatments, **native close (§5a)**, and the ruled absences. |
 | `specs/project-open-status.md` | **Project-open progress and outcomes (#1752 / J9 / FR-X-11)**: the shared status region on welcome, authoring and workshop; the band **adopted, not replaced**; welcome placement, hierarchy and action order; control states, announcements and clipping. **§11: all eight J9 dispositions ratified into the repo on 2026-09-14; item 1 reversed by CJ 2026-10-01, with its repo prose pending at export and applied by issue #2531.** |
 | `amendments/j9-project-open-status-prose.md` | History of the #1752 prose alignment. §1 and §6’s facet rule are in the repo; **§3 is superseded** by `2026-10-01-pending-prose.md` §A. |
+| `amendments/2026-12-26-close-freeze-prose.md` | **(53) To apply:** `ux-design.md` edits for 52-1 and UXR-Q14.7. |
 | `amendments/2026-12-26-first-launch-settings-prose.md` | **(51) To apply:** `ux-design.md` edits for 50-1 to 50-14. |
 | `amendments/2026-12-26-integrity-prose.md` | **(50) To apply:** `ux-design.md` edits for 49-1 to 49-3. |
 | `amendments/2026-12-26-crash-and-suggestion-prose.md` | **(49) To apply:** `ux-design.md` edits for 48-1 to 48-3 and UXR-Q24. |
@@ -283,11 +292,11 @@ Options `13a` (Windows welcome), `13b` (macOS welcome), `13c` (Windows authoring
 
 **All eight J9 §11 items were ratified into `docs/ux-design.md` on 2026-09-14.** CJ reversed the in-flight `✕` ruling on 2026-10-01; that one repo prose change was pending at export and is applied by issue #2531; see `amendments/2026-10-01-pending-prose.md` §A. The seven detail strings, close-refusal behavior, one-line failure and retained reason taxonomy are already binding in the repo.
 
-## Render-failure fallback (#2130 / J15 / UXR-Q23)
+## Render-failure fallback (#2130 / J15 / UXR-Q24)
 
 Options `12a` (Windows hero), `12b` (macOS hero), `12c`/`12d` (the six-state studies, wrapping two-up at 1368px), `12e` (mount transition and rationale) and `12f` (native close), with `specs/render-failure-fallback.md`, draw the one terminal whole-window state: only the outer platform frame survives, the body is `#EDEAE3` rather than the paper canvas, and `[Reload window]` is the sole control.
 
-**Status.** §2 *Render-failure fallback states* and **J15** are **proposed at the DH-7 gate, not ratified** — this folder claims appearance authority only. Two questions raised by the independent review of PR #2301 are **recorded in J15**, not open: the **narrow Principle 3 / J7 exception** (live agent activity, permission controls and `[Stop]` unavailable until a successful reload) and **native close** (§5a / `12f`). Both `12f` refusal strings are **adopted in §2**, so every string in turn 12 is §2 verbatim.
+**Status.** §2 *Render-failure fallback states* and **J15** are **ratified by CJ 2026-12-26** (UXR-Q24). This folder claims appearance authority only. Two questions from the independent review are **recorded in J15**, not open: the **narrow Principle 3 / J7 exception** (live agent activity, permission controls and `[Stop]` unavailable until a successful reload) and **native close** (§5a / `12f`). Both `12f` refusal strings are **adopted in §2**, so every string in turn 12 is §2 verbatim.
 
 ## Project rail — Documents / Skills (#1720)
 
@@ -342,7 +351,7 @@ The lede lives in the heading rather than stacked beneath an identical one — t
 
 **Reload's two honest states are drawn.** In progress: `aria-busy`, actions dimmed but not removed, a quiet `Reloading…`, and nothing announced on entry. After the swap but before the recovery write lands, the document is genuinely unsaved and says so with the **ordinary tab dot** plus `Reloaded from disk · not saved yet` — **no new badge**, because a state that is simply "dirty" must not dilute the dot. On failure the bar stays amber and gains a Reject-family line with the real reason, and the heading becomes the honest one: *"The version from disk is here, but it isn't saved."*
 
-**Distinct from Missing-on-disk by copy and actions, never by colour.** Changed-on-disk has a disk version to reckon with; Missing-on-disk has none, and offers `Keep editing` / `Save As…` / `Close…` plus a persistent tab status. **Missing-on-disk itself is still undrawn** and must not be derived from these options.
+**Distinct from Missing-on-disk by copy and actions, never by colour.** Changed-on-disk has a disk version to reckon with; Missing-on-disk has none, and offers `Keep editing` / `Save As…` / `Close…` plus a persistent tab status. **(49)** Missing-on-disk is drawn in `35a`–`35c`; don’t derive it from these options.
 
 **The failure action set is ruled.** `Try again` (primary) · `Save As…` · `Compare` (CJ, 2026-08-28). `Keep mine` is **omitted** — after a Reload the buffer already holds the disk version, so the label is ambiguous or a no-op — and `Save As…` is **included** as the safe escape for what is then the only unsaved copy.
 
