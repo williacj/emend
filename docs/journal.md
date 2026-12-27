@@ -8,7 +8,11 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 # 2026-12-26 — williacj/emend#399: design refresh (53) import
 
 - Imported refresh (53) wholesale over (51). It holds refreshes (52) and (53): turn `43` draws a saved document while its window is closing (UXR-Q14.7), and the owner's answer to 52-1 is recorded. A recursive comparison with the owner's handoff folder shows no difference.
-- It repairs every fault that the #392 entry below lists, and draws the state that entry names as undrawn. No new fault was found.
+- It repairs every fault that the #392 entry below lists, and draws the state that entry names as undrawn.
+- This import also stands in for (40), (44), (47) and (51), whose own cards (#374, #377, #383, #392) were closed unmerged. The entries below for those cards describe the steps on this branch.
+- Faults in the generated files, for the next refresh. The review of #370 found both in (38), and they are still in (53):
+  - `specs/agent-conversations.md` gives the Workshop header's history status two styles: 11.5px `#8C8779` in its *Conversation pane* bullet, and 11px/1.4 `#6B665C` in §7.
+  - `specs/state.md` *Known gaps* says that some turn `16` frames are drawn in dark, and the next line says there is no dark outside a list that leaves turn `16` out.
 
 # 2026-12-26 — williacj/emend#392: design refresh (51) import
 
