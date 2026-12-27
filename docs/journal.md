@@ -5,6 +5,18 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#362: design refresh (36) import
+
+- Imported refresh (36) wholesale over (35): Part A of the owner's brief, turns `17`–`23`, with the revision made the same day after review. A recursive comparison with the owner's handoff folder shows no difference. The 19 contrast figures recomputed from the first delivery's specs all matched.
+- `docs/design/specs/open-conflicts.md`, *Questions for the owner (36)*, records which proposals are accepted and which nine stay open. Importing it rules on none of the open ones. 20-2, what restoring a deleted document brings back, waits on the Architect.
+- **Technical Insights: CodeMirror's `defaultKeymap` already binds Ctrl+Enter and Ctrl+/** (`insertBlankLine` and `toggleComment`), and `src/editor/DocumentSurface.tsx` loads it. A drawing that gives either key a meaning overrides the editor.
+- **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
+  - The revision dropped a paragraph of `specs/open-conflicts.md` that refresh (35) held, the one that starts "**Seven findings from the consolidated review conflict with authority this folder does not own.**" The line "All seven were ratified by CJ on 2026-08-28" now has nothing to refer to. The text is in the file at d66e7c8.
+  - The sentence above that file's (36) table still says each item is Proposed and waits for a ruling, and the next paragraph lists the accepted ones.
+  - In `mocks/Emend Authoring Shell.dc.html`, 17 note headings show their status tag as raw markup (`<span style="font:600 10px …">ACCEPTED</span>`), because the tag was escaped.
+  - The `19` note in the same mock gives the *+ Comment on document* button 12px text. `specs/comments.md` and every drawn button say 11.5px.
+- **Deferred Fixes: the three contradictions in #323 are still in the folder.** Refresh (36) carries Part A only, so #323 stays open for a later refresh.
+
 # 2026-12-26 — williacj/emend#280: the reserved-git hook refuses pull request edits made through gh api
 
 - **Technical Insights: a GitHub path or id does not always say it is a pull request.** GitHub serves a pull request under `issues/<number>` too, so the hook asks `gh api` for that issue and refuses one that has a `pull_request` member. GraphQL's labelable, assignable and project mutations take either kind, and there the node id's own prefix (`PR_` or `I_`) tells them apart.

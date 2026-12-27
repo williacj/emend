@@ -2,6 +2,28 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (36) — Part A: seven new surfaces
+
+The owner's brief of 2026-12-26, Part A. Behaviour the owner accepted that day is treated as decided; anything the brief and `../ux-design.md` (main @ `d66e7c8`) leave open is drawn **Proposed** and listed in `specs/open-conflicts.md` *Questions for the owner (36)*. Every new surface is drawn on Windows and macOS, light and dark.
+
+1. **`17a`–`17f` Formatted view.** Inline code and code blocks (fences hidden, language label, long lines scroll inside the block); task lists (click and Space tick, keyboard focus, a read-only state); tables formatted, as pipe text while the cursor is in them, wide, and with tracked changes; images from the project, very large, missing, unreadable and on the web (never loaded, alt text shown); links (plain click places the cursor, Ctrl+click / ⌘-click opens, taught by a hover tip). 900px overview. New spec `formatted-view.md`.
+2. **`18a`/`18b` Change bars in Display: Simple.** A neutral 3px bar beside each line with a pending change; a count for several; a horizontal mark for a deleted paragraph; hover, focus and the opened window. New spec `simple-view-changes.md`.
+3. **`19a`–`19e` Whole-document comments.** Header button with all states, the open box, the card with a *Whole document* chip instead of a quote, the empty column, and Edit › Comment on Document with a popover when the column is hidden. `comments.md`.
+4. **`20a`–`20f` Rename and delete.** Row menu; rename in place with taken, empty and not-allowed errors; delete questions for a plain document, one with comments or changes, and one with unsaved text; the failed move. New spec `document-rename-delete.md`.
+5. **`21a`–`21f` Windows menus.** File, Edit and Help in the title bar at rest, open, with Alt, inactive, at 900 and 640px; Open Folder… in File on both platforms. `platform-variants.md`.
+6. **`22a`–`22c` Status lines.** The automatic-history line in the existing band (answering UXR-Q30 item 1), at full width, clipped, focused and in workshop mode; the older-version line; a run card gone quiet. New spec `status-lines.md`.
+7. **`23a`–`23d` Welcome Recent list.** Empty, full with same-named folders, a missing folder stated after the act (UXR-Q8), and a row menu. New spec `welcome-recent.md`.
+8. **Tokens.** `tokens.md` *Editor and chrome additions (36)*: three new dark values (`#2E3035`, `#33292B`, `#7A3B3B`) and the Recent list's path ink moving from `#A39E92` (2.6:1) to `#6B665C` (5.51:1).
+9. **`state.md`** records what turns 17–23 drew, adds dark to them, and lists what Part A leaves open.
+10. **Revised after CJ's review (same day).** Accepted as drawn: UXR-Q30.1, 17-1, 17-2, 17-3, 18-1, 19-2, 22-1, 22-2, 23-1. F2 renames on both platforms and links open as #321 decided. Changed:
+    - `20d` no longer says comments and changes "go with" the file. It names comments, pending changes and the conversation, and two wordings are drawn for the two possible answers about restoring; the Architect settles which is true (FR-ED-8).
+    - `20e` saves unsaved text first and then moves the file; a new question (`20e.5`–`20e.8`) warns about loss only if that save fails.
+    - `20b` uses one naming rule on both platforms and adds Windows reserved names, a removed `.md`, and clicking away while invalid (`20b.4`–`20b.7`).
+    - `17f` marks Ctrl+Enter / ⌘+Return as a deliberate override inside a link only (the editor's default keys insert a blank line) and adds *Open Link* to the editor's context menu.
+    - `21b` drops Ctrl+/ from Keyboard Shortcuts (it toggles a comment in the editor).
+    - `19e` adds the confirmation after *Comment* and the stepped toolbar count (`19e.9`–`19e.12`).
+    - `22a` adds a way to read a clipped line: a tip on hover, and the clipped text in the Tab order (`22a.rest`).
+
 ## 2026-11-10 (35) — Wording fixes to the (34) comment-anchor spec
 
 An independent review checked (34) against `../ux-design.md` and the code; every figure and token held. Specs only; no value changes, no state meaning changes, no J# delta.

@@ -88,6 +88,21 @@ A dotted or dashed 1–2px line has to reach 3:1 against its fill to read as a p
 
 **Retired:** Working `#E6E0FF` with `1px dashed #6F52D9` (light) and `1px dashed #A5B0FF` on `#26282C` (dark). Addressed — pending no longer reuses them.
 
+### Editor and chrome additions (refresh (36))
+
+Values introduced by turns 17–23. Everything not listed here reuses an existing token.
+
+| Role | Light | Dark | Contrast |
+|---|---|---|---|
+| Inline code fill | `#F0EDE6` (existing neutral) | **`#2E3035`** (new) | body 11.25:1 / 10.68:1 |
+| Code block, table header, image placeholder fill | `#F5F3ED` (existing) | `#26282C` (existing) | body 11.85:1 / 11.94:1; secondary 5.14:1 / 5.59:1 |
+| Checkbox edge, unticked; placeholder dashed frame | `#8C8779` (existing) | `#9AA0A6` (existing) | 3.46:1 / 6.24:1 on the canvas |
+| Change bar | `#6B665C` (existing) | `#9AA0A6` (existing) | 5.51:1 / 6.24:1 on the canvas |
+| Tip (link, change bar) | `#1F1D1A` fill, `#FCFBF8` text | `#E6E7EA` fill, `#1E1F22` text | 16.25:1 / 13.33:1 |
+| Destructive button | `#A33A2E`, white text | `#F87171`, `#1E1F22` text | 6.56:1 / 5.96:1 |
+| Error message box | `#F8EFED` / `#DCC4BF` / `#A33A2E` | **`#33292B`** / **`#7A3B3B`** / `#FCA5A5` (fill and edge new) | 5.8:1 / 7.41:1 |
+| Secondary text on the welcome Recent list | `#6B665C` (replaces `#A39E92`, which was 2.6:1) | `#9AA0A6` | 5.51:1 / 6.24:1 |
+
 ## Type
 
 - **UI** — IBM Plex Sans, weights 400 / 500 / 600.

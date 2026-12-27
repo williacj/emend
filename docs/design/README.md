@@ -12,9 +12,23 @@ Read `specs/` for the implementable detail. Each spec file covers one surface an
 
 Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md` wins. Where they disagree on **appearance**, the hi-fi mocks win. Where they disagree about the *same* thing, or a mock implies behavior `ux-design.md` does not record, **raise it with CJ** — neither document is amended by the reader (`CLAUDE.md`, "Reading `docs/design/`").
 
-## Current status (35)
+## Current status (36)
 
-**Refresh (35) is current**, wording fixes to (34) from an independent review; no values change. Dismissed shares only Resolved's text highlight, never its gutter icon or mark. "Darkens" becomes "strengthens to hold 3:1", since the dark line gets lighter. Two stale labels are corrected. See `CHANGELOG.md` (35).
+**Refresh (36) is current: Part A of the owner's brief of 2026-12-26**, seven new turns on Windows and macOS, light and dark:
+
+- `17` formatted view (Rich text): inline code and code blocks with a language label, task lists, tables and their Markdown text, images (large, missing, unreadable, on the web) and links (`formatted-view.md`).
+- `18` change bars in Display: Simple (`simple-view-changes.md`).
+- `19` comments on the whole document, from the column header and from Edit › Comment on Document (`comments.md`).
+- `20` rename and delete a document from the rail (`document-rename-delete.md`).
+- `21` File, Edit and Help in the Windows title bar; Open Folder… on both platforms (`platform-variants.md`).
+- `22` the automatic-history line (answering UXR-Q30 item 1), the older-version line and a quiet run card (`status-lines.md`).
+- `23` the welcome Recent list (`welcome-recent.md`).
+
+CJ reviewed the proposals the same day: nine are accepted as drawn, two were already decided in #321, and the rest were redrawn. What is still open, including the delete wording that waits on the Architect, is in `open-conflicts.md` *Questions for the owner (36)*. Parts B–D of the brief follow as later refreshes. See `CHANGELOG.md` (36).
+
+## Status (35)
+
+**Refresh (35)**, wording fixes to (34) from an independent review; no values change. Dismissed shares only Resolved's text highlight, never its gutter icon or mark. "Darkens" becomes "strengthens to hold 3:1", since the dark line gets lighter. Two stale labels are corrected. See `CHANGELOG.md` (35).
 
 ## Status (34)
 
@@ -134,6 +148,11 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 | `specs/agent-conversations.md` | **(30) Proposed** — Workshop entry and list, per-document Timeline header, Elsewhere row, summary handoff, cross-document links, history status and migration notices (`16a`–`16i`). Not implementable until PR #2692's amendments land. |
 | `amendments/j2-j13-agent-conversations.md` | **(30) Proposed J2 / J13 (and consequential J7) prose** for CJ, not applied. |
 | `specs/voice.md` | **(22) Voice surfaces**, and **(24) `14g`** retryable-error hover, pressed and focus cues (§1a) — the shared mic chip (light + dark), collapsed-host fit at 900/1000px, Voice Settings, comment-composer and Timeline provisional text, editor multiline ghost, error routes, the 55% freeze, shipped copy and the parity list against `docs/alignment-voice/`. |
+| `specs/formatted-view.md` | **(36)** Rich text code, task lists, tables, images and links (`17a`–`17f`). |
+| `specs/simple-view-changes.md` | **(36)** Change bars in Display: Simple (`18a`/`18b`). |
+| `specs/document-rename-delete.md` | **(36)** Rename in place and delete to the system bin (`20a`–`20f`). |
+| `specs/status-lines.md` | **(36)** Automatic-history line, older-version line, quiet run card (`22a`–`22c`). |
+| `specs/welcome-recent.md` | **(36)** The welcome Recent list (`23a`–`23d`). |
 | `specs/state.md` | State variables and open questions. |
 | `mocks/` | The `.dc.html` design files + `support.js` runtime. Open any `.dc.html` in a browser. **(31)** `Emend App Icon.dc.html` shows the icon masters at size. |
 | `icons/` | **(31)** The Emend app icon: `emend-macos-1024.svg`/`.png` (a, macOS master, grid and mask drawn in), `emend-glyph.svg` + `emend-glyph-32.png` (b, unpadded), `emend-glyph-16.svg`/`.png` (b, pixel-snapped). The repo builds `src-tauri/icons/` from these. |
@@ -143,7 +162,7 @@ Refresh (28) revising (27) after review: plain-language history status and real 
 
 ## Fidelity
 
-- `mocks/Emend Authoring Shell.dc.html` (options `3a`–`3d`, `4a`–`4g`, `5a`–`5d`, `6a`, `6b`, `6c`, `9a`–`9h`, `10a`–`10c`, `11a`–`11c`, `12a`–`12f`, `13a`–`13h`, `14a`–`14g`, `15a`–`15d`, `16a`–`16k`) — **high fidelity** (turn 16 is a proposal; its run cards are illustrative). Colors, type, spacing, radii and shadows are final; recreate pixel-accurately.
+- `mocks/Emend Authoring Shell.dc.html` (options `3a`–`3d`, `4a`–`4g`, `5a`–`5d`, `6a`, `6b`, `6c`, `9a`–`9h`, `10a`–`10c`, `11a`–`11c`, `12a`–`12f`, `13a`–`13h`, `14a`–`14g`, `15a`–`15d`, `16a`–`16k`, `17a`–`23d`) — **high fidelity** (turn 16 is a proposal; its run cards are illustrative). Colors, type, spacing, radii and shadows are final; recreate pixel-accurately.
 - `mocks/Emend Wireframes.dc.html` (options `1a`–`1n`) — **low fidelity.** Layout, hierarchy and flow only; style from the hi-fi specs. `1n` frame 4 is the **only** drawing of the FR-ED-7 Compare destination, and stays a recorded gap at hi-fi.
 
 Each mock option carries a visible id badge (`3a`, `4b`, …). Use those ids when discussing screens.
