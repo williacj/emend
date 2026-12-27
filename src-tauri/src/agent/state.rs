@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use crate::agent::birth::{DocumentBirthNotice, DocumentBirthObserver};
 use crate::agent::delivery::{
-    DeliveredChange, DeliveryNotice, DeliveryObserver, DeliveryOutcomeObserver,
+    CommentNotice, DeliveredChange, DeliveryNotice, DeliveryObserver, DeliveryOutcomeObserver,
 };
 use crate::agent::watchdog::SharedProtectedSet;
 use crate::commands::document::is_supported_document_path;
@@ -298,6 +298,12 @@ impl McpContext {
         }
     }
 
+    fn notify_comment(&self, doc: String) {
+        if let Some(observer) = &self.observer {
+            observer.commented(&CommentNotice { doc });
+        }
+    }
+
     fn notify_delivery_outcome(&self) {
         if let Some(observer) = &self.outcome_observer {
             observer.landed();
@@ -517,6 +523,10 @@ impl McpContext {
                 ToolError::Io(e.to_string())
             }
         })?;
+        // The file is on disk from here, whatever the identity mint below does.
+        if let Some(observer) = &self.outcome_observer {
+            observer.document_created();
+        }
 
         let normalized = self.relative_to_root(&identity)?;
         let doc_id = self.store.get_or_mint_for_path(&normalized)?;
@@ -815,9 +825,8 @@ impl McpContext {
         // Normalized identity (PR #502 review round-3 Important), not `doc`'s raw spelling — the
         // same reasoning as `propose_changes`: a comment addressed under a different spelling than
         // the file's other sidecar activity must land on the same `docs.json` record.
-        let doc_id = self
-            .store
-            .get_or_mint_for_path(&self.normalized_identity(&confined)?)?;
+        let identity = self.normalized_identity(&confined)?;
+        let doc_id = self.store.get_or_mint_for_path(&identity)?;
         let now = changes::now_millis();
 
         let mut results = Vec::with_capacity(incoming.len());
@@ -848,10 +857,17 @@ impl McpContext {
                     workflow_run: comment.workflow_run,
                 },
             };
-            self.store.append_comment_event(doc_id, &event)?;
+            if let Err(error) = self.store.append_comment_event(doc_id, &event) {
+                // Comments appended before this one are on disk and must still be shown.
+                if !results.is_empty() {
+                    self.notify_comment(identity);
+                }
+                return Err(error.into());
+            }
             self.notify_delivery_outcome();
             results.push(serde_json::json!({ "id": id, "placement": placement }));
         }
+        self.notify_comment(identity);
         Ok(serde_json::json!({ "ids": results }))
     }
 
@@ -973,6 +989,10 @@ impl McpContext {
         transaction.append_comment_event(doc_id, &event)?;
         drop(transaction);
         self.notify_delivery_outcome();
+        // The reply is on disk whatever this lookup says, so a failure here must not fail the call.
+        if let Ok(Some(path)) = self.store.path_for(doc_id) {
+            self.notify_comment(path);
+        }
         Ok(serde_json::json!({ "reply_id": id }))
     }
 

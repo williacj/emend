@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::agent::birth::{DocumentBirthNotice, DocumentBirthObserver};
 use crate::agent::claude;
-use crate::agent::delivery::{DeliveryNotice, DeliveryObserver};
+use crate::agent::delivery::{CommentNotice, DeliveryNotice, DeliveryObserver};
 use crate::agent::project::SharedOpenProject;
 use crate::agent::run_queue::{
     ActivityEmitter, RunQueue, RunQueueState, RunRequest, RunStatus, StartRunResult, StopOutcome,
@@ -97,6 +97,10 @@ pub const ACTIVITY_EVENT: &str = "agent://activity";
 /// both together.
 pub const DELIVERY_EVENT: &str = "emend://agent/delivery";
 
+/// The channel [`TauriDeliveryEmitter`] pushes landed agent comments and replies on.
+/// `src/stores/delivery.ts`'s `COMMENT_EVENT` is this string's only consumer; change both together.
+pub const COMMENT_EVENT: &str = "emend://agent/comment";
+
 /// The channel [`TauriDocumentBirthEmitter`] pushes every landed `create_document` on — the J2 birth
 /// pipe (#420). `src/stores/documentBirth.ts`'s `DOCUMENT_BIRTH_EVENT` is this string's only
 /// consumer; change both together.
@@ -128,6 +132,10 @@ impl DeliveryObserver for TauriDeliveryEmitter {
         // Inert on failure, and deliberately non-blocking: `propose_changes` does not return to the
         // agent until this does (`DeliveryObserver`'s own contract).
         let _ = Emitter::emit(&self.0, DELIVERY_EVENT, notice);
+    }
+
+    fn commented(&self, notice: &CommentNotice) {
+        let _ = Emitter::emit(&self.0, COMMENT_EVENT, notice);
     }
 }
 
@@ -495,6 +503,11 @@ impl DeliveryObserver for FanoutDeliveryObserver {
     fn delivered(&self, notice: &DeliveryNotice) {
         self.first.delivered(notice);
         self.second.delivered(notice);
+    }
+
+    fn commented(&self, notice: &CommentNotice) {
+        self.first.commented(notice);
+        self.second.commented(notice);
     }
 }
 

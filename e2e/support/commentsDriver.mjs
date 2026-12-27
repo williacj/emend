@@ -10,6 +10,12 @@ export function createComment(root, path, author, body, anchor, timestamp) {
   return post("create_comment", { root, path, author, body, anchor, timestamp });
 }
 
+/** Plays one agent `add_comments`/`reply_to_comment` call through the real `McpContext`; the driver
+ * publishes its notice on the same event channel the mounted app listens to. */
+export function agentCommentTool(root, tool, args) {
+  return post("agent_comment_tool", { root, tool, arguments: args });
+}
+
 /** The document's current thread list — mirrors `comments/ipc.ts#loadCommentThreads`. */
 export function loadCommentThreads(root, path) {
   return post("load_comment_threads", { root, path });

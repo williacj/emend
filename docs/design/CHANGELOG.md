@@ -2,6 +2,16 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (37) — Part B: what was out of date, and fixes to (36)
+
+The owner's brief of 2026-12-26, Part B. It corrects drawings and specs that no longer match `../ux-design.md` (main @ `d66e7c8`), and the four faults the (36) import found (williacj/emend#362).
+
+1. **B1, `Ask agent` on an untitled document is present.** `9g` now draws `Comment · Quote to chat · Ask agent` before and after the document is in the project. Choosing it saves the document as `Untitled.md` first, with no dialog (D40, FR-ED-10, J12 Phase G). The `9g` notes, `authoring-shell.md` *Selection popover*, `recovered-document.md` and the README's *Pathless selection* say so. Every statement that Save As is the only way an untitled document enters the project is revised, including the drawn over-cap notice (`9e`), which now reads *Saving it into the project is the only way to keep it: use Save As…, or ask the agent about it, which saves it as Untitled.md.* The (19) rule that `Ask agent` waits for Save As is withdrawn.
+2. **B2, four display modes.** `authoring-shell.md`'s status-bar line lists **All / Simple / None / Original**; the mocks' 14 `Display: all markup ▾` labels read `Display: All ▾`.
+3. **B3, Enter sends.** Every composer hint that named Ctrl+Enter or ⌘⏎ for sending now reads `Enter to send` (Windows) or `↩ to send` (macOS), 39 places in the mock; `timeline-rail.md` and `platform-variants.md` say Enter sends and Shift+Enter starts a new line. Two other uses of ⌘⏎ are not about sending and are unchanged: saving an edited comment (`comments.md` *Editing state*) and Accept in 1-by-1 triage. Whether the comment edit should follow Enter is question 37-1.
+4. **Fixes to (36).** The *Seven findings* paragraph of `open-conflicts.md`, dropped by (36)'s revision, is restored under its own heading. The (36) questions' intro no longer says every item is Proposed. The 17 note headings that showed raw `<span …>` markup around their status tag render the tag. The turn 19 note gives the *+ Comment on document* button 11.5px, as the spec and drawings do.
+5. **#323.** Taken to be these three contradictions (B1–B3); this design session could not open the issue itself.
+
 ## 2026-12-26 (36) — Part A: seven new surfaces
 
 The owner's brief of 2026-12-26, Part A. Behaviour the owner accepted that day is treated as decided; anything the brief and `../ux-design.md` (main @ `d66e7c8`) leave open is drawn **Proposed** and listed in `specs/open-conflicts.md` *Questions for the owner (36)*. Every new surface is drawn on Windows and macOS, light and dark.

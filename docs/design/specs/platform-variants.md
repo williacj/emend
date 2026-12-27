@@ -12,7 +12,7 @@ Options `3a`/`4a`/`5a` are Windows 11; `3b`/`4b`/`5b` are macOS. `5a`/`5b` are t
 | Document tabs | Folder tabs: radius `6px 6px 0 0`, active `#FCFBF8` with 1px `#E3DFD6` and bottom border matching canvas (`margin-bottom:-1px`), strip `#F0EDE6`, padding 8px 12px 0, gap 2px, tabs padding 8px 14px | Pill tabs: radius 7px, active white + 1px `#E3DFD6` + `0 1px 2px rgba(31,29,26,.05)`, strip `#F7F5EF`, padding 8px 12px, gap 6px, tabs padding 6px 12px. No keyboard hint in the strip |
 | Segmented controls | Bordered, hard-edged: 1px `#D5D0C4`, radius 6px, `overflow:hidden`, white fill, active segment solid `#1F1D1A` white 500 | Inset track `#E8E4DB` radius 8px with 2px padding; active segment white pill radius 6px + `0 1px 2px rgba(31,29,26,.12)` |
 | Buttons and inputs | 1px `#D5D0C4` border, white fill, radius 6px | Borderless white fill, radius 7px, hairline via `box-shadow: 0 0 0 1px #DCD7CC`; cards 8–10px |
-| Keyboard hints | None in the toolbar; `Ctrl+Enter to send` in the composer footer | Inline where a shortcut exists: `⌘⏎` (send) in the composer. No timeline-toggle hint: the toggle carries its label only. The document-tab strip carries none. |
+| Keyboard hints | None in the toolbar; `Enter to send` in the composer footer (36) | Inline where a shortcut exists: `↩ to send` in the composer (36); Shift+Enter / Shift+↩ starts a new line on both. No timeline-toggle hint: the toggle carries its label only. The document-tab strip carries none. |
 | Save state | In the status bar (`Saved · 2:14 PM`) | In the title bar |
 | Share button | In the toolbar right cluster | In the title bar |
 | Active document row (either rail section) | `#E4E9EF` fill + `inset 2px 0 0 #4F46E5`, radius 5px | Solid `#4F46E5`, white text, radius 7px |

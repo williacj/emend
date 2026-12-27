@@ -602,7 +602,7 @@ impl Watchdog {
         }
         let targets: Vec<String> = announced_write_targets(event)
             .into_iter()
-            .filter_map(|target| self.normalize_announced_target(&target))
+            .filter_map(|target| announced_path_identity(&self.root, &target))
             .collect();
         self.ledger.observe(run, targets);
     }
@@ -864,27 +864,26 @@ impl Watchdog {
             self.baselines.remove(doc);
         }
     }
+}
 
-    /// Turn a provider-announced path into the same project-relative filesystem identity used by
-    /// tabs, operation targets, native watch events, and sidecars. Relative paths ride the normal
-    /// IPC/tool confinement pipeline. Absolute paths — the spelling real Claude Code emits — are
-    /// canonicalized (including the root, e.g. macOS `/var` → `/private/var`) and admitted only
-    /// when they resolve beneath this project. Invalid/out-of-project paths contribute no
-    /// attribution: never convert on a guess.
-    fn normalize_announced_target(&self, target: &str) -> Option<String> {
-        let target_path = Path::new(target);
-        let confined = if target_path.is_absolute() {
-            let root = self.root.canonicalize().ok()?;
-            let resolved = canonicalize_with_missing_tail(target_path).ok()?;
-            if !resolved.starts_with(&root) {
-                return None;
-            }
-            resolved
-        } else {
-            confine(&self.root, target).ok()?
-        };
-        identity_relative(&self.root, &confined).ok()
-    }
+/// Turn a provider-announced path into the same project-relative filesystem identity used by tabs,
+/// operation targets, native watch events, and sidecars. Relative paths ride the normal IPC/tool
+/// confinement pipeline. Absolute paths — the spelling real Claude Code emits — are canonicalized
+/// (including the root, e.g. macOS `/var` → `/private/var`) and admitted only when they resolve
+/// beneath `root`. Invalid and out-of-project paths yield `None`.
+pub(crate) fn announced_path_identity(root: &Path, target: &str) -> Option<String> {
+    let target_path = Path::new(target);
+    let confined = if target_path.is_absolute() {
+        let canonical_root = root.canonicalize().ok()?;
+        let resolved = canonicalize_with_missing_tail(target_path).ok()?;
+        if !resolved.starts_with(&canonical_root) {
+            return None;
+        }
+        resolved
+    } else {
+        confine(root, target).ok()?
+    };
+    identity_relative(root, &confined).ok()
 }
 
 /// Canonicalize an absolute provider path even when its final write target does not exist yet.

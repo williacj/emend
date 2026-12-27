@@ -2,7 +2,7 @@
 // ABOUTME: P2a-19 closed the FR-CMT-7 gap and UXR-Q10/#1122 split Working out of Addressed — pending,
 // ABOUTME: so only Suggestion (D19, P2b-3) is still supplied by a caller.
 import { describe, expect, it } from "vitest";
-import { commentCounts, deriveLadderRung, deriveThreadState, isHeldByLiveRun, isHeldByRun, isThreadCollapsedByDefault, withoutTerminalPendingRuns, type CommentThread } from "./types";
+import { commentCounts, deriveLadderRung, deriveThreadState, isHeldByLiveRun, isHeldByRun, isThreadCollapsedByDefault, keepKnownEntries, withoutTerminalPendingRuns, type CommentThread } from "./types";
 import { linkedChange, thread as baseThread } from "./threadFixture";
 
 function thread(overrides: Partial<CommentThread> = {}): CommentThread {
@@ -157,5 +157,27 @@ describe("comments/types deriveThreadState", () => {
         }),
       ),
     ).toBe("resolved");
+  });
+});
+
+describe("comments/types — keepKnownEntries (#292)", () => {
+  const reply = (id: string) => ({ id, parent_id: "a", author: "agent", body: id, defense: false, published: false, edited_at: null, withdrawn_at: null });
+
+  it("keeps threads and replies an older answer lacks", () => {
+    const shown = [baseThread("a", { replies: [reply("r")] }), baseThread("b")];
+    const next = [baseThread("a", { resolved: true }), baseThread("c")];
+    expect(keepKnownEntries(shown, next)).toEqual([
+      baseThread("a", { resolved: true, replies: [reply("r")] }), baseThread("b"), baseThread("c"),
+    ]);
+  });
+
+  it("returns the answer itself when it lacks nothing", () => {
+    const next = [baseThread("a")];
+    expect(keepKnownEntries([baseThread("a")], next)).toBe(next);
+  });
+
+  it("lets a deleted root go", () => {
+    expect(keepKnownEntries([baseThread("a")], [], "a")).toEqual([]);
+    expect(keepKnownEntries([baseThread("a", { replies: [reply("r")] })], [], "r")).toEqual([]);
   });
 });

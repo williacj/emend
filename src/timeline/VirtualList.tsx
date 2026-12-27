@@ -408,6 +408,10 @@ export function VirtualList<T>({
     if ((!grew && !containerShrank) || requestChanged || !atTailRef.current
       || (bottomReveal.current !== null && bottomReveal.current.request === scrollRequest
         && !bottomReveal.current.readerMoved)) return;
+    // A reader typing in a row is not watching the tail: following would carry that row out of the
+    // mounted window, discarding its draft and focus (#292, UX Principle 2).
+    const focused = document.activeElement;
+    if (focused?.matches("textarea, input") && containerRef.current?.contains(focused)) return;
     // A pending, not-yet-measured-corrected `reveal: "full"` request (#1324) needs no stand-down
     // here: this effect is declared *before* the correction effect below, so on the commit both
     // would fire, this one's pin (computed off the target's still-provisional estimate) always runs

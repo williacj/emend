@@ -5,6 +5,19 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#366: design refresh (37) import
+
+- Imported refresh (37) wholesale over (36): Part B of the owner's brief. `Ask agent` is drawn on an untitled document (D40, FR-ED-10), the status bar lists FR-ED-4's four display modes, and composer hints say Enter sends (#321, question 19). A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs the four faults in the generated files that the #362 entry below lists.
+- **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
+  - `specs/recovered-document.md` still says an untitled document is "not saved anywhere until `[Save As…]` succeeds". #323 names this statement.
+  - `specs/authoring-shell.md` still calls the pane footer's `[Save As…]` "the only route into the project".
+  - `specs/state.md`, *State*, still gives `displayMode` three values, `'all-markup'`, `'final'` and `'original'`. FR-ED-4 and the refreshed `specs/authoring-shell.md` have four, Simple included.
+  - One menu label in `mocks/Emend Authoring Shell.dc.html`, in `16b.2`, still reads `Display: All markup`.
+  - `specs/open-conflicts.md` lists 37-1, whether saving an edited comment should follow Enter, as open. `docs/ux-design.md` J10 Phase A already says `⌘⏎`/`Ctrl+Enter` saves it.
+  - Several changes made in (37) are tagged (36) in `README.md` and the specs.
+- **Deferred Fixes: #323 stays open.** Its item on separate conversations is untouched: `README.md` and `specs/agent-conversations.md` still call turn 16 "not implementable".
+
 # 2026-12-26 — williacj/emend#362: design refresh (36) import
 
 - Imported refresh (36) wholesale over (35): Part A of the owner's brief, turns `17`–`23`, with the revision made the same day after review. A recursive comparison with the owner's handoff folder shows no difference. The 19 contrast figures recomputed from the first delivery's specs all matched.
@@ -29,6 +42,14 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 - **Technical Insights: gh alone decides what a pull request selector means** (read in gh 2.108's `finder.go`). A selector that is a number is a pull request's number even when a branch has that name, a URL overrides the checkout's repository, and a branch name also matches a fork's pull request. With no selector, the branch's git configuration can point at another pull request. `gh pr view` and `gh pr edit` share that code, so the hook asks `gh pr view` with the same selector and checks the base, head repository and head branch it returns.
 - **Technical Insights: two lookups can outlast the hook.** Claude Code gives the hook 10 seconds. bash and dash read `gh pr edit -F f 5&>log` as naming different pull requests, so the hook makes one lookup and refuses a command that would need a second.
 - **Deferred Fixes: pull request edits the hook still cannot see.** `gh api`, a gh alias, a program named by a variable, and an edit inside a subshell or substitution (#84). `AGENTS.md` still reserves them.
+
+# 2026-12-26 — williacj/emend#292: agent comments reach the open window
+
+- **Technical Insights: comment anchors on the wire count UTF-8 bytes; the editor counts UTF-16.** The disk-to-editor seed used them as they were, so any accent or dash before a passage shifted its highlight, and every test fixture was ASCII. `commentThreadSeedFromDisk` now converts, and draws nothing unless the range holds the anchor's quote.
+- **Technical Insights: React restores focus to a field it moves during a re-render**, so a reordered card needs no focus code of its own.
+- **Failed Approaches: a matching quote does not place an anchor.** A repeated passage holds the quote at another offset in an older buffer. The seed now also requires `anchor.base_revision` to be the buffer's revision, so every path that replaces a buffer has to record one.
+- **Deferred Fixes: one unexplained browser-suite timeout.** A review run saw `page.goto('/')` exceed 30 s in `a short project name stays adjacent to the fixed outcome sentence`, before any product assertion. It did not recur here in full-suite runs or 100 repeats of that test. If it recurs, set `EMEND_E2E_DIAGNOSTICS_DIR` to keep the page's network trace.
+- **Technical Insights: a comment mutation's answer can predate an arrival.** Installing it as the whole list unmounts the arrived card and loses its draft, and a later re-read cannot restore either. `App`, `TimelinePanel` and `EditorShell` each hold a list, so each merges with `keepKnownEntries`. The one legitimate omission is a withdrawn root, so a withdrawal names what it deleted.
 
 # 2026-12-25 — williacj/emend#124: the reserved-git hook covers gh pr merge, close and update-branch
 

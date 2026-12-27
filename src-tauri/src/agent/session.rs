@@ -11,7 +11,7 @@
 //! byte-identical. [`AgentSession::saw_propose_changes`] only *observes* that fact (for tests and
 //! UI); it plays no role in enforcing it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
@@ -26,6 +26,7 @@ use serde_json::Value;
 use super::activity::{activity_lines, ActivityLine};
 use super::claude::MCP_SERVER_NAME;
 use super::reply::{provider_error_text, reply_text, successful_result, unusable_resumed_session};
+use super::watchdog::announced_path_identity;
 
 /// The `mcp__emend__<tool>` name the stream carries for our own `propose_changes` tool calls
 /// (`agent::claude::MCP_SERVER_NAME`, `agent::activity`).
@@ -64,6 +65,19 @@ const DELIVERY_TOOLS: [&str; 3] = [
     "mcp__emend__reply_to_comment",
 ];
 
+const CREATE_DOCUMENT_TOOL: &str = "mcp__emend__create_document";
+
+/// The agent's tools that write a file, by their stream names: Claude Code's own writing and
+/// editing tools, and TD-1 §3.2's `create_document`. A run stopped after one of these completed
+/// reports J7's partial delivery. `Bash` is not a file-writing tool and is not listed.
+const FILE_WRITE_TOOLS: [&str; 5] = [
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+    CREATE_DOCUMENT_TOOL,
+];
+
 /// One parsed line from the child's stream-JSON stdout: the raw event value plus the J1 activity
 /// feed lines it produced (`agent::activity`).
 #[derive(Debug, Clone)]
@@ -99,6 +113,10 @@ pub struct AgentSession {
     /// Whether any [`DELIVERY_TOOLS`] call — tracked changes *or* comments — has been observed
     /// anywhere in the stream so far (a superset of `saw_propose_changes`).
     saw_delivery: bool,
+    /// Ids of announced [`FILE_WRITE_TOOLS`] calls whose result has not arrived.
+    pending_writes: HashSet<String>,
+    /// Whether any [`FILE_WRITE_TOOLS`] call has come back successful.
+    completed_file_write: bool,
     /// The agent's prose answer for this turn (`agent::reply`), captured off the terminal `result`
     /// event — what `agent::run_queue` carries out on the run's `Completed` phase so the timeline
     /// can render it as an agent chat message (#1118, J2, Principle 5).
@@ -281,6 +299,8 @@ impl AgentSession {
             provider_version: None,
             saw_propose_changes: false,
             saw_delivery: false,
+            pending_writes: HashSet::new(),
+            completed_file_write: false,
             reply: None,
             resume_attempted,
             provider_error: None,
@@ -331,6 +351,7 @@ impl AgentSession {
             if is_delivery_call(&value) {
                 self.saw_delivery = true;
             }
+            self.fold_file_writes(&value);
             if let Some(text) = reply_text(&value) {
                 self.reply = Some(text);
             }
@@ -345,6 +366,31 @@ impl AgentSession {
             }
             let activity = activity_lines(&value, &self.project_root);
             return Ok(Some(StreamEvent { value, activity }));
+        }
+    }
+
+    /// Pairs each file write's announcement with its result. A call that is refused or fails comes
+    /// back with `is_error`, and a write outside the project is no change to the project.
+    fn fold_file_writes(&mut self, event: &Value) {
+        for block in announced_tool_uses(event) {
+            if let Some(id) = block.get("id").and_then(Value::as_str) {
+                if writes_project_file(block, &self.project_root) {
+                    self.pending_writes.insert(id.to_string());
+                }
+            }
+        }
+        for block in content_blocks(event, "user") {
+            if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                continue;
+            }
+            let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
+                continue;
+            };
+            if self.pending_writes.remove(id)
+                && block.get("is_error").and_then(Value::as_bool) != Some(true)
+            {
+                self.completed_file_write = true;
+            }
         }
     }
 
@@ -406,6 +452,13 @@ impl AgentSession {
     /// that lands nothing does not suppress [`reply`](Self::reply) (#1118, #1420).
     pub fn saw_delivery(&self) -> bool {
         self.saw_delivery
+    }
+
+    /// Whether a [`FILE_WRITE_TOOLS`] call on a project file has completed successfully. Unlike
+    /// [`saw_delivery`](Self::saw_delivery) this waits for the result: a write still waiting on
+    /// permission, refused, or failed has changed nothing.
+    pub fn completed_file_write(&self) -> bool {
+        self.completed_file_write
     }
 
     /// The agent's answer for this turn, once its terminal `result` event has been read
@@ -841,22 +894,52 @@ fn is_system_init(event: &Value) -> bool {
         && event.get("subtype").and_then(Value::as_str) == Some("init")
 }
 
-/// The tool names announced by `event`, which is a call only when it is an `assistant` message
-/// envelope carrying `tool_use` blocks (`agent::activity`'s `mcp__emend__<tool>` naming
-/// convention). Every other event — including a `user` envelope's `tool_result`, and prose that
-/// merely names a tool — announces nothing.
+/// The content blocks of `event` when it is a message envelope of type `envelope`.
+fn content_blocks<'a>(event: &'a Value, envelope: &str) -> &'a [Value] {
+    if event.get("type").and_then(Value::as_str) != Some(envelope) {
+        return &[];
+    }
+    event["message"]["content"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The `tool_use` blocks `event` announces: only an `assistant` message envelope carries calls.
+/// Every other event — including a `user` envelope's `tool_result`, and prose that merely names a
+/// tool — announces nothing.
+fn announced_tool_uses(event: &Value) -> impl Iterator<Item = &Value> {
+    content_blocks(event, "assistant")
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+}
+
+/// The tool names announced by `event` (`agent::activity`'s `mcp__emend__<tool>` convention).
 fn announced_tools(event: &Value) -> impl Iterator<Item = &str> {
-    let blocks = if event.get("type").and_then(Value::as_str) == Some("assistant") {
-        event["message"]["content"].as_array().map(Vec::as_slice)
-    } else {
-        None
+    announced_tool_uses(event).filter_map(|block| block.get("name").and_then(Value::as_str))
+}
+
+/// True iff the `tool_use` block is a [`FILE_WRITE_TOOLS`] call that targets a file in `root`.
+/// `create_document` is confined to the project by its own MCP boundary.
+fn writes_project_file(block: &Value, root: &Path) -> bool {
+    let Some(name) = block.get("name").and_then(Value::as_str) else {
+        return false;
     };
-    blocks.unwrap_or_default().iter().filter_map(|block| {
-        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
-            return None;
-        }
-        block.get("name").and_then(Value::as_str)
-    })
+    if !FILE_WRITE_TOOLS.contains(&name) {
+        return false;
+    }
+    if name == CREATE_DOCUMENT_TOOL {
+        return true;
+    }
+    let path_field = if name == "NotebookEdit" {
+        "notebook_path"
+    } else {
+        "file_path"
+    };
+    block["input"]
+        .get(path_field)
+        .and_then(Value::as_str)
+        .is_some_and(|path| announced_path_identity(root, path).is_some())
 }
 
 /// True iff `event` announces a `propose_changes` MCP tool call.

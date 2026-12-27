@@ -12,9 +12,13 @@ Read `specs/` for the implementable detail. Each spec file covers one surface an
 
 Where the mocks and `docs/ux-design.md` disagree on **behavior**, `ux-design.md` wins. Where they disagree on **appearance**, the hi-fi mocks win. Where they disagree about the *same* thing, or a mock implies behavior `ux-design.md` does not record, **raise it with CJ** — neither document is amended by the reader (`CLAUDE.md`, "Reading `docs/design/`").
 
-## Current status (36)
+## Current status (37)
 
-**Refresh (36) is current: Part A of the owner's brief of 2026-12-26**, seven new turns on Windows and macOS, light and dark:
+**Refresh (37) is current: Part B of the owner's brief of 2026-12-26.** `Ask agent` is present on an untitled document and saves it first as `Untitled.md` (`9g`); Save As is no longer described as the only way in. The status bar names all four display modes. Composer hints say Enter sends. Four faults in (36) are fixed. See `CHANGELOG.md` (37).
+
+## Status (36)
+
+**Refresh (36): Part A of the owner's brief of 2026-12-26**, seven new turns on Windows and macOS, light and dark:
 
 - `17` formatted view (Rich text): inline code and code blocks with a language label, task lists, tables and their Markdown text, images (large, missing, unreadable, on the web) and links (`formatted-view.md`).
 - `18` change bars in Display: Simple (`simple-view-changes.md`).
@@ -276,7 +280,7 @@ Their behavior is **J10 — "Correct your own comment (revise or withdraw)"** (e
 
 - **J10 child-first Delete** (`5d`, `specs/comments.md`). A live descendant keeps `Delete comment` present but inert with `Delete replies first.` — no link, no confirmation, no owner moderation. The cascade confirmation and “replies will remain” are gone; a placeholder with a live reply is now only the late-offline-reply convergence state.
 - **Collapsed Timeline** (`4c`–`4g`). The 400px column keeps its width; refresh (17) used `Comments are available after Save As` for untitled documents, **superseded by refresh (20)**, which uses `No comments in this document` after a successful empty load for either document kind; collapse persists per window; the composer, provider switcher and mic live only in expanded Timeline; a comment-card run gets `Show the run` plus `Unsaved text sent with this run` only when text was sent; a run started elsewhere expands Timeline, keeps a facet that shows it or else selects `All`, and focuses its owning card. Permission attention stays a badge.
-- **Pathless selection** (`9g`). **(19)/(20)** `Comment` · `Quote to chat` before Save As (only `Ask agent` waits); the ordinary set after. An untitled document with comments: `9g.7`/`9g.8`.
+- **Pathless selection** (`9g`). **(36)** `Comment` · `Quote to chat` · `Ask agent`, before and after the document is in the project. `Ask agent` saves an untitled document first as `Untitled.md`, with no dialog (D40, J12 Phase G); Save As is no longer the only way in. An untitled document with comments: `9g.7`/`9g.8`.
 - **Editor mic** (`3c`, `3d`). Fixed 28×26 chip, state carried by fill, glyph and accessible name; measured overflow keeps one row.
 - **D27 recovery** (`9h`). Former path in the italic label and title bar, a neutral explanatory notice, no active rail row — distinct from the clean refusal and the omission-only session.
 

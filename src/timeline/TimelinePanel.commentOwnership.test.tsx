@@ -3,7 +3,7 @@
 // ABOUTME: same `threads` state the header's `[Address all… ▾]` trigger reads and every sibling
 // ABOUTME: `CommentCard` reads — in the same render pass, with no owner re-render required — and
 // ABOUTME: that mutation is reported up through `onCommentThreadsChange` (the single-owner pair).
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { thread } from "../comments/threadFixture";
 import type { CommentThread } from "../comments/types";
@@ -227,5 +227,87 @@ describe("timeline/TimelinePanel — single owner for comment-thread state (#411
     expect(remounted.queryByText("Open")).toBeNull();
     // Still never through the active document's shared write path (finding 2 stays fixed).
     expect(onCommentThreadsChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("timeline/TimelinePanel — a late mutation answer keeps arrived comments (#292)", () => {
+  it("keeps the reply draft and focus on a thread the older answer lacks", async () => {
+    const mine = thread("a");
+    const arrived = thread("b", { author: "agent" });
+    let answer!: (threads: CommentThread[]) => void;
+    replyToCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const onCommentThreadsChange = vi.fn();
+    const initialCards = [createCommentCard("/project", "doc.md", mine, { id: "card-a" })];
+    const panel = (threads: CommentThread[]) => (
+      <TimelinePanel initialCards={initialCards} commentThreads={threads} commentPath="doc.md" root="/project"
+        onCommentThreadsChange={onCommentThreadsChange} />
+    );
+    const { rerender } = render(panel([mine]));
+    const card = (id: string) => within(document.querySelector<HTMLElement>(`[data-card-id="${id}"]`)!);
+    const own = card("a").getByRole("textbox");
+    fireEvent.change(own, { target: { value: "sent" } });
+    fireEvent.submit(own.closest("form")!);
+    expect(replyToCommentMock).toHaveBeenCalledOnce();
+    rerender(panel([mine, arrived]));
+    const field = card("b").getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "half typed" } });
+    field.focus();
+
+    const answered = [{ ...mine }];
+    await act(async () => answer(answered));
+
+    expect(card("b").getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("half typed");
+    expect(document.activeElement).toBe(field);
+    // The owner gets the answer as it came, so that it knows to re-read.
+    expect(onCommentThreadsChange).toHaveBeenCalledWith(answered);
+  });
+});
+
+describe("timeline/TimelinePanel — a mutation answering after a document switch stays with its document (#292)", () => {
+  const card = (id: string) => within(document.querySelector<HTMLElement>(`[data-card-id="${id}"]`)!);
+
+  /** Replies on a.md, switches to b.md while the reply is pending, and hands back its answer. */
+  function replyThenSwitch(onB: CommentThread[]) {
+    const mine = thread("a");
+    let answer!: (threads: CommentThread[]) => void;
+    replyToCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const onCommentThreadsChange = vi.fn();
+    const initialCards = [createCommentCard("/project", "a.md", mine, { id: "card-a" })];
+    const panel = (path: string, threads: CommentThread[]) => (
+      <TimelinePanel initialCards={initialCards} commentThreads={threads} commentPath={path} root="/project"
+        onCommentThreadsChange={onCommentThreadsChange} />
+    );
+    const { rerender } = render(panel("a.md", [mine]));
+    const field = card("a").getByRole("textbox");
+    fireEvent.change(field, { target: { value: "sent" } });
+    fireEvent.submit(field.closest("form")!);
+    expect(replyToCommentMock).toHaveBeenCalledOnce();
+    rerender(panel("b.md", onB));
+    const answered = [{ ...mine, resolved: true }, thread("late", { author: "agent" })];
+    return { answer: () => act(async () => answer(answered)), onCommentThreadsChange };
+  }
+
+  it("keeps the active document's reply draft and focus", async () => {
+    const { answer, onCommentThreadsChange } = replyThenSwitch([thread("b", { author: "bo" })]);
+    const field = card("b").getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "draft on b.md" } });
+    field.focus();
+
+    await answer();
+
+    expect(card("b").getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("draft on b.md");
+    expect(document.activeElement).toBe(field);
+    expect(onCommentThreadsChange).not.toHaveBeenCalled();
+  });
+
+  it("gives the other document's arrival no card on the active one and refreshes the replied card", async () => {
+    const { answer } = replyThenSwitch([]);
+
+    await answer();
+
+    expect(document.querySelector('[data-card-id="late"]')).toBeNull();
+    expect(card("a").getByText("Resolved")).toBeTruthy();
   });
 });
