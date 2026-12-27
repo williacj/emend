@@ -1,6 +1,16 @@
 // ABOUTME: Owns one serialized, revisioned frontend write lane for each open project's tab session.
 // ABOUTME: Carries backend receipts forward and releases writer authority only after queued saves drain.
 
+import type { LinkedChangeDecision } from "../comments/types";
+
+/** A comment-linked change whose decision in a tab's buffer has not been saved. */
+export interface UnsavedDecisionPayload {
+  changeId: string;
+  /** What the thread held when the buffer last matched disk; `null` is undecided. */
+  saved: LinkedChangeDecision | null;
+  now: LinkedChangeDecision | null;
+}
+
 export interface TabSnapshotPayload {
   path: string;
   /** Path-independent sidecar identity, present only for an untitled recovery document. */
@@ -13,6 +23,8 @@ export interface TabSnapshotPayload {
   unsavedContentOmitted?: boolean;
   /** Durable presentation choice for the standing recovery-loss explanation. */
   lossNoticeCollapsed?: boolean;
+  /** Decisions the buffer had not saved, so discarding it after a restart can take them back. */
+  unsavedDecisions?: UnsavedDecisionPayload[];
 }
 
 export interface SessionPayload {

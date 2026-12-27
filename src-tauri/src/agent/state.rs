@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use crate::agent::birth::{DocumentBirthNotice, DocumentBirthObserver};
 use crate::agent::delivery::{
-    DeliveredChange, DeliveryNotice, DeliveryObserver, DeliveryOutcomeObserver,
+    CommentNotice, DeliveredChange, DeliveryNotice, DeliveryObserver, DeliveryOutcomeObserver,
 };
 use crate::agent::watchdog::SharedProtectedSet;
 use crate::commands::document::is_supported_document_path;
@@ -163,6 +163,10 @@ pub struct McpContext {
     /// leaves `create_document` behaving exactly as it did before this seam existed.
     birth_observer: Option<Arc<dyn DocumentBirthObserver>>,
     permissions: Option<Arc<super::permission::PermissionBroker>>,
+    /// Runs inside `propose_changes`, after its read of the document and before its write, so a
+    /// test can order a save against that interval.
+    #[cfg(test)]
+    pub(crate) between_read_and_write: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl McpContext {
@@ -238,6 +242,8 @@ impl McpContext {
             outcome_observer: None,
             birth_observer: None,
             permissions: None,
+            #[cfg(test)]
+            between_read_and_write: None,
         }
     }
 
@@ -289,6 +295,12 @@ impl McpContext {
     fn notify_delivery(&self, notice: DeliveryNotice) {
         if let Some(observer) = &self.observer {
             observer.delivered(&notice);
+        }
+    }
+
+    fn notify_comment(&self, doc: String) {
+        if let Some(observer) = &self.observer {
+            observer.commented(&CommentNotice { doc });
         }
     }
 
@@ -511,6 +523,10 @@ impl McpContext {
                 ToolError::Io(e.to_string())
             }
         })?;
+        // The file is on disk from here, whatever the identity mint below does.
+        if let Some(observer) = &self.outcome_observer {
+            observer.document_created();
+        }
 
         let normalized = self.relative_to_root(&identity)?;
         let doc_id = self.store.get_or_mint_for_path(&normalized)?;
@@ -549,6 +565,20 @@ impl McpContext {
     ///    single atomic rename — so no intermediate document state is observable. The
     ///    revision token advances only when something actually lands.
     pub fn propose_changes(&self, args: &Value) -> Result<Value, ToolError> {
+        self.propose_changes_with_run(args, None)
+    }
+
+    /// [`propose_changes`](Self::propose_changes) for a known serving run: what lands is also
+    /// linked to the comment that run was asked to address (FR-CMT-2).
+    pub fn propose_changes_for_run(&self, args: &Value, run_id: &str) -> Result<Value, ToolError> {
+        self.propose_changes_with_run(args, Some(run_id))
+    }
+
+    fn propose_changes_with_run(
+        &self,
+        args: &Value,
+        serving_run_id: Option<&str>,
+    ) -> Result<Value, ToolError> {
         let doc = str_arg(args, "doc")?;
         let revision = str_arg(args, "revision")?;
         let edits = parse_edits(args)?;
@@ -565,8 +595,15 @@ impl McpContext {
                 "tracked changes require a supported Markdown or plain-text document: {doc}"
             )));
         }
+        // TD-7's write-hold: no editor save may land between this read and the write below, or the
+        // write would replace text the rebase never saw.
+        let mut hold = atomic::hold_document_writes();
         let live = self.read_confined(&confined, doc)?;
         let live_rev = Revision::of(&live).as_str().to_string();
+        #[cfg(test)]
+        if let Some(between) = &self.between_read_and_write {
+            between();
+        }
 
         // A fresh id names this delivery attempt (returned even when nothing lands, so
         // the response shape is stable — the agent always learns the outcome).
@@ -704,8 +741,21 @@ impl McpContext {
             .get_or_mint_for_path(&self.relative_to_root(&identity)?)?;
         self.store.append_change_records(doc_id, &records)?;
         atomic::write(&identity, new_text.as_bytes()).map_err(|e| ToolError::Io(e.to_string()))?;
+        // From here a save based on older bytes is refused rather than replacing this revision.
+        hold.insert(new_rev.clone());
+        // Released before the observers run: an announcement must not make a save wait.
+        drop(hold);
         // A follow-up delivery may anchor against what we just produced.
         self.remember_snapshot(&new_rev, &new_text);
+
+        // Before the notice, so the app's reaction to it already reads the link. The changes are
+        // on disk by now: failing the call here would make the agent deliver them twice.
+        if let Some(run_id) = serving_run_id {
+            let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+            if let Err(error) = self.store.link_run_delivery(run_id, &ids) {
+                eprintln!("Emend could not link a delivery to its comment: {error}");
+            }
+        }
 
         // Announce the landed set to the app (#346). *After* the write, never before: FR-AGENT-6
         // makes a delivery observable only as complete, so a listener that reacts by reading the
@@ -774,9 +824,8 @@ impl McpContext {
         // Normalized identity (PR #502 review round-3 Important), not `doc`'s raw spelling — the
         // same reasoning as `propose_changes`: a comment addressed under a different spelling than
         // the file's other sidecar activity must land on the same `docs.json` record.
-        let doc_id = self
-            .store
-            .get_or_mint_for_path(&self.normalized_identity(&confined)?)?;
+        let identity = self.normalized_identity(&confined)?;
+        let doc_id = self.store.get_or_mint_for_path(&identity)?;
         let now = changes::now_millis();
 
         let mut results = Vec::with_capacity(incoming.len());
@@ -807,10 +856,17 @@ impl McpContext {
                     workflow_run: comment.workflow_run,
                 },
             };
-            self.store.append_comment_event(doc_id, &event)?;
+            if let Err(error) = self.store.append_comment_event(doc_id, &event) {
+                // Comments appended before this one are on disk and must still be shown.
+                if !results.is_empty() {
+                    self.notify_comment(identity);
+                }
+                return Err(error.into());
+            }
             self.notify_delivery_outcome();
             results.push(serde_json::json!({ "id": id, "placement": placement }));
         }
+        self.notify_comment(identity);
         Ok(serde_json::json!({ "ids": results }))
     }
 
@@ -932,6 +988,10 @@ impl McpContext {
         transaction.append_comment_event(doc_id, &event)?;
         drop(transaction);
         self.notify_delivery_outcome();
+        // The reply is on disk whatever this lookup says, so a failure here must not fail the call.
+        if let Ok(Some(path)) = self.store.path_for(doc_id) {
+            self.notify_comment(path);
+        }
         Ok(serde_json::json!({ "reply_id": id }))
     }
 
@@ -2279,6 +2339,51 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(read(&root, "unprotected.html"), "direct write");
+    }
+
+    #[test]
+    fn a_save_issued_while_a_delivery_is_applying_waits_and_leaves_the_revision_on_disk() {
+        use crate::commands::document::{save_document_over_on, CommandError};
+
+        let content = "hello world\n";
+        let (_dir, root) = project("draft.md", content);
+        let save = Arc::new(Mutex::new(None));
+        let mut ctx = McpContext::new(root.clone(), vec!["draft.md".to_string()]);
+        ctx.between_read_and_write = Some(Box::new({
+            let save = Arc::clone(&save);
+            let root = root.to_string_lossy().into_owned();
+            move || {
+                // The hold is what orders the save after the write below, however the threads run.
+                assert!(atomic::document_writes_are_held());
+                let root = root.clone();
+                *save.lock().unwrap() = Some(std::thread::spawn(move || {
+                    save_document_over_on(
+                        &crate::commands::project::new_session(),
+                        root,
+                        "draft.md".into(),
+                        "hello typed world\n".into(),
+                        true,
+                        Some(rev_of("hello world\n")),
+                    )
+                }));
+            }
+        }));
+
+        propose(
+            &ctx,
+            "draft.md",
+            &rev_of(content),
+            serde_json::json!([{ "range": { "offset": 6, "length": 0 }, "replacement": "brave " }]),
+            None,
+        );
+        let saved = save.lock().unwrap().take().unwrap().join().unwrap();
+
+        // Refused rather than applied to either side: the editor still holds the typed text.
+        assert!(
+            matches!(saved, Err(CommandError::RevisionConflict(_))),
+            "{saved:?}"
+        );
+        assert_eq!(read(&root, "draft.md"), "hello {++brave ++}world\n");
     }
 
     #[test]

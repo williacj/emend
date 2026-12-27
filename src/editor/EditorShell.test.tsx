@@ -5,7 +5,7 @@
 // ABOUTME: the editor-anchored comment popover's wiring: the create trigger, the highlight click
 // ABOUTME: deep-link, and the revision-gated seed the highlight layer reads.
 import { createRef } from "react";
-import { undoDepth } from "@codemirror/commands";
+import { redo, undo, undoDepth } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -587,7 +587,7 @@ describe("editor/EditorShell — session restore + dirty tracking", () => {
 
     await ref.current?.save();
 
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", "# Hi\n", true);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", "# Hi\n", true, "blake3:abc");
     expect(onSaved).toHaveBeenCalled();
   });
 
@@ -663,6 +663,31 @@ describe("editor/EditorShell — ref.decideChanges(): the ids-in seam for a call
 
     expect(ref.current?.decideChanges(["7"], "accept")).toEqual(["7"]);
     expect(ref.current?.getContent()).toBe("Hello brave world\n");
+  });
+
+  it("reports what each accept, undo and redo left a change as (FR-CMT-3/7)", async () => {
+    const content = "Hello {++brave ++}world\n";
+    openDocumentMock.mockResolvedValueOnce({ content, revision: "blake3:abc" });
+    parseChangesMock.mockResolvedValueOnce([
+      { id: "7", full: { from: 6, to: 18 }, kind: "insertion", text: { from: 9, to: 15 } },
+    ]);
+    const onChangeOutcomes = vi.fn();
+    const ref = createRef<EditorShellHandle>();
+    const { container } = render(
+      <EditorShell ref={ref} root="/project" path="a.md" onChangeOutcomes={onChangeOutcomes} />,
+    );
+    await waitFor(() => expect(screen.getByText("1 of 1")).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+
+    act(() => { ref.current?.decideChanges(["7"], "accept"); });
+    act(() => { undo(view); });
+    act(() => { redo(view); });
+
+    expect(onChangeOutcomes.mock.calls).toEqual([
+      [["7"], "accept"],
+      [["7"], null],
+      [["7"], "accept"],
+    ]);
   });
 
   it("returns an empty array and changes nothing when none of the ids is a live change", async () => {
@@ -854,7 +879,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
     expect(screen.queryByText(/normalized to LF/)).toBeNull();
 
     await ref.current?.save();
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", expect.any(String), true);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", expect.any(String), true, "r1");
   });
 
   it("a normalizing save of a CRLF file still reports the tab clean (dirty baseline stays in the view's own line endings)", async () => {
@@ -894,7 +919,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
     expect(screen.queryByText(/normalized to LF/)).toBeNull();
 
     await ref.current?.save();
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", expect.any(String), false);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", expect.any(String), false, "r1");
   });
 
   // Real timers + condition-based `waitFor` (test-plan §7), matching `autosave.test.ts`'s save-
@@ -1318,6 +1343,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
           "a.md",
           "Original disk bytesX",
           true,
+          "r2",
         ),
       );
       expect(scheduler.cancel).toHaveBeenCalledOnce();
@@ -1699,6 +1725,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
         "a.md",
         "line one\r\nline two\r\n",
         true,
+        "r1",
       );
 
       await waitFor(() => expect(openDocumentMock.mock.calls.length).toBeGreaterThanOrEqual(3));
@@ -2003,6 +2030,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
         "a.md",
         "External bytes C",
         true,
+        "r2",
       );
       expect(ref.current?.getContent()).toBe("External bytes C");
     });
@@ -2030,6 +2058,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
           "a.md",
           "External bytes C and more",
           true,
+          "r2",
         ),
       );
     });
@@ -2370,6 +2399,7 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
           "a.md",
           "External bytes C and more",
           true,
+          "r2",
         ),
       );
 
@@ -2497,7 +2527,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
     });
 
     it("sends the live buffer, clears Missing, and leaves the tab clean on Created", async () => {
-      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      recreateMock.mockResolvedValue({ status: "created", revision: "r-new", snapshot: null, refresh_error: null });
       const onMissingResolved = vi.fn();
       const onDirtyChange = vi.fn();
       // The document loads as it is on disk; every later read — the polls running throughout this
@@ -2538,6 +2568,26 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 40));
       expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+    });
+
+    it("marks a comment that arrives on the recreated file once a read reports its revision", async () => {
+      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      openDocumentMock.mockResolvedValueOnce({ content: "# Hi\n", revision: "r1" });
+      openDocumentMock.mockResolvedValue({ content: "rescued\n# Hi\n", revision: "r2" });
+      const onMissingResolved = vi.fn();
+      const { container, rerender } = await mountMissing({ onMissingResolved, externalChangePollMs: 10 });
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement);
+      act(() => { view?.dispatch({ changes: { from: 0, insert: "rescued\n" } }); });
+      fireEvent.click(await screen.findByRole("button", { name: "Recreate" }));
+      await waitFor(() => expect(onMissingResolved).toHaveBeenCalled());
+
+      rerender(<EditorShell root="/project" path="notes/a.md" externalChangePollMs={10}
+        commentThreads={[thread("after", { anchor: {
+          offset: 0, length: 7, text_snapshot: "rescued", context_before: "", context_after: "", base_revision: "r2",
+        } })]} />);
+
+      await waitFor(() =>
+        expect(container.querySelector(".cm-commentHighlight")?.textContent).toBe("rescued"));
     });
 
     it("exits to the FR-ED-7 flow on Reappeared without reading or overwriting the file itself", async () => {
@@ -2842,7 +2892,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
     });
 
     it("invalidates a pre-Missing read when Recreate publishes the current bytes without another read", async () => {
-      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      recreateMock.mockResolvedValue({ status: "created", revision: "r-new", snapshot: null, refresh_error: null });
       const olderRead = heldRead();
       const onMissingResolved = vi.fn();
       const { rerender } = await enterMissingWithOlderRead(olderRead, { onMissingResolved });
@@ -3123,6 +3173,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
         "notes/b.md",
         "an edit in the next document\n# B\n",
         true,
+        "rb",
       );
     });
 
@@ -3132,7 +3183,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
       // while the file was still absent is outstanding across exactly that window. Its answer
       // predates the publication, so reporting it would raise FR-ED-7 against bytes Recreate has
       // already replaced (finding M11's rule, arrived at from the other side).
-      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      recreateMock.mockResolvedValue({ status: "created", revision: "r-new", snapshot: null, refresh_error: null });
       const duringEpisode = heldRead();
       const { rerender } = await mountMissing({ ...paused, externalChangePollMs: 1 });
       // The poller arms its next tick only once the previous read settles, so holding this one
@@ -3213,6 +3264,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
         "notes/a.md",
         "deferred behind the newest read\n# Hi\n",
         true,
+        "r1",
       );
       expect(screen.queryByText("This file changed outside the editor")).toBeNull();
     });
@@ -3323,6 +3375,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
         "notes/a.md",
         "and kept typing\ntyped while the file was gone\n# Hi\n",
         true,
+        "r1",
       );
       expect(screen.queryByText("This file changed outside the editor")).toBeNull();
     });
@@ -3398,7 +3451,7 @@ describe("editor/EditorShell — Missing on disk (#933)", () => {
     });
 
     it("resumes autosave after a Recreate created the file even if the path cannot be read", async () => {
-      recreateMock.mockResolvedValue({ status: "created", snapshot: null, refresh_error: null });
+      recreateMock.mockResolvedValue({ status: "created", revision: "r-new", snapshot: null, refresh_error: null });
       const { container, rerender } = await mountMissing(paused);
       const recreate = await screen.findByRole("button", { name: "Recreate" });
       const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement);
@@ -3877,6 +3930,312 @@ describe("editor/EditorShell — agent delivery lands in the open buffer (#346, 
       expect(ref.current?.getContent()).toBe(UNSAVED);
     });
   });
+
+  // #288: the revision is on disk the moment `propose_changes` answers, so the dirty tab must stop
+  // writing at once. Apart from the last case, no test here lets the FR-ED-7 poll tick (its interval
+  // is the 5s default and the fake clock never reaches it), so only the delivery itself or a refused
+  // save can raise the banner.
+  describe("an autosave never overwrites an agent's revision (#288)", () => {
+    const BANNER = "This file changed outside the editor";
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** A dirty tab with an autosave armed on a fake clock: one typed character, not yet due. */
+    async function typedDirty() {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "# Hi\n", revision: "r1" });
+      const ref = createRef<EditorShellHandle>();
+      const rendered = render(
+        <EditorShell ref={ref} root="/project" path="a.md" autosaveIntervalMs={1000} />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const view = EditorView.findFromDOM(rendered.container.querySelector<HTMLElement>(".cm-editor")!)!;
+      act(() => view.dispatch({ changes: { from: 0, insert: "x" } }));
+      return { ref, view, ...rendered };
+    }
+
+    const deliver = (ref: { current: EditorShellHandle | null }) =>
+      act(() => ref.current!.applyDelivery(DELIVERED, parsed(DELIVERED), "rev-delivered"));
+
+    it("issues no write when the autosave falls due after the revision landed", async () => {
+      const { ref } = await typedDirty();
+
+      deliver(ref);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(saveDocumentMock).not.toHaveBeenCalled();
+    });
+
+    it("shows the banner at once with Keep mine highlighted and the typed text unchanged", async () => {
+      const { ref } = await typedDirty();
+
+      deliver(ref);
+
+      expect(screen.getByText(BANNER)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Keep mine" }).className).toContain(
+        "integrity-banner__action--default",
+      );
+      expect(ref.current?.getContent()).toBe("x# Hi\n");
+    });
+
+    it("lets no later typing, manual save or dirty-close save write until the user chooses", async () => {
+      const { ref, view } = await typedDirty();
+      deliver(ref);
+
+      act(() => view.dispatch({ changes: { from: 0, insert: "y" } }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      fireEvent.keyDown(view.contentDOM, { key: "s", ctrlKey: true });
+      let saved: boolean | undefined;
+      await act(async () => {
+        saved = await ref.current!.save();
+      });
+
+      expect(saved).toBe(false);
+      expect(saveDocumentMock).not.toHaveBeenCalled();
+    });
+
+    it("Reload shows the revision's tracked changes and writes it over the delivered revision", async () => {
+      parseChangesMock.mockImplementation(async (_doc: unknown, content: string) =>
+        content === DELIVERED ? parsed(DELIVERED) : [],
+      );
+      const { ref, container } = await typedDirty();
+      deliver(ref);
+
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(ref.current?.getContent()).toBe(DELIVERED);
+      expect(container.querySelector(".cm-redlineInsert")).toBeInTheDocument();
+      expect(saveDocumentMock).toHaveBeenCalledWith(
+        "/project", "a.md", DELIVERED, true, "rev-delivered",
+      );
+    });
+
+    it("Keep mine writes the typed text against the revision the user was shown", async () => {
+      const { ref } = await typedDirty();
+      deliver(ref);
+
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(saveDocumentMock).toHaveBeenCalledWith(
+        "/project", "a.md", "x# Hi\n", true, "rev-delivered",
+      );
+    });
+
+    it("Keep mine stays based on the revision after a read issued before it answers late", async () => {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "# Hi\n", revision: "r1" });
+      const ref = createRef<EditorShellHandle>();
+      const rendered = render(
+        <EditorShell ref={ref} root="/project" path="a.md" autosaveIntervalMs={1000}
+          externalChangePollMs={500} />,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const view = EditorView.findFromDOM(rendered.container.querySelector<HTMLElement>(".cm-editor")!)!;
+      act(() => view.dispatch({ changes: { from: 0, insert: "x" } }));
+      let answer!: (payload: { content: string; revision: string }) => void;
+      openDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      await act(() => vi.advanceTimersByTimeAsync(500));
+
+      deliver(ref);
+      await act(async () => answer({ content: "# Hi\n", revision: "r1" }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(saveDocumentMock).toHaveBeenCalledWith(
+        "/project", "a.md", "x# Hi\n", true, "rev-delivered",
+      );
+    });
+
+    it("keeps a revision that a delayed save after Recreate would replace, behind the banner", async () => {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "# Hi\n", revision: "r1" });
+      recreateCapabilityMock.mockReset().mockImplementation(async (path) => ({ path, status: "available" }));
+      recreateMock.mockReset().mockResolvedValue({
+        status: "created", revision: "rev-recreated", snapshot: null, refresh_error: null,
+      });
+      const ref = createRef<EditorShellHandle>();
+      const surface = (missing: boolean) => (
+        <EditorShell ref={ref} root="/project" path="a.md" missing={missing}
+          autosaveIntervalMs={1000} />
+      );
+      const { container, rerender } = render(surface(false));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => rerender(surface(true)));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      fireEvent.click(screen.getByRole("button", { name: "Recreate" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => rerender(surface(false)));
+      // The delivery is on disk, and its notice has not arrived. As the backend does, refuse a save
+      // based on other bytes, and leave one that names no base unchecked.
+      let disk = DELIVERED;
+      openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-delivered" });
+      saveDocumentMock.mockImplementation(async (_root, _path, content, _normalize, base) => {
+        if (base !== null && base !== "rev-delivered") {
+          throw { kind: "RevisionConflict", message: "unseen revision" };
+        }
+        disk = content;
+        return "rev-typed";
+      });
+      const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+
+      act(() => view.dispatch({ changes: { from: 0, insert: "x" } }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(saveDocumentMock).toHaveBeenCalledWith(
+        "/project", "a.md", "x# Hi\n", true, "rev-recreated",
+      );
+      expect(disk).toBe(DELIVERED);
+      expect(screen.getByText(BANNER)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(ref.current?.getContent()).toBe(DELIVERED);
+    });
+
+    it("Keep mine stays based on the revision after an earlier save completes late", async () => {
+      // The first save reached the file before the delivery read it; its answer arrives after.
+      const { ref } = await typedDirty();
+      let answer!: (revision: string) => void;
+      saveDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      deliver(ref);
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(async () => answer("rev-earlier"));
+
+      expect(saveDocumentMock).toHaveBeenCalledTimes(2);
+      expect(saveDocumentMock).toHaveBeenLastCalledWith(
+        "/project", "a.md", "x# Hi\n", true, "rev-delivered",
+      );
+    });
+
+    it("turns a save the backend refuses into the banner, with the revision recoverable", async () => {
+      // The save was issued before the delivery notice reached this tab: the backend finds the
+      // revision on disk and writes nothing (TD-7's write-hold).
+      const { ref } = await typedDirty();
+      openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-delivered" });
+      saveDocumentMock.mockRejectedValueOnce({ kind: "RevisionConflict", message: "moved on" });
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", "x# Hi\n", true, "r1");
+      expect(screen.getByText(BANNER)).toBeTruthy();
+      expect(ref.current?.getContent()).toBe("x# Hi\n");
+
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      expect(ref.current?.getContent()).toBe(DELIVERED);
+    });
+
+    /** Answers the delivery with Keep mine, then removes the typing and saves the first bytes again. */
+    async function keptMineThenRestored() {
+      const mountedTab = await typedDirty();
+      saveDocumentMock.mockResolvedValue("rev-typed");
+      deliver(mountedTab.ref);
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      act(() => mountedTab.view.dispatch({ changes: { from: 0, to: 1, insert: "" } }));
+      saveDocumentMock.mockResolvedValue("r1");
+      await act(async () => {
+        await mountedTab.ref.current!.save();
+      });
+      return mountedTab;
+    }
+
+    it("raises a new choice when a later delivery repeats a dismissed revision", async () => {
+      const { ref, view } = await keptMineThenRestored();
+      act(() => view.dispatch({ changes: { from: 0, insert: "y" } }));
+
+      deliver(ref);
+
+      expect(ref.current!.getContent()).toBe("y# Hi\n");
+      expect(screen.getByText(BANNER)).toBeTruthy();
+    });
+
+    it("applies a repeated delivery to a clean tab after an intervening save", async () => {
+      const { ref } = await keptMineThenRestored();
+
+      deliver(ref);
+
+      expect(ref.current!.getContent()).toBe(DELIVERED);
+    });
+
+    it("keeps asking when a save is refused over a repeated delivery not yet announced", async () => {
+      const { ref, view } = await keptMineThenRestored();
+      openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-delivered" });
+      saveDocumentMock.mockReset().mockRejectedValue({ kind: "RevisionConflict", message: "unseen" });
+      act(() => view.dispatch({ changes: { from: 0, insert: "y" } }));
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      act(() => view.dispatch({ changes: { from: 0, insert: "z" } }));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(saveDocumentMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(BANNER)).toBeTruthy();
+      expect(ref.current!.getContent()).toBe("zy# Hi\n");
+    });
+
+    it("takes a repeated delivery when nothing was saved or read since the first", async () => {
+      const { ref, view } = await typedDirty();
+      deliver(ref);
+      // Undoing the typing before Keep mine leaves nothing to save over the revision.
+      act(() => view.dispatch({ changes: { from: 0, to: 1, insert: "" } }));
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+
+      deliver(ref);
+
+      expect(ref.current!.getContent()).toBe(DELIVERED);
+    });
+
+    /** A clean tab whose poll read the delivery before its notice, answered with Keep mine. */
+    async function polledThenKeptMine() {
+      vi.useFakeTimers();
+      openDocumentMock.mockResolvedValue({ content: "# Hi\n", revision: "r1" });
+      const ref = createRef<EditorShellHandle>();
+      render(<EditorShell ref={ref} root="/project" path="a.md" externalChangePollMs={500} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const poll = async (content: string, revision: string) => {
+        openDocumentMock.mockResolvedValue({ content, revision });
+        await act(() => vi.advanceTimersByTimeAsync(500));
+      };
+      await poll(DELIVERED, "rev-delivered");
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      return { ref, poll };
+    }
+
+    it("asks again when the revision returns after a read found other bytes", async () => {
+      const { poll } = await polledThenKeptMine();
+      await poll("# Hi\n", "r1");
+
+      await poll(DELIVERED, "rev-delivered");
+
+      expect(screen.getByText(BANNER)).toBeTruthy();
+    });
+
+    it("does not ask again when the notice of an answered revision arrives late", async () => {
+      const { ref } = await polledThenKeptMine();
+
+      deliver(ref);
+
+      expect(ref.current!.getContent()).toBe("# Hi\n");
+      expect(screen.queryByText(BANNER)).toBeNull();
+    });
+
+    it("applies a revision to a clean tab a poll had already flagged with those bytes", async () => {
+      // The poll can read the revision before its notice has been parsed. A clean tab still takes
+      // it as tracked changes, so the banner goes away (J1 Phase B).
+      const { ref } = await mounted({ externalChangePollMs: 10 });
+      openDocumentMock.mockResolvedValue({ content: DELIVERED, revision: "rev-delivered" });
+      await waitFor(() => expect(screen.getByText(BANNER)).toBeTruthy());
+
+      deliver(ref);
+
+      expect(ref.current?.getContent()).toBe(DELIVERED);
+      expect(screen.queryByText(BANNER)).toBeNull();
+    });
+  });
 });
 
 describe("editor/EditorShell — editor-anchored comment popover (#259)", () => {
@@ -3911,6 +4270,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
     pending_guidance: null,
     concluded_run: null,
     linked_changes: [],
+    changes_after_resolve: 0,
   };
 
   beforeEach(() => {
@@ -4216,7 +4576,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
       { id: "9", full: { from: 11, to: 19 }, kind: "insertion", text: { from: 14, to: 16 } },
     ]);
     saveDocumentMock.mockResolvedValue("r1");
-    createCommentMock.mockResolvedValueOnce([THREAD]);
+    createCommentMock.mockResolvedValueOnce([{ ...THREAD, anchor: { ...THREAD.anchor!, base_revision: "r1" } }]);
     const ref = createRef<EditorShellHandle>();
     render(
       <EditorShell
@@ -4370,7 +4730,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
       await ref.current?.save();
     });
 
-    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", content, false);
+    expect(saveDocumentMock).toHaveBeenCalledWith("/project", "a.md", content, false, "r0");
     await waitFor(() =>
       expect(container.querySelector(".cm-commentHighlight-resolved")).not.toBeNull(),
     );
@@ -4475,7 +4835,7 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
     ]);
     saveDocumentMock.mockResolvedValue("r1");
     loadCommentThreadsMock.mockRejectedValue(new Error("sidecar unreadable"));
-    const resolved: CommentThread = { ...THREAD, resolved: true };
+    const resolved: CommentThread = { ...THREAD, resolved: true, anchor: { ...THREAD.anchor!, base_revision: "r1" } };
     resolveCommentMock.mockResolvedValueOnce([resolved]);
     const ref = createRef<EditorShellHandle>();
     const { container } = render(
@@ -4524,5 +4884,35 @@ describe("editor/EditorShell — editor-anchored comment popover (#259)", () => 
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("button", { name: "Comment" })).toBeTruthy();
+  });
+});
+
+describe("editor/EditorShell — a late mutation answer keeps arrived comments (#292)", () => {
+  it("keeps the open popover's reply draft when an older answer lacks its thread", async () => {
+    openDocumentMock.mockReset().mockResolvedValue({ content: "hello world\n", revision: "r0" });
+    parseChangesMock.mockReset().mockResolvedValue([]);
+    let answer!: (threads: CommentThread[]) => void;
+    resolveCommentMock.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const anchored = (id: string, quote: string, offset: number) => thread(id, {
+      author: "agent", body: `About ${quote}`,
+      anchor: { base_revision: "r0", offset, length: quote.length, text_snapshot: quote, context_before: "", context_after: "" },
+    });
+    const first = anchored("c1", "hello", 0);
+    const arrived = anchored("c2", "world", 6);
+    const { rerender } = render(<EditorShell root="/project" path="a.md" commentThreads={[first]} />);
+    fireEvent.mouseDown(await screen.findByText("hello", { selector: ".cm-commentHighlight" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    rerender(<EditorShell root="/project" path="a.md" commentThreads={[first, arrived]} />);
+    fireEvent.mouseDown(await screen.findByText("world", { selector: ".cm-commentHighlight" }));
+    const field = within(screen.getByRole("dialog")).getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(field, { target: { value: "half typed" } });
+    field.focus();
+
+    await act(async () => answer([{ ...first, resolved: true }]));
+
+    expect(within(screen.getByRole("dialog")).getByRole("textbox")).toBe(field);
+    expect(field.value).toBe("half typed");
+    expect(document.activeElement).toBe(field);
   });
 });

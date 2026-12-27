@@ -102,9 +102,6 @@ export interface CommentThread {
   /** Most recent accepted TD-4 event in this thread, for the collapsed column's Recency order. */
   last_activity_at: number;
   anchor: Anchor | null;
-  /** `anchor`'s span in UTF-16 code units of the text the backend resolved it against (`anchor`
-   * itself is byte-indexed). `null` for a document-level or orphaned thread. */
-  anchor_range?: { from: number; to: number } | null;
   /** The quote the thread was first anchored to, once re-anchored (D17); `null` before that. */
   original_quote?: string | null;
   body: string;
@@ -139,6 +136,8 @@ export interface CommentThread {
    * clears it on the backend — "the user's next action on the thread" the exit table names. */
   concluded_run: ConcludedRun | null;
   linked_changes: LinkedChange[];
+  /** Changes delivered over a manual resolve taken mid-run (FR-CMT-21(b)); `0` when none. */
+  changes_after_resolve: number;
 }
 
 /** A targeted run holds the comment through partial delivery. A pending marker is conservative
@@ -170,6 +169,37 @@ export function withoutTerminalPendingRuns(
     ? (pending_runs.length === 1 ? pending_runs[0].guidance : null)
     : (pending_run !== null ? thread.pending_guidance : null);
   return { ...thread, pending_runs, pending_run, pending_run_started, pending_guidance };
+}
+
+/**
+ * The list to show when a mutation answers with `next`. That answer may predate a comment or reply
+ * already in `shown`, and dropping one would unmount its card and lose a draft (#292), so both stay.
+ * `deletedId` is what the mutation withdrew: the backend omits a withdrawn root nothing else needs.
+ * Only for two lists of the same document. A later read replaces the list outright.
+ */
+export function keepKnownEntries(
+  shown: readonly CommentThread[],
+  next: CommentThread[],
+  deletedId?: string,
+): CommentThread[] {
+  const answered = new Map(next.map((thread) => [thread.id, thread]));
+  let kept = false;
+  for (const thread of shown) {
+    const answer = answered.get(thread.id);
+    if (!answer) {
+      if (thread.id === deletedId || thread.replies.some((reply) => reply.id === deletedId)) continue;
+      answered.set(thread.id, thread);
+      kept = true;
+      continue;
+    }
+    const replyIds = new Set(answer.replies.map((reply) => reply.id));
+    const missing = thread.replies.filter((reply) => !replyIds.has(reply.id));
+    if (missing.length === 0) continue;
+    answered.set(thread.id, { ...answer, replies: [...answer.replies, ...missing] });
+    kept = true;
+  }
+  // The backend answers in id order.
+  return kept ? [...answered.values()].sort((a, b) => a.id.localeCompare(b.id)) : next;
 }
 
 /** J10's working-document status excludes every withdrawn root, including a visible placeholder. */

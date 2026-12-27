@@ -9,14 +9,14 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use textops::{Anchor, Document, ReAnchor, Utf16Offsets};
+use textops::{Anchor, Document, ReAnchor};
 
 use crate::agent::run_queue::{new_run_id, RunQueue, RunRequest, StartRunResult};
 use crate::store::comments::{self, CommentEvent, EventKind, LinkedChangeDecision};
 use crate::store::project_identity;
 use crate::store::service::{SidecarError, SidecarStore};
 
-use super::document::{byte_range_from_utf16, AnchorPosition};
+use super::document::byte_range_from_utf16;
 use super::path_confine::{confine, identity_relative, ConfineError};
 use tauri::State;
 
@@ -221,10 +221,6 @@ pub struct ThreadWire {
     pub published: bool,
     pub visible_when_withdrawn: bool,
     pub anchor: Option<Anchor>,
-    /// `anchor`'s span in UTF-16 code units of the text the thread was resolved against — what the
-    /// editor draws from, `anchor` itself being byte-indexed (TD-6). `None` when there is no
-    /// position to draw: a document-level or orphaned thread.
-    pub anchor_range: Option<AnchorPosition>,
     /// See `store::comments::Thread::original_quote`.
     pub original_quote: Option<String>,
     pub body: String,
@@ -261,6 +257,8 @@ pub struct ThreadWire {
     /// clearing rule.
     pub concluded_run: Option<ConcludedRunWire>,
     pub linked_changes: Vec<LinkedChangeWire>,
+    /// Changes delivered over a manual resolve taken mid-run; `0` when there are none.
+    pub changes_after_resolve: usize,
 }
 
 /// Confines `path` under `root`, reads its current text, and resolves (get-or-mints) this
@@ -289,17 +287,6 @@ fn open_doc_by_id(
     Ok((SidecarStore::new(canonical), id, Document::new(content)))
 }
 
-/// The span of `anchor` in `text`, converted to UTF-16 code units (TD-6's `textops` conversion).
-fn utf16_range(text: &str, anchor: &Anchor) -> Option<AnchorPosition> {
-    let end = anchor.offset.checked_add(anchor.length)?;
-    text.get(anchor.offset..end)?;
-    let offsets = Utf16Offsets::new(text, vec![anchor.offset, end]);
-    Some(AnchorPosition {
-        from: offsets.at(anchor.offset),
-        to: offsets.at(end),
-    })
-}
-
 /// Re-checks one folded thread's anchor against `doc`'s current text and shapes it for the wire.
 /// See [`ThreadWire::orphaned`] for the exact rule.
 fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
@@ -324,12 +311,7 @@ fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
             .linked_changes
             .iter()
             .any(|c| c.decision == Some(comments::LinkedChangeDecision::Reject));
-    let anchor_range = anchor
-        .as_ref()
-        .filter(|_| !orphaned)
-        .and_then(|placed| utf16_range(doc.text(), placed));
     ThreadWire {
-        anchor_range,
         original_quote: thread.original_quote,
         id: thread.id,
         author: thread.author,
@@ -357,6 +339,7 @@ fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
         pending_run_started: thread.pending_run_started,
         pending_guidance: thread.pending_guidance,
         concluded_run: thread.concluded_run.map(ConcludedRunWire::from),
+        changes_after_resolve: thread.changes_after_resolve,
         linked_changes: thread
             .linked_changes
             .into_iter()
@@ -1688,6 +1671,21 @@ pub fn decide_linked_changes(
         store.append_comment_event(id, &event)?;
     }
     resolved_threads(&store, id, &doc)
+}
+
+/// Records what the user did to tracked changes in a document's text on whichever comment threads
+/// link them (FR-CMT-3/7): `decision` is `None` when they undid one. The caller names only change
+/// ids, since the change-set card and the document's own controls do not know about comments.
+#[tauri::command]
+pub fn record_change_decisions(
+    root: String,
+    change_ids: Vec<String>,
+    decision: Option<LinkedChangeDecision>,
+    author: String,
+    timestamp: i64,
+) -> Result<(), CommandError> {
+    SidecarStore::new(&root).record_change_decisions(&change_ids, decision, &author, timestamp)?;
+    Ok(())
 }
 
 /// Manually resolves `thread_id` (the "resolve" action on an open thread; auto-resolve from
@@ -4667,8 +4665,6 @@ mod tests {
             (anchor.offset, anchor.text_snapshot.as_str()),
             (offset, snapshot)
         );
-        let range = thread.anchor_range.unwrap();
-        assert_eq!((range.from, range.to), (offset, offset + snapshot.len()));
     }
 
     #[test]
@@ -4701,7 +4697,7 @@ mod tests {
     }
 
     #[test]
-    fn thread_wire_carries_the_anchor_range_in_utf16_units() {
+    fn thread_wire_carries_the_anchor_in_utf8_bytes() {
         let content = "h\u{e9}llo \u{2014} world";
         let (_dir, root) = project(content);
         let created = create_comment(
@@ -4718,8 +4714,10 @@ mod tests {
         )
         .unwrap();
 
-        let range = created[0].anchor_range.unwrap();
-        assert_eq!((range.from, range.to), (8, 13));
+        // The editor converts these to its own positions and checks them against the quote.
+        let anchor = created[0].anchor.as_ref().unwrap();
+        assert_eq!((anchor.offset, anchor.length), (11, 5));
+        assert_eq!(anchor.text_snapshot, "world");
     }
 
     // Pins issue #517: `re_anchor_comment` had `create_comment`'s exact pre-#495 defect, latent —
@@ -4911,6 +4909,58 @@ mod tests {
             .linked_changes
             .iter()
             .all(|c| c.decision.is_none()));
+    }
+
+    #[test]
+    fn an_undone_decision_returns_the_thread_to_undecided_and_open() {
+        let (_dir, root) = project("Hello world");
+        let created = create_comment(
+            root.clone(),
+            "doc.md".into(),
+            "alice".into(),
+            "x".into(),
+            None,
+            0,
+        )
+        .unwrap();
+        let thread_id = thread_id_for(&created);
+        link_changes(
+            root.clone(),
+            "doc.md".into(),
+            thread_id,
+            "agent".into(),
+            2,
+            vec!["chg-1".into()],
+        )
+        .unwrap();
+        // Every record shares one clock reading, as a decision and its immediate undo can.
+        let record = |decision| {
+            record_change_decisions(
+                root.clone(),
+                vec!["chg-1".into(), "chg-unlinked".into()],
+                decision,
+                "you".into(),
+                3,
+            )
+            .unwrap();
+            let (store, id, doc) = open_doc(&root, "doc.md").unwrap();
+            resolved_threads(&store, id, &doc).unwrap().remove(0)
+        };
+
+        let accepted = record(Some(LinkedChangeDecision::Accept));
+        assert!(accepted.resolved);
+
+        let undone = record(None);
+        assert!(!undone.resolved);
+        assert!(!undone.reopened);
+        assert_eq!(undone.linked_changes[0].decision, None);
+
+        let rejected = record(Some(LinkedChangeDecision::Reject));
+        assert!(rejected.reopened);
+        assert_eq!(
+            rejected.linked_changes[0].decision,
+            Some(LinkedChangeDecision::Reject)
+        );
     }
 
     #[test]

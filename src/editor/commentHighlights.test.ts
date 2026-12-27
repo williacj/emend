@@ -24,6 +24,7 @@ import {
   setDocumentRevision,
   setSelectedCommentThread,
   severityOf,
+  threadListRevision,
 } from "./commentHighlights";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -141,12 +142,12 @@ describe("editor/commentHighlights — anchors → live ranges (FR-CMT-1/FR-CMT-
     ]);
   });
 
-  it("draws a seeded anchor from its UTF-16 range, not the persisted byte offsets (#295)", () => {
+  it("draws a seeded anchor on its quote past multi-byte punctuation (#295)", () => {
     const doc = "“Curly” then target.";
     const state = EditorState.create({ doc, extensions: commentHighlightExtensions() });
     const byteOffsets: Anchor = { ...anchorOn(doc, "target"), offset: 17 };
     const seed = commentThreadSeedFromDisk(state, doc, [
-      thread("t1", byteOffsets, { anchor_range: { from: 13, to: 19 } }),
+      thread("t1", byteOffsets),
     ], REVISION)!;
 
     const seeded = state.update({ effects: seedEffects([...seed.threads]) }).state;
@@ -399,6 +400,34 @@ describe("editor/commentHighlights — a seed only lands on the revision it was 
     }).state;
 
     expect(commentAnchors(next).map((a) => a.threadId)).toEqual(["t1"]);
+  });
+});
+
+describe("editor/commentHighlights — a disk seed reads byte anchors and proves their quote (#292, P2)", () => {
+  const doc = "🎉 é — the fox";
+  const state = EditorState.create({ doc });
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+  const byteAnchor = (offset: number): Anchor => ({ ...anchorOn(doc, "fox"), offset, length: 3 });
+
+  it("converts UTF-8 byte offsets to editor positions past multi-byte and astral characters", () => {
+    const seed = commentThreadSeedFromDisk(
+      state, doc, [thread("t", byteAnchor(bytes("🎉 é — the ")))], REVISION,
+    );
+    expect(seed?.threads[0].anchor).toMatchObject({ offset: doc.indexOf("fox"), length: 3 });
+  });
+
+  it("refuses a range that holds other text or splits a character or runs past the document", () => {
+    for (const offset of [bytes("🎉 é — "), 1, bytes(doc)]) {
+      expect(commentThreadSeedFromDisk(state, doc, [thread("t", byteAnchor(offset))], REVISION)).toBeNull();
+    }
+  });
+
+  it("takes a list's revision from a placed anchor because an orphan keeps an older one", () => {
+    const orphan = thread("lost", { ...anchorOn(doc, "fox"), base_revision: "older" }, { orphaned: true });
+    const placed = thread("t", { ...anchorOn(doc, "fox"), base_revision: REVISION });
+
+    expect(threadListRevision([thread("whole", null), orphan, placed])).toBe(REVISION);
+    expect(threadListRevision([orphan])).toBe("");
   });
 });
 

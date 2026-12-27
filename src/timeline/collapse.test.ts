@@ -46,6 +46,7 @@ function thread(overrides: Partial<CommentThread> = {}): CommentThread {
     pending_guidance: null,
     concluded_run: null,
     linked_changes: [],
+    changes_after_resolve: 0,
     ...overrides,
   };
 }

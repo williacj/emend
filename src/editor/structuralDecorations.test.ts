@@ -216,6 +216,156 @@ describe("editor/structuralDecorations — lists (ordered/unordered/nested)", ()
   });
 });
 
+describe("editor/structuralDecorations — visible list bullets and numbers (#294)", () => {
+  const mounted: EditorView[] = [];
+  afterEach(() => {
+    for (const view of mounted.splice(0)) view.destroy();
+  });
+
+  function mount(doc: string): EditorView {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.length },
+        extensions: [...viewModeExtensions(), ...structuralMarkdownExtensions()],
+      }),
+      parent: document.createElement("div"),
+    });
+    forceParsing(view, doc.length, 5_000);
+    mounted.push(view);
+    return view;
+  }
+
+  const markers = (view: EditorView): (string | null)[] =>
+    Array.from(view.contentDOM.querySelectorAll(".cm-listMarker"), (el) => el.getAttribute("data-marker"));
+
+  it("marks every bulleted item with a bullet and every numbered item with its written number", () => {
+    const doc = `- dash\n\n* star\n\n+ plus\n\n7. seven\n7. again\n\n3) paren${NEUTRAL_LINE}`;
+    const view = mount(doc);
+
+    expect(markers(view)).toEqual(["•", "•", "•", "7.", "7.", "3)"]);
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
+  it("publishes the length of the longest stand-in anywhere in the document", () => {
+    const view = mount(`- dash\n\n7. seven\n\n> - 123456789. joined${NEUTRAL_LINE}`);
+    const room = () => view.dom.style.getPropertyValue("--list-marker-chars");
+
+    // `- 123456789.`, drawn as `• 123456789.`; the quote marker is not part of the stand-in.
+    expect(room()).toBe("12");
+
+    // A quote between two markers belongs to neither: still drawn as `• 123456789.`.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "- >  > 123456789. mixed" } });
+    expect(room()).toBe("12");
+
+    // Bullets alone can outgrow the margins too: `• • • •`.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "- * > - + deep" } });
+    expect(room()).toBe("7");
+
+    // A thematic break is no list.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "* * * * *\n> - - - - -" } });
+    expect(room()).toBe("");
+
+    // Prose that only looks like a list: a number other than 1 cannot interrupt a paragraph.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "> up to\n> 255. If you" } });
+    expect(room()).toBe("");
+
+    // Short stand-ins are published too: whether they fit depends on the width, which CSS knows.
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "- dash" } });
+    expect(room()).toBe("1");
+  });
+
+  it("keeps the published length right as list lines are added edited joined and fenced", () => {
+    const view = mount(`- dash\n\nprose${NEUTRAL_LINE}`);
+    const room = () => view.dom.style.getPropertyValue("--list-marker-chars");
+    const replace = (find: string, insert: string) => {
+      const from = view.state.doc.toString().indexOf(find);
+      view.dispatch({ changes: { from, to: from + find.length, insert } });
+    };
+
+    replace("prose", "7. seven\n\n12345. long");
+    expect(room()).toBe("6");
+
+    // Several ranges in one change, two of them on the same line.
+    const at = view.state.doc.toString().indexOf("12345.");
+    view.dispatch({
+      changes: [
+        { from: 0, to: 1, insert: "*" },
+        { from: at, to: at + 1 },
+        { from: at + 2, to: at + 3 },
+      ],
+    });
+    expect(room()).toBe("4");
+
+    // Joined onto the line above, the marker is text.
+    replace("\n\n245.", " 245.");
+    expect(room()).toBe("2");
+
+    // A fence opened above turns the items below into code, and closing it brings them back.
+    view.dispatch({ changes: { from: 0, insert: "```\n" } });
+    expect(room()).toBe("");
+    replace("```\n", "");
+    expect(room()).toBe("2");
+
+    replace("7. seven", "seven");
+    expect(room()).toBe("1");
+    replace("* dash", "dash");
+    expect(room()).toBe("");
+  });
+
+  it("moves the quote bar aside on every line of a quote that a list marker would cross", () => {
+    const view = mount(
+      `- > opened after a marker\n  > goes on\n\n> - holds a list\n\n- item\n\n  > indented under it\n\n> plain${NEUTRAL_LINE}`,
+    );
+    const moved = Array.from(view.contentDOM.querySelectorAll(".cm-blockquoteLine"), (line) =>
+      line.hasAttribute("data-bar-outdented"),
+    );
+
+    expect(moved).toEqual([true, true, true, false, false]);
+  });
+
+  it("gives each nested item its own bullet or number after its source indentation", () => {
+    const view = mount(`- top\n  1. mid\n     - deep${NEUTRAL_LINE}`);
+
+    expect(markers(view)).toEqual(["•", "1.", "•"]);
+    const lines = Array.from(view.contentDOM.querySelectorAll(".cm-line")).slice(0, 3);
+    expect(lines.map((line) => line.textContent?.match(/^ */)?.[0].length)).toEqual([0, 2, 5]);
+  });
+
+  it("keeps the marker outside the hidden source span so hiding cannot take it away", () => {
+    const view = mount(`- item${NEUTRAL_LINE}`);
+    const marker = view.contentDOM.querySelector(".cm-listMarker");
+
+    expect(marker).not.toBeNull();
+    expect(marker?.closest(".cm-markupHidden")).toBeNull();
+    expect(marker?.querySelector(".cm-markupHidden")?.textContent).toBe("- ");
+  });
+
+  it("shows both markers when one item opens another on the same line", () => {
+    expect(markers(mount(`1. - both${NEUTRAL_LINE}`))).toEqual(["1. •"]);
+  });
+
+  it("shows the raw marker instead on the revealed line and nothing in source view", () => {
+    const view = mount(`- one\n- two${NEUTRAL_LINE}`);
+    view.dispatch({ effects: setRevealAtCursorEnabled.of(true), selection: { anchor: 0 } });
+    expect(markers(view)).toEqual(["•"]);
+
+    view.dispatch({ effects: setSourceView.of(true) });
+    expect(markers(view)).toEqual([]);
+  });
+
+  it("adds no bullet to list-shaped text in frontmatter or a code block", () => {
+    const view = mount(
+      `---\ntags:\n- a\n---\n\n\`\`\`\n- fenced\n1. fenced\n\`\`\`\n\n    - indented code${NEUTRAL_LINE}`,
+    );
+    view.dispatch({ effects: setFrontmatterExpanded.of(true) });
+
+    expect(view.contentDOM).toHaveTextContent("- fenced");
+    expect(view.contentDOM).toHaveTextContent("- a");
+    expect(markers(view)).toEqual([]);
+  });
+});
+
 describe("editor/structuralDecorations — blockquotes (incl. nesting)", () => {
   it("hides the quote marker and depth-tags the line deeper for nested quotes", () => {
     const doc = `> level one\n> > level two${NEUTRAL_LINE}`;

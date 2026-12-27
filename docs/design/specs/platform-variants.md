@@ -12,7 +12,7 @@ Options `3a`/`4a`/`5a` are Windows 11; `3b`/`4b`/`5b` are macOS. `5a`/`5b` are t
 | Document tabs | Folder tabs: radius `6px 6px 0 0`, active `#FCFBF8` with 1px `#E3DFD6` and bottom border matching canvas (`margin-bottom:-1px`), strip `#F0EDE6`, padding 8px 12px 0, gap 2px, tabs padding 8px 14px | Pill tabs: radius 7px, active white + 1px `#E3DFD6` + `0 1px 2px rgba(31,29,26,.05)`, strip `#F7F5EF`, padding 8px 12px, gap 6px, tabs padding 6px 12px. No keyboard hint in the strip |
 | Segmented controls | Bordered, hard-edged: 1px `#D5D0C4`, radius 6px, `overflow:hidden`, white fill, active segment solid `#1F1D1A` white 500 | Inset track `#E8E4DB` radius 8px with 2px padding; active segment white pill radius 6px + `0 1px 2px rgba(31,29,26,.12)` |
 | Buttons and inputs | 1px `#D5D0C4` border, white fill, radius 6px | Borderless white fill, radius 7px, hairline via `box-shadow: 0 0 0 1px #DCD7CC`; cards 8–10px |
-| Keyboard hints | None in the toolbar; `Ctrl+Enter to send` in the composer footer | Inline where a shortcut exists: `⌘⏎` (send) in the composer. No timeline-toggle hint: the toggle carries its label only. The document-tab strip carries none. |
+| Keyboard hints | None in the toolbar; `Enter to send` in the composer footer (36) | Inline where a shortcut exists: `↩ to send` in the composer (36); Shift+Enter / Shift+↩ starts a new line on both. No timeline-toggle hint: the toggle carries its label only. The document-tab strip carries none. |
 | Save state | In the status bar (`Saved · 2:14 PM`) | In the title bar |
 | Share button | In the toolbar right cluster | In the title bar |
 | Active document row (either rail section) | `#E4E9EF` fill + `inset 2px 0 0 #4F46E5`, radius 5px | Solid `#4F46E5`, white text, radius 7px |
@@ -147,3 +147,18 @@ Words, order and behavior are identical on both platforms; only the tokens above
 | Title bar (900/1000 frames) | **38px**, `#E8E4DB`, 1px `#DCD7CC`; app icon + `Emend — <doc>` 12.5px; 46px `—` `▢` `✕` cells — the §1 shell bar | **44px**, `#EDEAE2`, 1px `#DCD7CC`; traffic lights, `‹‹` `››` pair, centred title 13/500, `Saved · <time>` and `Share ▾` — the §1 shell bar |
 
 Heights match Emend's browser gate (`e2e/acceptance.spec.mjs`: 38px Windows, 44px macOS). Native Windows title-control interaction is drawn, not evidenced.
+
+## Windows title-bar menus (`21a`–`21f`, refresh (36))
+
+Windows draws **File, Edit and Help** inside Emend's own 38px title bar; macOS keeps the system menu bar (`21f`).
+
+| Part | Value |
+|---|---|
+| Order | app icon (15px, 12px inset) · *File Edit Help* · window name · 46px window buttons |
+| Menu titles | `<button>`s 38px tall, padding 0 9px, 12.5px chrome ink (`#4A463E` / dark `#9AA0A6`); hover and open take the pressed fill (`#E8E4DB` / `#3A3D42`); keyboard focus is a 2px accent ring inset 4px, radius 5px |
+| Window name | clips with an ellipsis; at 640px it is the only thing that gives way (`21e`, Proposed) |
+| Menu card | 260px, 4px padding, 1px `#DCD7CC` (dark `#3A3D42`), radius 7px, menu shadow; rows 12.5px, 6px 10px, shortcut right-aligned in secondary ink; hovered row takes `#E1E0F8` / `#23284D`; disabled rows tertiary ink, skipped by the arrows |
+| Alt | underlines one access key per title and focuses File; the letter opens that menu; inside a menu the underlined letter chooses; Alt again or Esc leaves (`21c`) |
+| Inactive window | titles, name and window glyphs drop to tertiary ink, the icon to 60% (`21d`) |
+
+**File** gains **Open Folder…** on both platforms, second after New Document (Ctrl+O / ⌘O). **Edit** gains **Comment on Document** (`19e`). The rest of each menu's contents and its non-system shortcuts are this folder's proposal (question 21-1). No proposed shortcut reuses an editor key: Keyboard Shortcuts has none, because Ctrl+/ toggles a comment in the editor.

@@ -38,6 +38,7 @@ import {
   createAutosaveScheduler,
   createSaveRunner,
   DEFAULT_AUTOSAVE_INTERVAL_MS,
+  isRevisionConflict,
   type AutosaveScheduler,
   type SaveRunner,
 } from "./autosave";
@@ -112,7 +113,7 @@ export interface UntitledDocumentProps {
   /** Backend-minted identity; comment persistence stays structurally absent until it is durable. */
   docId?: string;
   root?: string;
-  onCommentThreadsChanged?: (threads: CommentThread[]) => void;
+  onCommentThreadsChanged?: (threads: CommentThread[], deletedId?: string) => void;
   /** Standalone panes load comments after identity checkpoint; App-owned panes use the active owner loader. */
   loadCommentsOnMount?: boolean;
   commentNow?: () => number;
@@ -121,7 +122,11 @@ export interface UntitledDocumentProps {
   adoptedPath?: string;
   /** Exact bytes/revision landed by adoption; the retained surface starts ordinary lifecycle here. */
   adoptedBaseline?: { content: string; diskContent?: string; revision: string };
-  onSaveAdopted?: (content: string, normalizeLineEndings: boolean) => Promise<string | boolean>;
+  onSaveAdopted?: (
+    content: string,
+    normalizeLineEndings: boolean,
+    baseRevision: string | null,
+  ) => Promise<string | boolean>;
   onAdoptedSaved?: (content: string, diskContent: string, revision: string) => void;
   onSaveAsAdopted?: (content: string, normalizeLineEndings: boolean) => Promise<boolean>;
   autosaveIntervalMs?: number;
@@ -129,6 +134,10 @@ export interface UntitledDocumentProps {
   revealMarkupAtCursor?: boolean;
   externalChangePollMs?: number;
   missing?: boolean;
+  /** See `DocumentSurface`'s own option. */
+  onChangeOutcomes?: (ids: string[], decision: Decision | null) => void;
+  /** `[Reload]` replaced the buffer with the disk's text, discarding what it held. */
+  onBufferReloaded?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onSaveStateChange?: (state: DocumentSaveState | null) => void;
   onExternalChangeSaveBlocked?: () => void;
@@ -193,6 +202,8 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   revealMarkupAtCursor = false,
   externalChangePollMs,
   missing = false,
+  onChangeOutcomes,
+  onBufferReloaded,
   onDirtyChange,
   onSaveStateChange,
   onExternalChangeSaveBlocked,
@@ -216,6 +227,8 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   const onAdoptedSavedRef = useRef(onAdoptedSaved);
   const onSaveAsAdoptedRef = useRef(onSaveAsAdopted);
   const onDirtyChangeRef = useRef(onDirtyChange);
+  const onChangeOutcomesRef = useRef(onChangeOutcomes);
+  onChangeOutcomesRef.current = onChangeOutcomes;
   const onSaveStateChangeRef = useRef(onSaveStateChange);
   const onExternalChangeSaveBlockedRef = useRef(onExternalChangeSaveBlocked);
   const onErrorRef = useRef(onError);
@@ -238,6 +251,17 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   const externalChangeRef = useRef<{ diskContent: string; diskRevision: string } | null>(null);
   const savedContentRef = useRef("");
   const diskContentRef = useRef("");
+  // An adopted file has comments resolved against its disk text, so highlights are seeded from the
+  // text and revision last saved or delivered, never from the list or the live buffer.
+  const commentSourceRef = useRef(adoptedPath && adoptedBaseline
+    ? { sourceText: adoptedBaseline.diskContent ?? adoptedBaseline.content, revision: adoptedBaseline.revision }
+    : null);
+  const commentProjectionRef = useRef(commentProjection);
+  commentProjectionRef.current = commentProjection;
+  const seedProjection = () => {
+    const projection = commentProjectionRef.current;
+    return projection && { ...projection, sourceText: content, ...commentSourceRef.current };
+  };
   const normalizeLineEndingsRef = useRef(true);
   const saveRunnerRef = useRef<SaveRunner | null>(null);
   const autosaveSchedulerRef = useRef<AutosaveScheduler | null>(null);
@@ -267,9 +291,17 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     setRecoveryPhaseState(next);
   };
   const saveAuthorizationEpochRef = useRef(0);
+  // Disk bytes answered with Keep mine or Reload, until the path is seen to hold other bytes.
   const dismissedDiskContentRef = useRef<string | null>(null);
+  // The revision the latest delivery notice carried.
+  const deliveredRevisionRef = useRef<string | null>(null);
   const ownPublicationRef = useRef<string | null>(null);
   const lastSaveErrorRef = useRef<unknown>(null);
+  // The revision of the bytes last seen at the adopted path, which every save is based on.
+  const diskRevisionRef = useRef<string | null>(null);
+  const pollNowRef = useRef<(() => Promise<void>) | null>(null);
+  // Bumped by each disk read and each delivery, so a read answered late is dropped.
+  const diskReadGenerationRef = useRef(0);
   const [saveBlocked, setSaveBlocked] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [missingBannerOpen, setMissingBannerOpen] = useState(true);
@@ -282,6 +314,18 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     isDirtyRef.current = dirty;
     setIsDirty(dirty);
     onDirtyChangeRef.current?.(dirty);
+  };
+
+  /** Raises FR-ED-7's choice for a disk side the buffer is not based on, pausing ordinary writes. */
+  const captureDivergence = (diskContent: string, diskRevision: string) => {
+    const change = { diskContent, diskRevision };
+    saveAuthorizationEpochRef.current += 1;
+    externalChangeRef.current = change;
+    autosaveSchedulerRef.current?.cancel();
+    saveRunnerRef.current?.cancelTrailing();
+    setExternalChange(change);
+    setRecoveryPhase(null);
+    setSaveBlocked(false);
   };
 
   const saveCurrent = async (): Promise<boolean> => {
@@ -348,6 +392,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
         if (!retiredForMoveRef.current && lifecyclePathRef.current) autosaveSchedulerRef.current?.flush();
         onBlurRef.current?.();
       },
+      onChangeOutcomes: (ids, decision) => onChangeOutcomesRef.current?.(ids, decision),
       ariaLabel: "Untitled document text",
       placeholderText: placeholder,
       onCommentThreadSelected: (threadId) => {
@@ -360,9 +405,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
         if (thread) setCommentPopover({ kind: "view", thread });
         onCommentThreadSelectedRef.current?.(threadId);
       },
-      commentProjection: commentProjection
-        ? { ...commentProjection, sourceText: content }
-        : undefined,
+      commentProjection: seedProjection(),
       onParseError: (error) => onErrorRef.current?.(error),
     });
     return () => surfaceRef.current?.destroy();
@@ -398,6 +441,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     retiredForMoveRef.current = false;
     savedContentRef.current = adoptedBaseline.content;
     diskContentRef.current = adoptedBaseline.diskContent ?? adoptedBaseline.content;
+    diskRevisionRef.current = adoptedBaseline.revision;
     normalizeLineEndingsRef.current = true;
     const dirty = viewRef.current
       ? serializeDocumentState(viewRef.current.state) !== adoptedBaseline.content
@@ -407,6 +451,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     setCrlfBannerOpen(hasNonLfLineEndings(adoptedBaseline.content));
     setRecoveryPhase(null);
     dismissedDiskContentRef.current = null;
+    deliveredRevisionRef.current = null;
     ownPublicationRef.current = null;
 
     saveRunnerRef.current = createSaveRunner(async (nextContent) => {
@@ -415,10 +460,19 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       const normalize = normalizeLineEndingsRef.current;
       const written = normalize ? normalizeContentLineEndings(nextContent) : nextContent;
       ownPublicationRef.current = written;
+      const baseRevision = diskRevisionRef.current;
+      const dismissedAtIssue = dismissedDiskContentRef.current;
       let saved: string | boolean = false;
       try {
-        saved = await onSaveAdoptedRef.current?.(nextContent, normalize) ?? false;
+        saved = await onSaveAdoptedRef.current?.(nextContent, normalize, baseRevision) ?? false;
       } catch (error: unknown) {
+        // Refused over an agent's revision: read it now, so the banner is up before this save's
+        // waiters learn it failed.
+        if (isRevisionConflict(error)) {
+          if (ownPublicationRef.current === written) ownPublicationRef.current = null;
+          await pollNowRef.current?.();
+          return false;
+        }
         lastSaveErrorRef.current = error;
         throw error;
       } finally {
@@ -432,6 +486,14 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       // disk observation here; the live buffer may be declared saved solely if its authorization
       // epoch still owns the document's unresolved external-change episode.
       diskContentRef.current = written;
+      // This write replaced whatever was dismissed before it was issued.
+      if (dismissedDiskContentRef.current === dismissedAtIssue) {
+        dismissedDiskContentRef.current = null;
+      }
+      // A read or delivery that moved the revision while this write was out knows a later side.
+      if (typeof saved === "string" && diskRevisionRef.current === baseRevision) {
+        diskRevisionRef.current = saved;
+      }
       if (issuedEpoch !== saveAuthorizationEpochRef.current || externalChangeRef.current) return false;
       savedContentRef.current = nextContent;
       onAdoptedSavedRef.current?.(
@@ -463,27 +525,25 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
 
     const checkDisk = async () => {
       if (missingRef.current || externalChangeRef.current) return;
+      const generation = ++diskReadGenerationRef.current;
       try {
         const disk = await openDocument(root, adoptedPath);
+        if (generation !== diskReadGenerationRef.current) return;
+        diskRevisionRef.current = disk.revision;
+        if (disk.content !== dismissedDiskContentRef.current) dismissedDiskContentRef.current = null;
         const isOwnPublication = ownPublicationRef.current === disk.content;
         if (
           !isOwnPublication
           && isExternallyChanged(disk.content, diskContentRef.current)
           && disk.content !== dismissedDiskContentRef.current
         ) {
-          const change = { diskContent: disk.content, diskRevision: disk.revision };
-          saveAuthorizationEpochRef.current += 1;
-          externalChangeRef.current = change;
-          autosaveSchedulerRef.current?.cancel();
-          saveRunnerRef.current?.cancelTrailing();
-          setExternalChange(change);
-          setRecoveryPhase(null);
-          setSaveBlocked(false);
+          captureDivergence(disk.content, disk.revision);
         }
       } catch {
         // Project generations own Missing. A transient polling failure is retried on the next tick.
       }
     };
+    pollNowRef.current = checkDisk;
     const poller: ExternalChangePoller = createExternalChangePoller(
       checkDisk,
       externalChangePollMs ?? DEFAULT_EXTERNAL_CHANGE_POLL_MS,
@@ -491,6 +551,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     poller.start();
     return () => {
       saveAuthorizationEpochRef.current += 1;
+      pollNowRef.current = null;
       poller.stop();
       autosaveSchedulerRef.current?.cancel();
       saveRunnerRef.current?.cancelTrailing();
@@ -539,10 +600,49 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       if (spec) view.dispatch(spec);
       return decided;
     },
+    pendingChanges: (ids: string[]) => viewRef.current
+      ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
+      : [],
     changeGeneration: () => viewRef.current ? changeGeneration(viewRef.current.state) : null,
     applyDelivery: (next: string, changes: ParsedChange[], generation: string) => {
       const view = viewRef.current;
-      if (view) applyAgentDelivery(view, next, { changes, generation });
+      if (!view) return;
+      // A file-backed (adopted) surface follows the UXR-Q3 rule `EditorShell.applyDelivery` states:
+      // unsaved typing, or an unanswered banner, keeps the buffer and pauses writes.
+      if (lifecyclePathRef.current) {
+        const answered =
+          next === dismissedDiskContentRef.current && generation !== deliveredRevisionRef.current;
+        deliveredRevisionRef.current = generation;
+        if (missingRef.current || answered) return;
+        dismissedDiskContentRef.current = null;
+        // A read issued before this notice may answer with the bytes the revision replaced.
+        diskReadGenerationRef.current += 1;
+        const captured = externalChangeRef.current;
+        if (
+          serializeDocumentState(view.state) !== savedContentRef.current
+          || recoveryPhaseRef.current
+          || (captured && captured.diskContent !== next)
+        ) {
+          if (next !== diskContentRef.current) {
+            diskRevisionRef.current = generation;
+            captureDivergence(next, generation);
+          }
+          return;
+        }
+        if (captured) {
+          externalChangeRef.current = null;
+          setExternalChange(null);
+          setComparing(false);
+        }
+        savedContentRef.current = next;
+        diskContentRef.current = next;
+        diskRevisionRef.current = generation;
+        onAdoptedSavedRef.current?.(next, next, generation);
+      }
+      applyAgentDelivery(view, next, { changes, generation });
+      // Comments that arrived ahead of this delivery can be drawn now.
+      commentSourceRef.current = { sourceText: next, revision: generation };
+      surfaceRef.current?.projectComments(seedProjection());
     },
     focusAnchor: (anchor) => focusAnchorInEditor(viewRef.current, anchor),
     revealCommentThread: (thread, isCurrent) => revealCommentThreadInEditor(viewRef.current, thread, isCurrent),
@@ -575,9 +675,26 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   }, [adoptedPath, missing]);
 
   useEffect(() => {
-    if (!commentProjection) return;
-    surfaceRef.current?.projectComments({ ...commentProjection, sourceText: content });
-  }, [commentProjection, content]);
+    if (!adoptedPath || !adoptedBaseline) return;
+    const previous = commentSourceRef.current;
+    if (previous?.revision === adoptedBaseline.revision) return;
+    commentSourceRef.current = {
+      sourceText: adoptedBaseline.diskContent ?? adoptedBaseline.content,
+      revision: adoptedBaseline.revision,
+    };
+    // The list in hand was resolved against the older file.
+    if (!previous || !root || commentThreadsRef.current.length === 0) return;
+    void loadCommentThreads(root, { kind: "path", path: adoptedPath }, adoptedBaseline.content)
+      .then((threads) => onCommentThreadsChanged?.(threads))
+      .catch(() => {});
+    // Only a new revision is a reason to re-read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adoptedPath, adoptedBaseline?.revision]);
+
+  useEffect(() => {
+    surfaceRef.current?.projectComments(seedProjection());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commentProjection, content, adoptedBaseline?.revision]);
 
   const toggleCollapsed = () => onRecoveryNoticeCollapsedChange?.(!lossNoticeCollapsed);
   const closeCommentPopover = () => {
@@ -644,6 +761,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     setExternalChange(null);
     setSaveBlocked(false);
     setComparing(false);
+    onBufferReloaded?.();
     void attemptRecoveryWrite(diskContent, false);
   };
   const handleTryAgain = () => {
@@ -678,6 +796,10 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
           diskContentRef.current = normalize
             ? normalizeContentLineEndings(liveContent)
             : liveContent;
+          // The next save builds on these bytes, and may be issued before any read of them. A read
+          // still in flight was asked before they existed.
+          diskRevisionRef.current = outcome.revision;
+          diskReadGenerationRef.current += 1;
           publishDirty(false);
           setLastSavedAt(Date.now());
           setMissingBannerOpen(false);
@@ -862,7 +984,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
               target={commentPopover}
               style={commentPopoverStyle(view, commentPopover, selection)}
               now={commentNow}
-              onThreadsChanged={(threads) => onCommentThreadsChanged?.(threads)}
+              onThreadsChanged={(threads, deletedId) => onCommentThreadsChanged?.(threads, deletedId)}
               onFocusChange={(changeId) => focusTrackedChange(view, changeId)}
               onFocusAnchor={(anchor) => {
                 void focusAnchorInEditor(viewRef.current, anchor).then((focused) => {

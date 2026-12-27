@@ -1,5 +1,26 @@
 # Open conflicts
 
+## Questions for the owner (36)
+
+Refresh (36) draws Part A of the owner's brief of 2026-12-26. Its proposals fill gaps the brief and `../ux-design.md` leave; none changes a ratified behaviour.
+
+CJ reviewed this list on 2026-12-26. **Accepted as drawn:** UXR-Q30.1 (with the clipped-line fix below), 17-1, 17-2, 17-3, 18-1, 19-2, 22-1, 22-2, 23-1. **Already decided in #321:** F2 renames on both platforms (was 20-1), and where links open (item 17, was 17-5). **Still open, redrawn after review:**
+
+| # | Question | Recommendation |
+|---|---|---|
+| 17-4 | Can a keyboard user open a link? | Ctrl+Enter / ⌘+Return as a **deliberate override inside a link only** (the editor's default keys use it for *insert blank line*, which stays everywhere else), plus *Open Link* in the editor's context menu (`17f`). |
+| 19-1 | *Comment on Document* when the comments column is hidden | A popover at the top right of the document that, after *Comment*, turns into a confirmation with *Show comments* and *Done*, while the toolbar count steps up (`19e.9`–`19e.12`). |
+| 19-3 | Empty comments column copy | As drawn in `19d`. |
+| 20-2 | What does deleting do to a document's comments, pending changes and conversation, and does restoring the file bring them back? | **The Architect settles this first.** `20d` draws both wordings; the dialog must name all three and never promise a restore that doesn't happen (FR-ED-8 *prompts about*). |
+| 20-3 | Rename rules and errors | One rule on both platforms, the stricter one: no `\ / : * ? " < > \|`, no Windows reserved names, keep `.md`; clicking away while invalid keeps the field open (`20b`). |
+| 20-4 | Deleting a document with unsaved text | Save it first, then move it; warn about loss only if that save fails (`20e`). |
+| 21-1 | Full contents and shortcuts of File, Edit and Help | As drawn in `21b`, now with no shortcut on Keyboard Shortcuts (Ctrl+/ toggles a comment in the editor). |
+| 22-3 | How does a sighted reader see the rest of a clipped status line? | A tip on hover, and the clipped text in the Tab order with the same tip on focus (`22a.rest`); the line still never wraps. |
+| 23-2 | Empty Recent list copy | As drawn in `23a`. |
+| 37-1 | Saving an edited comment uses ⌘⏎ / Ctrl+Enter (`comments.md`). Should it follow Enter, as message composers now do? | Keep it. A comment body is multi-line text, saving an edit is not sending a message, and Enter must keep starting a new line there. |
+
+## Consolidated review (2026-08-28)
+
 **Seven findings from the consolidated review conflict with authority this folder does not own.** They are recorded here rather than encoded, per `CLAUDE.md`: where a mock would imply behavior `../ux-design.md` does not record, or contradicts it, that is a J# delta for CJ.
 
 > **All seven were ratified by CJ on 2026-08-28 and are applied.** This file is retained as the record of what was escalated, the code evidence behind it, and how each was disposed.

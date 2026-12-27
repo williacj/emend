@@ -14,7 +14,7 @@ use emend_lib::store::changes;
 use emend_lib::store::service::SidecarStore;
 
 mod common;
-use common::{fake_agent_bin, fake_agent_scenario, workdir};
+use common::{fake_agent_bin, fake_agent_scenario, mcp_call, workdir};
 
 const PROTECTED_DOC: &str = "protected-notes.md";
 
@@ -40,6 +40,9 @@ fn wait_until(timeout: Duration, description: &str, predicate: impl Fn() -> bool
 fn open_production_project(
     root: &Path,
 ) -> (emend_lib::agent::project::SharedOpenProject, RunQueue) {
+    // The first call builds the binary and can wait on another cargo process's build lock, so it
+    // is made here rather than by the spawner inside a test's timed wait.
+    fake_agent_bin();
     let session = new_session();
     open_project_on(
         &session,
@@ -159,4 +162,46 @@ fn the_open_projects_terminal_scan_converts_without_a_manual_on_write_call() {
             })
         },
     );
+}
+
+/// #297: `create_document` writes in Emend's own MCP server, so a Stop can kill the child before it
+/// echoes the call's result. The server's record of the landed write must still reach the stopped
+/// phase, and a refused call must record nothing. The stream here never mentions either call.
+#[test]
+fn stopping_a_run_after_its_create_document_landed_resolves_delivered_true() {
+    for (path, expected) in [("draft.md", true), (PROTECTED_DOC, false)] {
+        let dir = workdir(&format!("stop-after-mcp-create-{expected}"));
+        std::fs::write(dir.join(PROTECTED_DOC), "already here\n").unwrap();
+        let (session, queue) = open_production_project(&dir);
+        let id = queue.start(RunRequest {
+            project_root: dir.clone(),
+            prompt: fake_agent_scenario("claude-never-terminates.json")
+                .display()
+                .to_string(),
+            operation_targets: Vec::new(),
+        });
+        let server = session.lock().unwrap().as_ref().unwrap().mcp_server();
+
+        mcp_call(
+            server.addr,
+            Some(&server.token),
+            "create_document",
+            serde_json::json!({ "path": path, "content": "text\n" }),
+        );
+        queue.stop(&id);
+        wait_until(Duration::from_secs(10), "the stopped phase", || {
+            queue
+                .state()
+                .active
+                .is_some_and(|run| matches!(run.phase, RunPhase::Stopped { .. }))
+        });
+
+        assert_eq!(
+            queue.state().active.unwrap().phase,
+            RunPhase::Stopped {
+                delivered: expected
+            },
+            "create_document({path})"
+        );
+    }
 }

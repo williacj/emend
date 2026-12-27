@@ -4685,6 +4685,11 @@ button.comment-thread-card__anchor--withdrawn {
 
 .untitled-document__buffer .cm-content {
   padding: 18px 20px;
+  /* 26px of room is this padding plus the line's own. A longer stand-in takes up to 20px more from
+     the right padding, so the column keeps its width. */
+  --list-marker-shift: min(20px, max(0px, var(--list-marker-reach, 0px) - 26px));
+  padding-left: calc(20px + var(--list-marker-shift));
+  padding-right: calc(20px - var(--list-marker-shift));
   font-family: "Source Serif 4", Georgia, serif;
   font-size: 15px;
   line-height: 1.7;
@@ -5039,10 +5044,46 @@ button.comment-thread-card__anchor--withdrawn {
   background-color: var(--color-editor-canvas-bg);
 }
 
-@media (max-width: 1000px) {
-  .editor-shell__host {
-    padding: 8px;
-  }
+/* List bullets and numbers hang left of their line, and the scroller clips what hangs outside it.
+   The scroller reaches back over the canvas padding, so the text itself does not move. A stand-in
+   too long for that moves the whole editor box right, and the scroller reaches back as much
+   further. Nothing is laid out any narrower, so lines wrap where they did, and End, which stops at
+   the box's edge, stops where it did. */
+.editor-shell__host .cm-scroller {
+  margin-left: calc(-72px - var(--list-marker-shift, 0px));
+  padding-left: calc(72px + var(--list-marker-shift, 0px));
+}
+
+.untitled-document__buffer .cm-scroller {
+  margin-left: calc(-1 * var(--list-marker-shift, 0px));
+  padding-left: var(--list-marker-shift, 0px);
+}
+
+/* How far the longest list stand-in hangs left of its text. `editor/structuralDecorations.ts`
+   publishes its length; source view draws no stand-ins, so it needs no room. */
+.editor-shell__host .cm-editor:not([data-emend-source-view="true"]),
+.untitled-document__buffer .cm-editor:not([data-emend-source-view="true"]) {
+  /* A character each, at the widest serif digit, plus the gap beside them. */
+  --list-marker-reach: calc(var(--list-marker-chars, 0) * 10px + 7px);
+}
+
+/* 78px is the scroller's reach over the canvas padding plus the line's own padding. */
+.editor-shell__host .cm-editor {
+  --list-marker-shift: max(0px, var(--list-marker-reach, 0px) - 78px);
+  left: var(--list-marker-shift);
+}
+
+/* 46px is the most the buffer's own paddings can give; see its `.cm-content` rule. */
+.untitled-document__buffer .cm-editor {
+  --list-marker-shift: max(0px, var(--list-marker-reach, 0px) - 46px);
+  left: var(--list-marker-shift);
+}
+
+.untitled-document__buffer .cm-line.cm-blockquoteLine[data-bar-outdented]::after {
+  left: max(
+    min(-2em, 0.6em - var(--list-marker-reach, 0px) - 3px),
+    -20px - max(0px, var(--list-marker-reach, 0px) - 26px)
+  );
 }
 
 .editor-shell__host .cm-content {
@@ -5050,6 +5091,39 @@ button.comment-thread-card__anchor--withdrawn {
   font-family: "Source Serif 4", Georgia, serif;
   font-size: 15.5px;
   line-height: 1.75;
+}
+
+@media (max-width: 1000px) {
+  .editor-shell__host {
+    padding: 8px;
+  }
+
+  .editor-shell__host .cm-scroller {
+    margin-left: calc(-8px - var(--list-marker-shift, 0px));
+    padding-left: calc(8px + var(--list-marker-shift, 0px));
+  }
+
+  .editor-shell__host .cm-editor:not([data-emend-source-view="true"]) {
+    --list-marker-reach: calc(var(--list-marker-chars, 0) * 7px);
+  }
+
+  /* 14px is the scroller's reach plus the line's own padding. */
+  .editor-shell__host .cm-editor {
+    --list-marker-shift: max(0px, var(--list-marker-reach, 0px) - 14px);
+  }
+
+  /* The quote bar can move no further than the scroller's edge. */
+  .editor-shell__host .cm-line.cm-blockquoteLine[data-bar-outdented]::after {
+    left: calc(6px - max(14px, var(--list-marker-reach, 0px)));
+  }
+
+  /* Numbers and joined markers are set smaller so that they need little or none of that shift. */
+  .editor-shell__host .cm-listMarker[data-marker*=" "]::before,
+  .editor-shell__host .cm-listMarker[data-marker*="."]::before,
+  .editor-shell__host .cm-listMarker[data-marker*=")"]::before {
+    font-size: 0.7em;
+    margin-right: 0.2em;
+  }
 }
 
 .cm-dictation-ghost {

@@ -19,8 +19,8 @@ import {
 import { ProjectOpenStatusRegion } from "./ProjectOpenStatusRegion";
 import { WindowChrome } from "./WindowChrome";
 import { errorDetail, formatActionFailure, formatDocumentActionFailure, UnsupportedRestoreRefusalError } from "./backend";
-import { BatchAddressTrigger, NO_BATCH_FILTER, canBatchAddress, commentCounts, loadCommentThreads, type Anchor, type BatchAddressFilter, type CommentDocumentOwner, type CommentThread } from "./comments";
-import { type CommentRunLink } from "./comments/types";
+import { BatchAddressTrigger, NO_BATCH_FILTER, canBatchAddress, commentCounts, loadCommentThreads, recordChangeDecisions, type Anchor, type BatchAddressFilter, type CommentDocumentOwner, type CommentThread } from "./comments";
+import { keepKnownEntries, type CommentRunLink, type LinkedChangeDecision } from "./comments/types";
 import type { DocumentReAnchorSelection } from "./comments/CommentThreadCard";
 import {
   TabbedEditor,
@@ -30,7 +30,7 @@ import {
 import type { DeliveryTarget } from "./editor/TabbedEditor";
 import { DocumentSaveStatus, type DocumentSaveState } from "./editor/DocumentSaveStatus";
 import type { DocumentStatusBarPlatform } from "./editor/DocumentStatusBar";
-import { parseChanges } from "./editor/ipc";
+import { parseChanges, reconcileChangeDecisions, standingChanges } from "./editor/ipc";
 import type { DecisionSource } from "./editor/trackedChanges";
 import { isMac } from "./editor/keymap";
 import { CommentCard } from "./timeline/CommentCard";
@@ -42,7 +42,12 @@ import {
 } from "./onboarding";
 import { ProjectRail, ProjectRailToggle, type ProjectFilesSnapshot } from "./projectRail";
 import { isWorkshopMode } from "./stores";
-import { changeSetCardFor, listenForDeliveries, type DeliveryNotice } from "./stores/delivery";
+import {
+  changeSetCardFor,
+  listenForCommentNotices,
+  listenForDeliveries,
+  type DeliveryNotice,
+} from "./stores/delivery";
 import {
   documentBirthCardFor,
   listenForDocumentBirths,
@@ -101,6 +106,14 @@ interface OpenRequestQueueState {
   current: OpenRequest | null;
   pending: OpenRequest[];
   processing: boolean;
+}
+
+/** Whether `next` is missing a comment or reply that `shown` holds. */
+function lacksKnownEntry(shown: readonly CommentThread[], next: readonly CommentThread[]): boolean {
+  const ids = (threads: readonly CommentThread[]) =>
+    threads.flatMap((thread) => [thread.id, ...thread.replies.map((reply) => reply.id)]);
+  const present = new Set(ids(next));
+  return ids(shown).some((id) => !present.has(id));
 }
 
 function canRestoreSettingsFocus(target: HTMLElement | null): target is HTMLElement {
@@ -296,6 +309,9 @@ function AuthorWorkspace({
   const [pendingLinkedChangeFocus, setPendingLinkedChangeFocus] = useState<{
     root: string; path: string; changeId: string;
   } | null>(null);
+  const [pendingLinkedDecision, setPendingLinkedDecision] = useState<{
+    root: string; path: string; changeIds: string[]; decision: LinkedChangeDecision;
+  } | null>(null);
   const [pendingCommentAnchorFocus, setPendingCommentAnchorFocus] = useState<{
     root: string; path: string; anchor: Anchor;
   } | null>(null);
@@ -368,7 +384,10 @@ function AuthorWorkspace({
       [key]: { ...current[key], [threadId]: link },
     }));
   }, []);
+  const commentReadRef = useRef({ latest: 0, inFlight: false });
   const commentThreads = commentLoad?.key === activeCommentKey ? commentLoad.threads : [];
+  const commentThreadsRef = useRef(commentThreads);
+  commentThreadsRef.current = commentThreads;
   const commentLoadPhase = commentLoad?.key === activeCommentKey ? commentLoad.phase : "pending";
   // J4 [Re-anchor]: the editor reports its selection only while there is an orphan to re-home, and
   // a report naming any document but the active one is no candidate.
@@ -658,6 +677,8 @@ function AuthorWorkspace({
    * a revision with no changes on it would be a lie (UX Principle 7 — degrade honestly).
    */
   function handleDelivery(notice: DeliveryNotice, isCancelled: () => boolean = () => false) {
+    // The backend has already linked an address run's changes to its comment (FR-CMT-2).
+    refreshCommentThreadsRef.current();
     // Joined against the delivered document's own TD-4 records (TD-16 ruling 3), so this parse
     // reports the delivery's markers under the very `chg-` ids the notice carries — which is what
     // `changeSetCardFor` selects this delivery's subset by, and what the editor's field is seeded
@@ -996,7 +1017,22 @@ function AuthorWorkspace({
       return;
     }
     setCommentLoad({ key: activeCommentKey, phase: "pending", threads: [] });
-    let cancelled = false;
+    readCommentThreads();
+    return () => {
+      commentReadRef.current = { latest: commentReadRef.current.latest + 1, inFlight: false };
+    };
+    // Owner objects are freshly emitted for dirty/save tab updates; identity is the project and
+    // path/UUID key. A same-owner render must not restart a read or erase fresher card state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, activeCommentKey]);
+
+  /** Reads the active document's threads. A re-read leaves what is on screen in place until it
+   * answers, so mounted cards keep their drafts. Only the latest read may apply. */
+  function readCommentThreads() {
+    if (!project || !activeCommentOwner || !activeCommentKey) return;
+    const key = activeCommentKey;
+    const read = commentReadRef.current.latest + 1;
+    commentReadRef.current = { latest: read, inFlight: true };
     const active = tabbedEditorRef.current?.openDocuments().active;
     const content = activeCommentOwner.kind === "id" && active?.path === null && active.label === activeCommentOwner.label
       ? active.content
@@ -1008,19 +1044,144 @@ function AuthorWorkspace({
         : Promise.reject(new Error("active untitled document content is unavailable"));
     load
       .then((threads) => {
-        if (!cancelled) setCommentLoad({ key: activeCommentKey, phase: "loaded", threads });
+        if (read !== commentReadRef.current.latest) return;
+        commentReadRef.current.inFlight = false;
+        setCommentLoad((current) => current?.key === key ? { key, phase: "loaded", threads } : current);
       })
-      // A failed read leaves the column header-only: it cannot claim an empty document.
+      // A failed first read leaves the column header-only: it cannot claim an empty document.
+      // A failed re-read keeps what is already shown.
       .catch(() => {
-        if (!cancelled) setCommentLoad({ key: activeCommentKey, phase: "failed", threads: [] });
+        if (read !== commentReadRef.current.latest) return;
+        commentReadRef.current.inFlight = false;
+        setCommentLoad((current) => current?.key === key && current.phase === "pending"
+          ? { key, phase: "failed", threads: [] }
+          : current);
       });
-    return () => {
-      cancelled = true;
-    };
-    // Owner objects are freshly emitted for dirty/save tab updates; identity is the project and
-    // path/UUID key. A same-owner render must not restart a read or erase fresher card state.
+  }
+  const readCommentThreadsRef = useRef(readCommentThreads);
+  readCommentThreadsRef.current = readCommentThreads;
+
+  // #292: agent comments and replies change no document text, so their own notice is what re-reads
+  // them. A background document needs nothing here: switching to it reads it.
+  const commentedDocRef = useRef<string | null>(null);
+  commentedDocRef.current = activeCommentOwner?.kind === "path" ? activeCommentOwner.path : null;
+  useEffect(() => {
+    if (!project) return;
+    return subscribeWhileMounted(listenForCommentNotices, (notice, isCancelled) => {
+      if (!isCancelled() && notice.doc === commentedDocRef.current) readCommentThreadsRef.current();
+    });
+  }, [project]);
+
+  const [commentRevision, setCommentRevision] = useState(0);
+
+  // Re-reads the active document's threads after the backend changed them on its own.
+  const refreshCommentThreadsRef = useRef<() => void>(() => {});
+  refreshCommentThreadsRef.current = () => {
+    // The timeline keeps cards for documents that are not active, and they follow too.
+    setCommentRevision((revision) => revision + 1);
+    if (activeCommentOwner?.kind === "path") readCommentThreadsRef.current();
+  };
+
+  // A run that wrote a protected document directly has its writes converted and linked as it
+  // ends, with no delivery notice.
+  useEffect(() => {
+    if (terminalRunIds.length > 0) refreshCommentThreadsRef.current();
+  }, [terminalRunIds]);
+
+  // Decisions are recorded in the order the document took them: an undo must land after what it
+  // undoes.
+  const decisionRecords = useRef<Promise<void>>(Promise.resolve());
+
+  /** `record` resolving `false` says no thread changed, so there is nothing to re-read. */
+  function recordDecisions(record: (root: string, timestamp: number) => Promise<void | boolean>) {
+    if (!project) return Promise.resolve();
+    const root = project;
+    const timestamp = commentNow?.() ?? Date.now();
+    decisionRecords.current = decisionRecords.current
+      .then(() => record(root, timestamp))
+      .then((changed) => {
+        if (changed !== false) refreshCommentThreadsRef.current();
+      })
+      .catch((error) => setUserAppStatus(errorDetail(error, "Could not update the linked comment.")));
+    return decisionRecords.current;
+  }
+
+  /** Every accept, reject and undo made in a document's text, from any control (FR-CMT-3/7). */
+  function handleChangeOutcomes(changeIds: string[], decision: LinkedChangeDecision | null) {
+    return recordDecisions((root, timestamp) =>
+      recordChangeDecisions(root, changeIds, decision, "you", timestamp));
+  }
+
+  /** A buffer took `path`'s saved text, so what that text still carries is undecided. */
+  function handleDiskTextAdopted(path: string) {
+    return recordDecisions((root, timestamp) =>
+      reconcileChangeDecisions(root, path, "you", timestamp));
+  }
+
+  /** A comment card's accept or reject, enacted in the text of the document that is now active. */
+  async function decideInActiveDocument(
+    root: string,
+    path: string,
+    changeIds: string[],
+    decision: LinkedChangeDecision,
+  ) {
+    const decided = tabbedEditorRef.current?.decideChanges(changeIds, decision, "editor") ?? [];
+    const missing = changeIds.filter((id) => !decided.includes(id));
+    if (missing.length === 0) return;
+    try {
+      // An open buffer is what the user sees, and an unsaved undo makes it carry a change its
+      // saved text does not, so the disk answers only for what no buffer holds.
+      const open = tabbedEditorRef.current?.documentsHolding(missing) ?? {};
+      const unheld = missing.filter((id) => !(id in open));
+      const standing = { ...await standingChanges(root, unheld), ...open };
+      // A change no document carries has nothing left to show, and recording the decision is
+      // what frees its thread.
+      const gone = missing.filter((id) => !(id in standing));
+      if (gone.length > 0) handleChangeOutcomes(gone, decision);
+      // Those delivered into other documents are decided there, where the user can see them, one
+      // document at a time: the rest come back through here once the next one is open.
+      const elsewhere = missing.filter((id) => id in standing && standing[id] !== path);
+      if (elsewhere.length > 0) {
+        const next = standing[elsewhere[0]];
+        setPendingLinkedDecision({ root, path: next, changeIds: elsewhere, decision });
+        enqueueOpenRequest(root, next);
+      }
+      // One still in this file but not in its buffer stays undecided.
+      if (missing.some((id) => standing[id] === path)) {
+        setUserAppStatus("This linked change is no longer available in the document.");
+      }
+    } catch (error) {
+      setUserAppStatus(errorDetail(error, "Could not decide the linked change."));
+    }
+  }
+
+  function handleDecideInDocument(
+    root: string,
+    path: string,
+    changeIds: string[],
+    decision: LinkedChangeDecision,
+  ) {
+    if (project !== root) return;
+    if (activeDocumentPath === path && confirmedActiveDocumentPath === path && triageTarget?.doc === path && triageTarget.generation !== null) {
+      void decideInActiveDocument(root, path, changeIds, decision);
+      return;
+    }
+    setPendingLinkedDecision({ root, path, changeIds, decision });
+    if (activeDocumentPath !== path) enqueueOpenRequest(root, path);
+  }
+
+  useEffect(() => {
+    const pending = pendingLinkedDecision;
+    if (!pending) return;
+    if (project !== pending.root) {
+      setPendingLinkedDecision(null);
+      return;
+    }
+    if (confirmedActiveDocumentPath !== pending.path || triageTarget?.doc !== pending.path || triageTarget.generation === null) return;
+    setPendingLinkedDecision(null);
+    void decideInActiveDocument(pending.root, pending.path, pending.changeIds, pending.decision);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, activeCommentKey]);
+  }, [pendingLinkedDecision, project, confirmedActiveDocumentPath, triageTarget]);
 
   /**
    * The write half of the single-owner pair (#411): `TimelinePanel`'s own `onCommentThreadsChange`
@@ -1028,8 +1189,11 @@ function AuthorWorkspace({
    * document reopened in a fresh `TimelinePanel` (a new project, `key={project}`) rehydrates from a
    * set that actually reflects it rather than whichever snapshot this shell last loaded.
    */
-  function handleCommentThreadsChange(threads: CommentThread[]) {
-    if (!activeCommentKey) return;
+  function handleCommentThreadsChange(threads: CommentThread[], deletedId?: string) {
+    // A change can answer after the user has switched documents. Its list is the old document's, so
+    // nothing here takes it: switching back reads that document again (#292).
+    if (!activeCommentKey || activeCommentActivationRef.current.key !== activeCommentKey) return;
+    const next = keepKnownEntries(commentThreadsRef.current, threads, deletedId);
     if (commentSort === "recency") {
       setHeldEditPositions((current) => {
         const slots = { ...(current?.key === activeCommentKey ? current.slots : {}) };
@@ -1047,14 +1211,18 @@ function AuthorWorkspace({
           }
         }
         for (const id of Object.keys(slots)) {
-          if (!threads.some((thread) => thread.id === id)) delete slots[id];
+          if (!next.some((thread) => thread.id === id)) delete slots[id];
         }
         return Object.keys(slots).length > 0 ? { key: activeCommentKey, slots } : null;
       });
     }
     setCommentLoad((current) => current?.key === activeCommentKey
-      ? { key: activeCommentKey, phase: "loaded", threads }
+      ? { key: activeCommentKey, phase: "loaded", threads: keepKnownEntries(current.threads, threads, deletedId) }
       : current);
+    // This list may have been built before an arrival: one still being read, or one already shown.
+    if (commentReadRef.current.inFlight || lacksKnownEntry(commentThreadsRef.current, threads)) {
+      readCommentThreadsRef.current();
+    }
   }
 
   /**
@@ -1455,6 +1623,9 @@ function AuthorWorkspace({
               onTabsReady={handleTabsReady}
               onChangesDecided={handleChangesDecided}
               onChangesReversed={handleChangesReversed}
+              onChangeOutcomes={handleChangeOutcomes}
+              onDiskTextAdopted={handleDiskTextAdopted}
+              onDecideInDocument={handleDecideInDocument}
               onQuoteSelection={setPendingQuote}
               onReAnchorSelectionChange={hasOrphanedThread ? setEditorSelection : undefined}
               onTriageTargetChange={setTriageTarget}
@@ -1546,6 +1717,8 @@ function AuthorWorkspace({
           openDocuments={readOpenDocuments}
           onCommentRunLink={recordCommentRunLink}
           onChangeSetDecide={handleChangeSetDecide}
+          onDecideInDocument={handleDecideInDocument}
+          commentRevision={commentRevision}
           decidedChangeIds={lastDecidedChanges.ids}
           decidedChangeSource={lastDecidedChanges.source}
           reversedChangeIds={lastReversedChangeIds}
@@ -1661,6 +1834,7 @@ function AuthorWorkspace({
                     onActivate={() => activateColumnThread(thread)}
                     activationLabel={`Select comment thread ${index + 1} of ${visibleCommentThreads.length}`}
                     selected={selectedCommentId === thread.id}
+                    onDecideInDocument={handleDecideInDocument}
                     onFocusAnchor={() => activateColumnThread(thread)}
                     pendingSelection={reAnchorSelection}
                   />

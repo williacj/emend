@@ -23,6 +23,7 @@ function normalized(tab: TabSnapshotPayload): Required<TabSnapshotPayload> {
     displacedLabelOrdinal: tab.displacedLabelOrdinal ?? 0,
     unsavedContentOmitted: tab.unsavedContentOmitted === true,
     lossNoticeCollapsed: tab.lossNoticeCollapsed === true,
+    unsavedDecisions: tab.unsavedDecisions ?? [],
   };
 }
 

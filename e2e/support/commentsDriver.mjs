@@ -10,6 +10,12 @@ export function createComment(root, path, author, body, anchor, timestamp) {
   return post("create_comment", { root, path, author, body, anchor, timestamp });
 }
 
+/** Plays one agent `add_comments`/`reply_to_comment` call through the real `McpContext`; the driver
+ * publishes its notice on the same event channel the mounted app listens to. */
+export function agentCommentTool(root, tool, args) {
+  return post("agent_comment_tool", { root, tool, arguments: args });
+}
+
 /** The document's current thread list — mirrors `comments/ipc.ts#loadCommentThreads`. */
 export function loadCommentThreads(root, path) {
   return post("load_comment_threads", { root, path });
@@ -26,6 +32,18 @@ export function linkChanges(root, path, threadId, author, timestamp, changeIds) 
  * mirrors `comments/ipc.ts#replyToComment`. */
 export function replyToComment(root, path, threadId, author, body, defense, published, timestamp) {
   return post("reply_comment", { root, path, threadId, author, body, defense, published, timestamp });
+}
+
+/** Records an Address run as started on a thread — mirrors `commands::comments::address_with_ai`.
+ * For a run that must still be working while something else happens, which the driver's own runs
+ * cannot be: they end at once. */
+export function addressWithAi(root, path, threadId, author, timestamp, runId) {
+  return post("address_with_ai", { root, path, threadId, author, timestamp, runId });
+}
+
+/** Resolves a thread by hand — mirrors `comments/ipc.ts#resolveComment`. */
+export function resolveComment(root, path, threadId, author, timestamp) {
+  return post("resolve_comment", { root, path, threadId, author, timestamp });
 }
 
 /**

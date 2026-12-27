@@ -47,6 +47,9 @@ import {
   restoreTrackedChanges,
   seedTrackedChanges,
   trackedChanges,
+  ACCEPT_USER_EVENT,
+  REJECT_USER_EVENT,
+  type Decision,
   type DecisionSource,
   type ParsedChange,
   redlineExtensions,
@@ -107,6 +110,9 @@ export interface DocumentSurfaceMountOptions {
   onBlur?: () => void;
   onChangesDecided?: (ids: string[], source: DecisionSource) => void;
   onChangesReversed?: (ids: string[]) => void;
+  /** What the user's last action left these tracked changes as, from any control, undo and redo
+   * included: `null` is undecided again. */
+  onChangeOutcomes?: (ids: string[], decision: Decision | null) => void;
   onChangeGenerationChange?: (generation: string | null) => void;
   onCommentThreadSelected?: (threadId: string) => void;
   ariaLabel?: string;
@@ -453,6 +459,9 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
           if (!hostRef.current) throw new Error("DocumentSurface host is not mounted");
           destroy();
 
+          // A redo transaction does not say which decision it repeats, so keep each one for as
+          // long as this view's history can replay it.
+          const decisions = new Map<string, Decision>();
           const view = new EditorView({
             state: createDocumentState(options.content, [
               history(),
@@ -548,6 +557,14 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
                       ? "redo"
                       : (transaction.annotation(decisionSource) ?? "editor");
                     options.onChangesDecided?.(decided, source);
+                    const made: Decision | null = transaction.isUserEvent(ACCEPT_USER_EVENT)
+                      ? "accept"
+                      : transaction.isUserEvent(REJECT_USER_EVENT) ? "reject" : null;
+                    if (made) decided.forEach((id) => decisions.set(id, made));
+                    for (const outcome of ["accept", "reject"] as const) {
+                      const ids = decided.filter((id) => decisions.get(id) === outcome);
+                      if (ids.length > 0) options.onChangeOutcomes?.(ids, outcome);
+                    }
                   }
                 }
                 const reversed = update.transactions.flatMap((transaction) =>
@@ -555,7 +572,10 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
                     .filter((effect) => effect.is(restoreTrackedChanges))
                     .flatMap((effect) => effect.value.map((change) => change.id)),
                 );
-                if (reversed.length > 0) options.onChangesReversed?.(reversed);
+                if (reversed.length > 0) {
+                  options.onChangesReversed?.(reversed);
+                  options.onChangeOutcomes?.(reversed, null);
+                }
                 if (
                   update.transactions.some((transaction) =>
                     transaction.effects.some((effect) => effect.is(seedTrackedChanges)),

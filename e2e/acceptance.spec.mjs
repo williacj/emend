@@ -6,11 +6,14 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realp
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  addressWithAi,
+  agentCommentTool,
   armBatchAddressFault,
   createComment,
   linkChanges,
   loadCommentThreads,
   replyToComment,
+  resolveComment,
 } from "./support/commentsDriver.mjs";
 import { createCorpusFixtureProject } from "./support/corpusFixture.mjs";
 import { proposeChanges } from "./support/deliveryDriver.mjs";
@@ -267,6 +270,49 @@ async function clickViewportCenterLine(host) {
   await host.click({ position: { x: box.width / 2, y: box.height / 2 } });
   await host.locator(".cm-content").press("Home");
 }
+
+test.describe("#292 agent comments arrive on the open document", () => {
+  let project;
+
+  test.afterEach(async ({ page }) => {
+    await project.cleanup(page);
+  });
+
+  test("a comment is marked on its passage and a reply joins its thread without disturbing a draft", async ({ page }) => {
+    const content = "# Café — notes\n\nHello world.\n";
+    project = createFixtureProject(content);
+    await page.goto("/");
+    await openDocument(page, project);
+    await page.getByRole("button", { name: "Hide Timeline" }).click();
+    const column = page.getByRole("region", { name: "Comments" });
+    await expect(column.getByText("No comments in this document")).toBeVisible();
+
+    const added = await agentCommentTool(project.root, "add_comments", {
+      doc: project.path,
+      comments: [{
+        // Byte offsets, as the agent's tool takes them: the accent and dash are multi-byte.
+        anchor: { offset: Buffer.byteLength(content.slice(0, content.indexOf("world"))), length: 5, text_snapshot: "world" },
+        body: "Which world?",
+      }],
+    });
+
+    await expect(column).toContainText("Which world?");
+    await expect(page.locator(".cm-commentHighlight")).toHaveText("world");
+
+    const reply = column.getByRole("textbox", { name: "Reply to agent's comment" });
+    await reply.click();
+    await page.keyboard.type("half typed");
+    await agentCommentTool(project.root, "reply_to_comment", {
+      comment_id: added.ids[0].id,
+      body: "I kept it on purpose.",
+      kind: "defense",
+    });
+
+    await expect(column).toContainText("I kept it on purpose.");
+    await expect(reply).toHaveValue("half typed");
+    await expect(reply).toBeFocused();
+  });
+});
 
 test.describe("Windows title-bar mark", () => {
   // Four device pixels per CSS pixel, so each sample below lands well inside a stroke or the body.
@@ -4252,6 +4298,273 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     );
   });
 
+  test("rich text shows each list item's bullet or written number without moving its text (#294)", async ({
+    page,
+  }) => {
+    const raw = [
+      "plain anchor",
+      "",
+      "- dash item",
+      "* star item",
+      "",
+      "+ plus item",
+      "",
+      "7. seven item",
+      "7. seven again",
+      "",
+      "- parent item",
+      "  1. child item",
+      "     - grandchild item",
+      "",
+      "1999. year item",
+      "",
+      "123456789. long item",
+      "",
+      "```",
+      "- fenced line",
+      "```",
+      "",
+      "> 10. quoted number",
+      "> 987654321. quoted long",
+      "",
+      "- > 123456789. mixed item",
+      "",
+      "- > quote in item",
+      "  > quote goes on",
+      "",
+      "- * - + stacked bullets",
+      "",
+      "{++lead",
+      "",
+      "- added item++}",
+      "",
+    ].join("\n");
+    project = createFixtureProject(raw);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+
+    // What is drawn for each marker, and whether the scroller would clip any of it.
+    // Found and measured in one call, so a redraw cannot detach a marker in between.
+    const drawn = () =>
+      editor.evaluate((content) =>
+        Array.from(content.querySelectorAll(".cm-listMarker"), (marker) => {
+          const style = getComputedStyle(marker, "::before");
+          const line = marker.closest(".cm-line");
+          const clip = marker.closest(".cm-scroller").getBoundingClientRect().left;
+          const textLeft = marker.getBoundingClientRect().left;
+          const reach = Number.parseFloat(style.width) + Number.parseFloat(style.marginRight);
+          // The quote bar is the line's border, or is redrawn by `::after` further left.
+          const bar = getComputedStyle(line, "::after");
+          const border = Number.parseFloat(getComputedStyle(line).borderLeftWidth);
+          const redrawn = bar.content !== "none";
+          const barLeft = !line.classList.contains("cm-blockquoteLine")
+            ? null
+            : line.getBoundingClientRect().left
+              + (redrawn ? border + Number.parseFloat(bar.left) : 0);
+          const barRight = barLeft === null
+            ? clip
+            : barLeft + (redrawn ? Number.parseFloat(bar.borderLeftWidth) : border);
+          return {
+            text: line.textContent,
+            shown: style.display === "none" ? null : marker.getAttribute("data-marker"),
+            unclipped: textLeft - reach >= clip,
+            clearOfQuoteBar: textLeft - reach >= barRight,
+            quoteBarUnclipped: barLeft === null || barLeft >= clip,
+            textLeft,
+            lineStart: line.getBoundingClientRect().left
+              + Number.parseFloat(getComputedStyle(line).paddingLeft),
+          };
+        }),
+      );
+
+    for (const width of [1400, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(async () => (await drawn()).map((marker) => marker.shown)).toEqual(
+        ["•", "•", "•", "7.", "7.", "•", "1.", "•", "1999.", "123456789.", "10.", "987654321.", "• 123456789.", "•", "• • • •", "•"],
+      );
+      const markers = await drawn();
+      expect(markers.filter(
+        (marker) => !marker.unclipped || !marker.clearOfQuoteBar || !marker.quoteBarUnclipped,
+      )).toEqual([]);
+      const item = (text) => markers.find((marker) => marker.text.includes(text));
+      // A marker takes no width, so an unindented item's text starts where plain text does.
+      for (const text of ["dash item", "seven item", "parent item", "year item", "long item"]) {
+        expect(Math.abs(item(text).textLeft - item(text).lineStart)).toBeLessThan(0.5);
+      }
+      expect(item("child item").textLeft).toBeGreaterThan(item("parent item").textLeft + 4);
+      expect(item("grandchild item").textLeft).toBeGreaterThan(item("child item").textLeft + 4);
+    }
+
+    await editor.locator(".cm-line").first().click();
+    await page.keyboard.press(`${mod}+a`);
+    const clipboard = await editor.evaluate((content) => {
+      const data = new DataTransfer();
+      content.dispatchEvent(
+        new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+      return data.getData("text/plain");
+    });
+    expect(clipboard).toBe(raw);
+
+    // Original view collapses the pending insertion, and its bullet goes with it.
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page
+      .getByRole("combobox", { name: "Display mode", exact: true })
+      .selectOption("Original");
+    await expect.poll(async () => (await drawn()).at(-1).shown).toBeNull();
+
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe(raw);
+  });
+
+  test("an untitled buffer shows a nine-digit list number unclipped (#294)", async ({ page }) => {
+    project = createFixtureProject("# Former file\n");
+    const recoveryPath = "untitled:1:notes.md";
+    mkdirSync(join(project.root, ".emend"), { recursive: true });
+    writeFileSync(join(project.root, ".emend", "tab-session.json"), JSON.stringify({
+      schema_version: 1,
+      tabs: [{
+        path: recoveryPath,
+        // The longest stand-in here alternates list and quote markers: `• 123456789.`.
+        unsaved_content: "- > 123456789. long item\n",
+        recovered_from: project.path,
+      }],
+      active_path: recoveryPath,
+    }));
+    await page.goto("/");
+    await page.evaluate(({ root, path }) => window.__EMEND_E2E__?.openProject(root, path), {
+      root: project.root, path: recoveryPath,
+    });
+    const editor = page.getByRole("textbox", { name: "Untitled document text" });
+
+    for (const width of [1400, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => editor.evaluate((content) => {
+        const element = content.querySelector(".cm-listMarker");
+        if (!element) return false;
+        const style = getComputedStyle(element, "::before");
+        const reach = Number.parseFloat(style.width) + Number.parseFloat(style.marginRight);
+        const clip = element.closest(".cm-scroller").getBoundingClientRect().left;
+        return element.getBoundingClientRect().left - reach >= clip;
+      })).toBe(true);
+      // The stand-in moves the text without narrowing it, so lines wrap as before: the buffer
+      // inside its own 20px of padding on each side.
+      expect(await editor.evaluate((content) => {
+        const scroller = content.closest(".cm-scroller");
+        // The scroller's own left padding is only its reach back for the stand-in.
+        const reach = Number.parseFloat(getComputedStyle(scroller).paddingLeft);
+        return content.querySelector(".cm-line").getBoundingClientRect().width
+          - (scroller.clientWidth - reach - 40);
+      })).toBeCloseTo(0, 0);
+    }
+  });
+
+  test("keys pressed at a hidden list marker edit and move as they did before it was drawn (#294)", async ({
+    page,
+  }) => {
+    const keys = [
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Enter", "Backspace",
+      "Delete",
+    ];
+    // One block per key and caret position: before the marker, and at the item's first character.
+    const scenarios = keys.flatMap((key, index) =>
+      [0, 1].map((step) => ({ key, step, name: `k${index}s${step}` })),
+    );
+    const raw = scenarios
+      .map(({ name }) => `above ${name}\n\n- item ${name}\n\nbelow ${name}\n`)
+      .join("\n");
+    project = createFixtureProject(raw);
+    // Tall enough that every block is rendered.
+    await page.setViewportSize({ width: 1400, height: 4200 });
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+
+    // Bottom up, so an edit never moves a block that has not been visited yet.
+    for (const { key, step, name } of [...scenarios].reverse()) {
+      await editor.locator(".cm-line").filter({ hasText: new RegExp(`item ${name}$`) }).click();
+      await page.keyboard.press("Home");
+      if (step === 1) await page.keyboard.press("ArrowRight");
+      await page.keyboard.press(key);
+      await page.keyboard.type("|");
+    }
+
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved().split("|").length - 1).toBe(scenarios.length);
+    // Recorded from the editor before markers were drawn; `|` is where each key left the cursor.
+    expect(project.readSaved()).toBe(
+      "above k0s0\n|\n- item k0s0\n\nbelow k0s0\n\n"
+        + "above k0s1\n|\n- item k0s1\n\nbelow k0s1\n\n"
+        + "above k1s0\n\n- item k1s0\n|\nbelow k1s0\n\n"
+        + "above k1s1\n\n- item k1s1\n|\nbelow k1s1\n\n"
+        + "above k2s0\n\n|- item k2s0\n\nbelow k2s0\n\n"
+        + "above k2s1\n\n- |item k2s1\n\nbelow k2s1\n\n"
+        + "above k3s0\n\n- i|tem k3s0\n\nbelow k3s0\n\n"
+        + "above k3s1\n\n- it|em k3s1\n\nbelow k3s1\n\n"
+        + "above k4s0\n\n|- item k4s0\n\nbelow k4s0\n\n"
+        + "above k4s1\n\n- |item k4s1\n\nbelow k4s1\n\n"
+        + "above k5s0\n\n- item k5s0|\n\nbelow k5s0\n\n"
+        + "above k5s1\n\n- item k5s1|\n\nbelow k5s1\n\n"
+        + "above k6s0\n\n- \n|item k6s0\n\nbelow k6s0\n\n"
+        + "above k6s1\n\n- i\n|tem k6s1\n\nbelow k6s1\n\n"
+        + "above k7s0\n\n|item k7s0\n\nbelow k7s0\n\n"
+        + "above k7s1\n\n- |tem k7s1\n\nbelow k7s1\n\n"
+        + "above k8s0\n\n- |tem k8s0\n\nbelow k8s0\n\n"
+        + "above k8s1\n\n- i|em k8s1\n\nbelow k8s1\n",
+    );
+
+    // A wrapped item must wrap where its text does as a paragraph, which is where it wrapped before
+    // the marker was drawn. Comparing the two keeps the offsets free of any one platform's fonts.
+    const words = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi "
+      + "omicron pi rho sigma tau upsilon";
+    const positions = async (prefix, markerCount) => {
+      await editor.evaluate((content, text) => {
+        const view = content.cmTile.root.view;
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+        view.focus();
+      }, `${prefix}${words}\n\nplain\n`);
+      await expect(editor.locator(".cm-listMarker")).toHaveCount(markerCount);
+      // Before markers were drawn a line was as wide as the canvas inside its padding, whatever
+      // the document held. The paragraph twin cannot see room taken from every document.
+      expect(await editor.evaluate((content) => {
+        const host = content.closest(".editor-shell__host");
+        const { paddingLeft, paddingRight } = getComputedStyle(host);
+        return content.querySelector(".cm-line").getBoundingClientRect().width
+          - (host.clientWidth - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight));
+      }), `line width with ${prefix || "no prefix"}`).toBeCloseTo(0, 0);
+      const seen = [];
+      for (const [start, ...pressed] of [
+        [0, "End"],
+        [prefix.length, "End"],
+        [prefix.length, "ArrowDown", "End", "Home", "ArrowUp"],
+      ]) {
+        await editor.evaluate((content, anchor) => {
+          content.cmTile.root.view.dispatch({ selection: { anchor }, scrollIntoView: true });
+        }, start);
+        for (const key of pressed) {
+          await page.keyboard.press(key);
+          const head = await editor.evaluate(
+            (content) => content.cmTile.root.view.state.selection.main.head,
+          );
+          // Home may stop before a hidden marker, which is the paragraph's offset 0.
+          seen.push(Math.max(0, head - prefix.length));
+        }
+      }
+      return seen;
+    };
+    for (const width of [760, 820, 940, 1400]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const [plain, marked] of [["", "- "], ["", "10. "], ["", "1999. "], ["> ", "> - "]]) {
+        const expected = await positions(plain, 0);
+        expect(await positions(marked, 1), `${marked}at ${width}px`).toEqual(expected);
+      }
+    }
+  });
+
   test("Markdown headings use plain body typography at every level (#2397)", async ({ page }) => {
     const raw = [
       "# Heading one",
@@ -4396,24 +4709,18 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
   // "a change already delivered" elsewhere in this file. What "Address with AI" itself does is
   // always driven through the real UI below.
   //
-  // The tracked-change + explanatory-reply half of a delivery (`linkChanges`/`replyToComment`) is
-  // also played through `commentsDriver.mjs` rather than a live agent run. The UI calls the atomic
-  // `start_address_run` command: it persists the Address event and admits the run under one comment
-  // write lane. In this suite it reaches the real RunQueue and deterministically fails at the
-  // driver's default-closed provider-spawn guard (#1149), never a real or billable CLI. No MCP
-  // tool ties a delivered `propose_changes` back to a comment id either way (still P2a-15's job).
-  // `linkChanges`/
-  // `replyToComment` are exactly the two real backend calls a wired agent pipeline will eventually
-  // make for this same delivery, so playing them directly is the fake-agent-shaped stand-in for
-  // that missing wiring, not a mock of this journey's own UI-driven half (CLAUDE.md: never mock in
-  // e2e — nothing here replaces application logic, only supplies the agent side no automatic
-  // caller exists for yet).
+  // The UI calls the atomic `start_address_run` command: it persists the Address event and admits
+  // the run under one comment write lane. In this suite it reaches the real RunQueue and
+  // deterministically fails at the driver's default-closed provider-spawn guard (#1149), never a
+  // real or billable CLI. A delivery is therefore supplied through the driver: `proposeChanges`
+  // naming the run, which links the changes itself (FR-CMT-2). Some tests below instead call
+  // `linkChanges` with ids no document holds, to reach a card state without a delivery.
   //
   // **The batch path's grouped-by-comment change-set card (#537):** `TimelinePanel.handleAddressAll`
   // now raises J4 Batch's own reviewable card (`timeline/batchChangeSetCard.ts`) from the real
   // `start_address_run` outcome, asserted below alongside the header accounting. Its groups
-  // carry no changes yet — no MCP tool ties a delivered `propose_changes` back to a comment id
-  // either (the same P2a-15 gap named above), so today's
+  // carry no changes: a run addressing several comments links none of them, since nothing says
+  // which change answers which (the P2a-15 gap), so today's
   // honest shape is a card naming which comments the run addressed with a `0 changes · 0 replies ·
   // 0 defenses` count, ready to fill in once that pipeline exists.
   //
@@ -4772,6 +5079,370 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await clockAfterReload.advance();
     await delivered.getByRole("button", { name: "Accept both" }).click();
     await expect(delivered).toContainText("Resolved");
+  });
+
+  /** Addresses one anchored comment from the real UI, then delivers two tracked changes as that
+   * run. Nothing here links them: that is the app's own job (FR-CMT-2). */
+  async function deliverToAddressedComment(page) {
+    const content = "Hello brave world, and cheerful clouds today.\n";
+    project = createFixtureProject(content);
+    // Present before the project opens, so the app never sees it as a file that just appeared.
+    project.addFile("other.md", "Keep it short.\n");
+    await createComment(
+      project.root,
+      project.path,
+      "reviewer",
+      "Prefer stronger adjectives here.",
+      { content, utf16Offset: 0, utf16Length: "Hello".length },
+      0,
+    );
+    await openDoc(page);
+    const popover = await openCommentThread(page, "Hello");
+    await popover.getByRole("button", { name: "Address with AI" }).click();
+    // The driver's run fails at its closed provider-spawn guard; its identity is what a delivery
+    // from a live CLI would carry.
+    await expect
+      .poll(async () => {
+        const [thread] = await loadCommentThreads(project.root, project.path);
+        return thread.targeting_run_ids.length === 1 && thread.pending_run === null;
+      })
+      .toBe(true);
+    const [addressed] = await loadCommentThreads(project.root, project.path);
+    await popover.getByRole("button", { name: "Close" }).click();
+
+    await proposeChanges(
+      project.root,
+      project.path,
+      content,
+      [
+        { range: { offset: content.indexOf("brave"), length: 5 }, replacement: "bold" },
+        { range: { offset: content.indexOf("cheerful"), length: 8 }, replacement: "grey" },
+      ],
+      "Stronger adjectives.",
+      undefined,
+      addressed.targeting_run_ids[0],
+    );
+
+    const card = page
+      .locator('[data-card-kind="comment"]')
+      .filter({ hasText: "Prefer stronger adjectives here." });
+    await expect(card).toContainText("Addressed — pending review.");
+    await expect(card).toContainText("2 linked changes");
+    return card;
+  }
+
+  async function linkedDecisions() {
+    const [thread] = await loadCommentThreads(project.root, project.path);
+    return thread.linked_changes.map((change) => change.decision);
+  }
+
+  test("an address run's delivery links itself: accepting from the comment card changes the text and resolves, and undo returns it (FR-CMT-2/3/7)", async ({
+    page,
+  }) => {
+    const card = await deliverToAddressedComment(page);
+
+    await card.getByRole("button", { name: "Accept both" }).click();
+    await expect(card).toContainText("Resolved");
+    await expect.poll(() => project.readSaved()).toBe("Hello bold world, and grey clouds today.\n");
+
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+z`);
+    await expect(card).toContainText("Addressed — pending review.");
+    await expect.poll(() => project.readSaved()).toContain("{~~brave~>bold~~}");
+    await expect.poll(linkedDecisions).toEqual([null, null]);
+
+    await reopenAfterBackendChange(page);
+    const reopened = await openCommentThread(page, "Hello");
+    await expect(reopened).toContainText("Addressed — pending review.");
+    await expect(reopened).toContainText("2 linked changes");
+  });
+
+  /** Accepts both changes, saves, then undoes with Autosave off, carries that unsaved buffer
+   * through `carry` (which returns the document's path afterwards), and discards it. */
+  async function discardCarriedUndo(page, carry) {
+    const card = await deliverToAddressedComment(page);
+    await card.getByRole("button", { name: "Accept both" }).click();
+    await expect(card).toContainText("Resolved");
+    await expect.poll(() => project.readSaved()).toBe("Hello bold world, and grey clouds today.\n");
+    // The driver keeps settings across tests, so this one puts Autosave back.
+    const setAutosave = async (enabled) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await settings.getByRole("checkbox", { name: "Autosave", exact: true }).setChecked(enabled);
+      await expect(settings.getByRole("status", { name: "Settings save status" })).toHaveText("Settings saved");
+      await settings.getByRole("button", { name: "Close Settings" }).click();
+    };
+    await setAutosave(false);
+    try {
+      await visibleEditor(page).click();
+      await page.keyboard.press(`${mod}+z`);
+      await expect.poll(linkedDecisions).toEqual([null, null]);
+      await expect.poll(() => {
+        const session = JSON.parse(readFileSync(join(project.root, ".emend", "tab-session.json"), "utf8"));
+        return session.tabs.find((tab) => tab.path === project.path)?.unsaved_content;
+      }).toContain("{~~brave~>bold~~}");
+
+      const path = await carry();
+      await expect(page.getByRole("tab", { name: path, exact: false })).toBeVisible();
+      await expect(visibleEditor(page)).toContainText("brave");
+      await page.getByRole("button", { name: `Close ${path}`, exact: true }).click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "Discard", exact: true }).click();
+
+      await expect(page.getByRole("tab", { name: path, exact: false })).toHaveCount(0);
+      await expect.poll(async () => {
+        const [thread] = await loadCommentThreads(project.root, path);
+        return thread?.linked_changes.map((change) => change.decision);
+      }).toEqual(["accept", "accept"]);
+      expect(project.readSaved(path)).toBe("Hello bold world, and grey clouds today.\n");
+    } finally {
+      await setAutosave(true);
+    }
+  }
+
+  test("discarding an unsaved undo restored by a restart keeps the saved acceptance (FR-CMT-3/7)", async ({
+    page,
+  }) => {
+    await discardCarriedUndo(page, async () => {
+      await reopenAfterBackendChange(page);
+      return project.path;
+    });
+  });
+
+  test("discarding an unsaved undo after its file is renamed keeps the saved acceptance (FR-CMT-3/7)", async ({
+    page,
+  }) => {
+    await discardCarriedUndo(page, async () => {
+      renameSync(join(project.root, project.path), join(project.root, "renamed.md"));
+      return "renamed.md";
+    });
+  });
+
+  test("a delivery into a thread resolved mid-run returns it to pending review and says so (FR-CMT-21)", async ({
+    page,
+  }) => {
+    const content = "Hello brave world.\n";
+    project = createFixtureProject(content);
+    await createComment(project.root, project.path, "reviewer", "Prefer a stronger adjective.", null, 0);
+    const [{ id }] = await loadCommentThreads(project.root, project.path);
+    await addressWithAi(project.root, project.path, id, "you", 10, "run-mid");
+    await resolveComment(project.root, project.path, id, "you", 20);
+    await proposeChanges(
+      project.root,
+      project.path,
+      content,
+      [{ range: { offset: content.indexOf("brave"), length: 5 }, replacement: "bold" }],
+      "Stronger adjective.",
+      undefined,
+      "run-mid",
+    );
+
+    await openDoc(page);
+    const card = page
+      .locator('[data-card-kind="comment"]')
+      .filter({ hasText: "Prefer a stronger adjective." });
+    await expect(card).toContainText("Addressed — pending review.");
+    await expect(card).toContainText("You resolved this while the agent was working — 1 change arrived after.");
+
+    await card.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(card).toContainText("Resolved");
+    await expect(card).not.toContainText("arrived after");
+  });
+
+  test("decisions made in the document and on the revision card reach the linked comment (FR-CMT-3/7)", async ({
+    page,
+  }) => {
+    const card = await deliverToAddressedComment(page);
+
+    // The document's own control: one rejection reopens the thread at once.
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+Home`);
+    for (let step = 0; step < "Hello {~~".length; step += 1) await page.keyboard.press("ArrowRight");
+    await page.keyboard.press(`${mod}+Backspace`);
+    await expect.poll(linkedDecisions).toEqual(["reject", null]);
+    await expect(card.getByRole("button", { name: "Try again — add guidance…" })).toBeVisible();
+
+    await page.keyboard.press(`${mod}+z`);
+    await expect.poll(linkedDecisions).toEqual([null, null]);
+    await expect(card).toContainText("Addressed — pending review.");
+
+    await page
+      .locator('[data-card-kind="change-set"]')
+      .getByRole("button", { name: "Reject all" })
+      .click();
+    await expect.poll(linkedDecisions).toEqual(["reject", "reject"]);
+    await expect(card.getByRole("button", { name: "Try again — add guidance…" })).toBeVisible();
+    await expect.poll(() => project.readSaved()).toBe("Hello brave world, and cheerful clouds today.\n");
+
+    await reopenAfterBackendChange(page);
+    const reopened = await openCommentThread(page, "Hello");
+    await expect(reopened.getByRole("button", { name: "Try again — add guidance…" })).toBeVisible();
+  });
+
+  test("a comment card's acceptance decides a change delivered into another document, in that document (FR-CMT-2/3)", async ({
+    page,
+  }) => {
+    const card = await deliverToAddressedComment(page);
+    // The same run also changes a second document.
+    await deliverToOtherDocument();
+    await expect(card).toContainText("3 linked changes");
+
+    // Two deliveries, so the card offers each its own control.
+    await card.getByRole("button", { name: "Accept both" }).click();
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", null]);
+    await card.getByRole("button", { name: "Accept", exact: true }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", "accept"]);
+    await expect.poll(() => project.readSaved("other.md")).toBe("Keep it brief.\n");
+    // The card's document is no longer the active one, and it follows all the same.
+    await expect(card).toContainText("Resolved");
+
+    // An undo that is never saved leaves the change pending in the open tab only (FR-CMT-7).
+    // The driver keeps settings across tests, so this one puts Autosave back.
+    const setAutosave = async (enabled) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await settings.getByRole("checkbox", { name: "Autosave", exact: true }).setChecked(enabled);
+      await expect(settings.getByRole("status", { name: "Settings save status" })).toHaveText("Settings saved");
+      await settings.getByRole("button", { name: "Close Settings" }).click();
+    };
+    await setAutosave(false);
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+z`);
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", null]);
+    await expect(card).toContainText("Addressed — pending review.");
+    expect(project.readSaved("other.md")).toBe("Keep it brief.\n");
+    await expect(visibleEditor(page)).toContainText("short");
+
+    await page.getByRole("tab", { name: project.path, exact: true }).click();
+    await card.getByRole("button", { name: "Accept", exact: true }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", "accept"]);
+    await expect(card).toContainText("Resolved");
+    await expect(visibleEditor(page)).toContainText("Keep it brief.");
+    await expect(visibleEditor(page)).not.toContainText("short");
+    await setAutosave(true);
+  });
+
+  test("one bulk accept decides a delivery spanning two documents, in both (FR-CMT-3/7)", async ({ page }) => {
+    project = createFixtureProject("Hello brave world.\n");
+    project.addFile("other.md", "Keep it short.\n");
+    project.addFile("third.md", "Keep it short.\n");
+    await createComment(project.root, project.path, "reviewer", "Prefer stronger adjectives here.", null, 0);
+    await openDoc(page);
+    const [{ id }] = await loadCommentThreads(project.root, project.path);
+
+    // One delivery over several documents is what a run's converted direct writes make (TD-17),
+    // and the driver spawns no run that writes, so the one link event is recorded directly.
+    const changeIds = [];
+    for (const document of ["other.md", "third.md"]) {
+      const notice = await proposeChanges(
+        project.root,
+        document,
+        "Keep it short.\n",
+        [{ range: { offset: 8, length: 5 }, replacement: "brief" }],
+        "Matched the notes.",
+      );
+      changeIds.push(...notice.changes.map((change) => change.changeId));
+    }
+    await linkChanges(project.root, project.path, id, "agent", 1, changeIds);
+    await reopenAfterBackendChange(page);
+
+    const card = page
+      .locator('[data-card-kind="comment"]')
+      .filter({ hasText: "Prefer stronger adjectives here." });
+    await card.getByRole("button", { name: "Accept both" }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept"]);
+    await expect.poll(() => project.readSaved("other.md")).toBe("Keep it brief.\n");
+    await expect.poll(() => project.readSaved("third.md")).toBe("Keep it brief.\n");
+    await expect(card).toContainText("Resolved");
+  });
+
+  /** Another document changed by the run that addressed the comment. */
+  async function deliverToOtherDocument() {
+    const [thread] = await loadCommentThreads(project.root, project.path);
+    await proposeChanges(
+      project.root,
+      "other.md",
+      "Keep it short.\n",
+      [{ range: { offset: 8, length: 5 }, replacement: "brief" }],
+      "Matched the notes.",
+      undefined,
+      thread.targeting_run_ids[0],
+    );
+  }
+
+  test("a rejection in another document reopens the comment card there and offers a retry (FR-CMT-3)", async ({
+    page,
+  }) => {
+    const card = await deliverToAddressedComment(page);
+    // The first two are decided before the third arrives, so no click races the card's refresh.
+    await card.getByRole("button", { name: "Accept both" }).click();
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept"]);
+    await deliverToOtherDocument();
+    await expect(card).toContainText("3 linked changes");
+    await card.getByRole("button", { name: "Reject", exact: true }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept", "reject"]);
+    await expect.poll(() => project.readSaved("other.md")).toBe("Keep it short.\n");
+    await expect(card.getByRole("button", { name: "Try again — add guidance…" })).toHaveCount(0);
+    await expect(card).toContainText("Resolved");
+  });
+
+  test("rejecting the only change, delivered into another document, reopens the comment card (FR-CMT-3)", async ({
+    page,
+  }) => {
+    const content = "Hello brave world.\n";
+    project = createFixtureProject(content);
+    project.addFile("other.md", "Keep it short.\n");
+    await createComment(project.root, project.path, "reviewer", "Prefer stronger adjectives here.", null, 0);
+    await openDoc(page);
+    const card = page
+      .locator('[data-card-kind="comment"]')
+      .filter({ hasText: "Prefer stronger adjectives here." });
+    await card.getByRole("button", { name: "Address with AI" }).click();
+    await expect
+      .poll(async () => {
+        const [thread] = await loadCommentThreads(project.root, project.path);
+        return thread.targeting_run_ids.length === 1 && thread.pending_run === null;
+      })
+      .toBe(true);
+    await deliverToOtherDocument();
+    await expect(card).toContainText("Addressed — pending review.");
+
+    await card.getByRole("button", { name: "Reject", exact: true }).click();
+
+    await expect.poll(linkedDecisions).toEqual(["reject"]);
+    await expect.poll(() => project.readSaved("other.md")).toBe("Keep it short.\n");
+    await expect(card).toContainText("Reopened");
+    await expect(card.getByRole("button", { name: "Try again — add guidance…" })).toBeVisible();
+  });
+
+  test("discarding an unsaved decision returns the linked changes to pending (FR-CMT-7)", async ({
+    page,
+  }) => {
+    const card = await deliverToAddressedComment(page);
+    // The driver keeps settings across tests, so this one puts Autosave back.
+    const setAutosave = async (enabled) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      await settings.getByRole("checkbox", { name: "Autosave", exact: true }).setChecked(enabled);
+      await expect(settings.getByRole("status", { name: "Settings save status" })).toHaveText("Settings saved");
+      await settings.getByRole("button", { name: "Close Settings" }).click();
+    };
+    await setAutosave(false);
+    await card.getByRole("button", { name: "Accept both" }).click();
+    await expect(card).toContainText("Resolved");
+    await expect.poll(linkedDecisions).toEqual(["accept", "accept"]);
+
+    await page.getByRole("button", { name: `Close ${project.path}`, exact: true }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Discard", exact: true }).click();
+
+    await expect(page.getByRole("tab", { name: project.path, exact: true })).toHaveCount(0);
+    expect(project.readSaved()).toContain("{~~brave~>bold~~}");
+    await expect.poll(linkedDecisions).toEqual([null, null]);
+    await expect(card).toContainText("Addressed — pending review.");
+    await setAutosave(true);
   });
 
   test("a failed run observed through /run_state clears its addressed thread (#1812/#1826)", async ({
@@ -5836,8 +6507,10 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
       "false",
     );
 
+    // The bytes land before the rename, so the file holds them whenever it is seen at its new path.
+    // Written afterwards, the writer's own truncate could be what the moved tab reads.
+    project.overwrite("# Bytes read from the destination\n");
     renameSync(join(project.root, "notes.md"), join(project.root, "moved.md"));
-    project.overwrite("# Bytes read from the destination\n", "moved.md");
 
     const movedTab = page.getByRole("tab", { name: /moved\.md/ });
     await expect(movedTab).toHaveAttribute("aria-selected", "true");
@@ -5850,6 +6523,35 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     );
     await expect(rail.getByRole("treeitem", { name: "notes.md" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Missing on disk/ })).toHaveCount(0);
+  });
+
+  test("a file moved while its writer is still writing offers the finished bytes on Reload", async ({
+    page,
+  }) => {
+    project = createFixtureProject("# Before the move\n");
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setExternalChangePollMs(1_000));
+    await page.evaluate((root) => window.__EMEND_E2E__?.openProjectFolder(root), project.root);
+
+    const rail = page.getByRole("complementary", { name: "Project files" });
+    await rail.getByRole("treeitem", { name: "notes.md" }).click();
+    await expect(visibleEditor(page)).toContainText("Before the move");
+
+    // The writer has emptied the file and not yet filled it, and stays there until the moved tab
+    // has read it.
+    renameSync(join(project.root, "notes.md"), join(project.root, "moved.md"));
+    project.overwrite("", "moved.md");
+    const movedTab = page.getByRole("tab", { name: /moved\.md/ });
+    await expect(movedTab).toHaveAttribute("aria-selected", "true");
+    await expect(visibleEditor(page)).toHaveText("");
+
+    project.overwrite("# Bytes read from the destination\n", "moved.md");
+    await expect(page.getByText("This file changed outside the editor")).toBeVisible();
+    await page.getByRole("button", { name: "Reload" }).click();
+
+    await expect(visibleEditor(page)).toContainText("Bytes read from the destination");
+    await expect(movedTab).toHaveAttribute("data-dirty", "false");
+    expect(project.readSaved("moved.md")).toBe("# Bytes read from the destination\n");
   });
 
   test("a real directory rename carries an open descendant and its expanded folder", async ({
@@ -7187,7 +7889,7 @@ test("J7 keeps a real pending permission discoverable when Changes filters out i
     const stillPending = await driver.post("permission_state").catch(() => ({ runId: null }));
     if (stillPending.runId) {
       await driver.post("stop_run", { runId: stillPending.runId }).catch(() => {});
-      await expect.poll(async () => (await driver.post("run_state")).active).toBeNull().catch(() => {});
+      await waitUntilRunStops(driver);
     }
     await driver.close();
     await replacementProject.cleanup(page);
@@ -7266,7 +7968,7 @@ async function assertNarrowPendingPermission(page, reportedPlatform) {
     const pending = await driver.post("permission_state").catch(() => ({ runId: null }));
     if (pending.runId) {
       await driver.post("stop_run", { runId: pending.runId }).catch(() => {});
-      await expect.poll(async () => (await driver.post("run_state")).active).toBeNull().catch(() => {});
+      await waitUntilRunStops(driver);
     }
     await driver.close();
     await project.cleanup(page);
@@ -7369,7 +8071,7 @@ async function assertCompactPendingPermission(page, reportedPlatform) {
     const pending = await driver.post("permission_state").catch(() => ({ runId: null }));
     if (pending.runId) {
       await driver.post("stop_run", { runId: pending.runId }).catch(() => {});
-      await expect.poll(async () => (await driver.post("run_state")).active).toBeNull().catch(() => {});
+      await waitUntilRunStops(driver);
     }
     await driver.close();
     await project.cleanup(page);
@@ -7486,11 +8188,20 @@ test("#2540 threshold arrival keeps the focused format action in place", async (
   } finally {
     const run = await driver.post("run_state").catch(() => ({ active: null }));
     if (run.active?.id) await driver.post("stop_run", { runId: run.active.id }).catch(() => {});
-    await expect.poll(async () => (await driver.post("run_state")).active).toBeNull().catch(() => {});
+    await waitUntilRunStops(driver);
     await driver.close();
     await project.cleanup(page);
   }
 });
+
+/** Best-effort teardown wait. A stopped run stays in the driver's `active` slot, so this waits on
+ * its phase: waiting for the slot to empty never succeeds and spends the test's time budget. */
+async function waitUntilRunStops(driver) {
+  await expect
+    .poll(async () => (await driver.post("run_state")).active?.phase.phase)
+    .not.toBe("running")
+    .catch(() => {});
+}
 
 test("J7 script approval reuses changed arguments through the real callback (#2399)", async ({ page }) => {
   const project = createFixtureProject("# Protected script draft\n");

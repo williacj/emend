@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::agent::birth::{DocumentBirthNotice, DocumentBirthObserver};
 use crate::agent::claude;
-use crate::agent::delivery::{DeliveryNotice, DeliveryObserver};
+use crate::agent::delivery::{CommentNotice, DeliveryNotice, DeliveryObserver};
 use crate::agent::project::SharedOpenProject;
 use crate::agent::run_queue::{
     ActivityEmitter, RunQueue, RunQueueState, RunRequest, RunStatus, StartRunResult, StopOutcome,
@@ -97,6 +97,10 @@ pub const ACTIVITY_EVENT: &str = "agent://activity";
 /// both together.
 pub const DELIVERY_EVENT: &str = "emend://agent/delivery";
 
+/// The channel [`TauriDeliveryEmitter`] pushes landed agent comments and replies on.
+/// `src/stores/delivery.ts`'s `COMMENT_EVENT` is this string's only consumer; change both together.
+pub const COMMENT_EVENT: &str = "emend://agent/comment";
+
 /// The channel [`TauriDocumentBirthEmitter`] pushes every landed `create_document` on — the J2 birth
 /// pipe (#420). `src/stores/documentBirth.ts`'s `DOCUMENT_BIRTH_EVENT` is this string's only
 /// consumer; change both together.
@@ -128,6 +132,10 @@ impl DeliveryObserver for TauriDeliveryEmitter {
         // Inert on failure, and deliberately non-blocking: `propose_changes` does not return to the
         // agent until this does (`DeliveryObserver`'s own contract).
         let _ = Emitter::emit(&self.0, DELIVERY_EVENT, notice);
+    }
+
+    fn commented(&self, notice: &CommentNotice) {
+        let _ = Emitter::emit(&self.0, COMMENT_EVENT, notice);
     }
 }
 
@@ -438,12 +446,14 @@ pub fn propose_changes_direct(
         summary,
         change_set_meta,
         None,
+        None,
     )
 }
 
 /// [`propose_changes_direct`] with a supplied production delivery observer. The returned notice is
 /// retained for existing driver callers, while event publication is performed by the real
 /// `McpContext::propose_changes` callback.
+#[allow(clippy::too_many_arguments)]
 pub fn propose_changes_direct_observing(
     root: PathBuf,
     doc: String,
@@ -452,6 +462,7 @@ pub fn propose_changes_direct_observing(
     summary: String,
     change_set_meta: Option<serde_json::Value>,
     supplied_observer: Option<Arc<dyn DeliveryObserver>>,
+    run_id: Option<&str>,
 ) -> Result<Option<DeliveryNotice>, CommandError> {
     let revision = textops::Revision::of(&base_content).as_str().to_string();
     let observer = Arc::new(CapturingObserver::default());
@@ -474,8 +485,11 @@ pub fn propose_changes_direct_observing(
     if let Some(meta) = change_set_meta {
         args["change_set_meta"] = meta;
     }
-    ctx.propose_changes(&args)
-        .map_err(|e| CommandError::ToolFailed(e.to_string()))?;
+    match run_id {
+        Some(id) => ctx.propose_changes_for_run(&args, id),
+        None => ctx.propose_changes(&args),
+    }
+    .map_err(|e| CommandError::ToolFailed(e.to_string()))?;
 
     Ok(observer.take())
 }
@@ -489,6 +503,11 @@ impl DeliveryObserver for FanoutDeliveryObserver {
     fn delivered(&self, notice: &DeliveryNotice) {
         self.first.delivered(notice);
         self.second.delivered(notice);
+    }
+
+    fn commented(&self, notice: &CommentNotice) {
+        self.first.commented(notice);
+        self.second.commented(notice);
     }
 }
 

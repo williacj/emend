@@ -8,7 +8,9 @@ import { isMac } from "../editor/keymap";
 import {
   BatchAddressStatus,
   BatchAddressTrigger,
+  loadCommentThreads,
   unrunBatch,
+  keepKnownEntries,
   type Anchor,
   type BatchAddressOutcome,
   type CommentThread,
@@ -244,7 +246,9 @@ function appendAgentReply(cards: TimelineCard[], status: RunStatus, timestamp?: 
  * longer active can only ever touch that document's own cards. `mint: false` is that write path: it
  * refreshes what is already in the stream and never appends, since a non-active document's response
  * carries its *whole* thread list and materializing all of it would put threads in the stream the
- * user never opened that document to see. The *dedup* deliberately spans documents instead: a thread
+ * user never opened that document to see. A list missing a card's thread removes that card;
+ * `pruneMissingId` limits that to the one thread named, and `null` removes none, for a list that
+ * may be older than the stream. The *dedup* deliberately spans documents instead: a thread
  * id is a v4 UUID minted per event (`commands/comments.rs::mint_id`), so it cannot collide across
  * this project's sidecars, and during a document switch this panel's `threads`
  * state can still hold the previous document's set for one fold pass after `path` has advanced (the
@@ -261,7 +265,7 @@ export function foldCommentThreads(
   threads: CommentThread[],
   root: string,
   owner: CommentDocumentOwner,
-  options: { mint: boolean; timestamp?: string; pruneMissingId?: string },
+  options: { mint: boolean; timestamp?: string; pruneMissingId?: string | null },
 ): TimelineCard[] {
   const incomingById = new Map(threads.map((thread) => [thread.id, thread]));
   const existingThreadIds = new Set<string>();
@@ -501,7 +505,7 @@ export interface TimelinePanelProps {
    * project, `key={project}`) would rehydrate from whatever `App` last had — stale if a card's own
    * mutation never reached it. Omitted for a caller with no comment surface at all, matching every
    * other comment-related prop's degrade here. */
-  onCommentThreadsChange?: (threads: CommentThread[]) => void;
+  onCommentThreadsChange?: (threads: CommentThread[], deletedId?: string) => void;
   /** The acting local identity for batch address events (TD-4: every event carries its author),
    * matching `CommentCard`'s prop of the same name. */
   author?: string;
@@ -569,6 +573,10 @@ export interface TimelinePanelProps {
   onFocusCommentChange?: (root: string, path: string, changeId: string) => boolean;
   /** Focuses a linked change in the currently active UUID-owned untitled tab. */
   onFocusPathlessCommentChange?: (root: string, docId: string, changeId: string) => boolean;
+  /** Enacts a comment card's accept or reject in its document's text. */
+  onDecideInDocument?: import("../editor/CommentPopover").CommentPopoverProps["onDecideInDocument"];
+  /** Bumped by the owner when thread state may have changed behind any document's comment cards. */
+  commentRevision?: number;
   /**
    * Cards the owner wants appended to the stream — how an agent-originated card (the change-set
    * card a `propose_changes` delivery raises, #346, or the document-birth card a `create_document`
@@ -653,7 +661,7 @@ interface RenderCardOptions {
   decidedElsewhereCount: number;
   triageTarget: ChangeSetTriageTarget | null | undefined;
   commentThreads: CommentThread[];
-  onCommentThreadsChange: (threads: CommentThread[]) => void;
+  onCommentThreadsChange: (threads: CommentThread[], deletedId?: string) => void;
   /**
    * The document `commentThreads`/`onCommentThreadsChange` currently answer for (round-2 review
    * finding 2, PR #1329) — `undefined` when this panel has no comment surface at all (mirrors the
@@ -707,6 +715,7 @@ interface RenderCardOptions {
   onFocusPathlessCommentAnchor: ((root: string, docId: string, anchor: Anchor) => void) | undefined;
   onFocusCommentChange: ((root: string, path: string, changeId: string) => boolean) | undefined;
   onFocusPathlessCommentChange: ((root: string, docId: string, changeId: string) => boolean) | undefined;
+  onDecideInDocument: TimelinePanelProps["onDecideInDocument"];
 }
 
 function renderCard(card: TimelineCard, options: RenderCardOptions) {
@@ -735,6 +744,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
     onFocusPathlessCommentAnchor,
     onFocusCommentChange,
     onFocusPathlessCommentChange,
+    onDecideInDocument,
     queuedRunIds,
     liveRunIds,
     terminalRunIds,
@@ -785,6 +795,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
             : (onFocusCommentChange
               ? (changeId) => onFocusCommentChange(card.root, card.path, changeId)
               : undefined)}
+          onDecideInDocument={onDecideInDocument}
           onFocusAnchor={card.docId
             ? (onFocusPathlessCommentAnchor
               ? (anchor) => onFocusPathlessCommentAnchor(card.root, card.docId!, anchor)
@@ -943,6 +954,8 @@ export function TimelinePanel({
   onFocusPathlessCommentAnchor,
   onFocusCommentChange,
   onFocusPathlessCommentChange,
+  onDecideInDocument,
+  commentRevision = 0,
   incomingCards,
   persistedIncomingCards,
   runRevealRequest,
@@ -1301,6 +1314,12 @@ export function TimelinePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threads, root, commentPath, commentOwner]);
 
+  // Which document `threads` belongs to. A pathless document has no `commentPath`, so its
+  // `docId` is what tells two of them apart.
+  const documentKey = JSON.stringify(commentOwner?.kind === "id"
+    ? [root, "id", commentOwner.docId]
+    : [root, "path", commentOwner?.path ?? commentPath]);
+
   // The write half of the single-owner pair (#411): a mounted `CommentCard`'s mutation result (the
   // *document's whole* updated thread list every `comments/ipc.ts` call already returns, per that
   // module's own docs) lands here — the same state the header's `[Address all… ▾]` trigger and
@@ -1308,18 +1327,33 @@ export function TimelinePanel({
   // a fresh `TimelinePanel` rehydrates from a set that actually reflects it (see `onCommentThreadsChange`'s
   // own docs for why that matters beyond this one panel instance).
   const handleThreadsChange = useCallback(
-    (updated: CommentThread[]) => {
-      setThreads(updated);
+    (updated: CommentThread[], deletedId?: string) => {
+      const current = commentContextRef.current;
+      if (current.documentKey !== documentKey) {
+        // A card can answer after the panel has moved to another document. The list then only
+        // refreshes its own document's cards: the active set and the owner stay as they are (#292).
+        const owner = commentOwner ?? (commentPath ? { kind: "path" as const, path: commentPath } : undefined);
+        if (root && owner) {
+          // The answer may predate an arrival, so only what it withdrew is pruned.
+          setCards((prev) => foldCommentThreads(prev, updated, root, owner,
+            { mint: false, pruneMissingId: deletedId ?? null }));
+        }
+        return;
+      }
+      const held = keepKnownEntries(current.threads, updated, deletedId);
+      setThreads(held);
       // The conclusion path reads this document's threads out of `commentContextRef`, which the
       // component body assigns — so a reader running before the next render would see the
       // pre-mutation list. Writing it here as well makes the ref *mutation*-current rather than
       // render-current, which is what lets a conclusion that races this call still find its
       // targets (round-3 review, PR #2260). The body's own assignment then rewrites the identical
       // value on the next render.
-      commentContextRef.current.threads = updated;
-      onCommentThreadsChange?.(updated);
+      commentContextRef.current.threads = held;
+      // The owner gets the answer as it came, so that it knows to re-read.
+      if (deletedId === undefined) onCommentThreadsChange?.(updated);
+      else onCommentThreadsChange?.(updated, deletedId);
     },
-    [onCommentThreadsChange],
+    [onCommentThreadsChange, documentKey, root, commentPath, commentOwner],
   );
 
   // The same write half for a comment card whose document is no longer active (round-3 review
@@ -1609,9 +1643,33 @@ export function TimelinePanel({
     author,
     commentNow,
     handleThreadsChange,
+    documentKey,
   });
-  commentContextRef.current = { cards, threads, root, commentPath, author, commentNow, handleThreadsChange };
+  commentContextRef.current =
+    { cards, threads, root, commentPath, author, commentNow, handleThreadsChange, documentKey };
   const concludingLostAddressRunIds = useRef(new Set<string>());
+
+  // A decision made in one document changes a thread held by another, whose card may be inactive.
+  // Every document with a card here is re-read, the active one included: it can stop being active
+  // while the owner's own re-read is still in flight.
+  useEffect(() => {
+    if (commentRevision === 0) return;
+    const { cards: currentCards, root: currentRoot } = commentContextRef.current;
+    if (!currentRoot) return;
+    const paths = new Set(currentCards.flatMap((card) =>
+      card.kind === "comment" && card.docId === undefined && card.root === currentRoot ? [card.path] : []));
+    let cancelled = false;
+    for (const path of paths) {
+      void loadCommentThreads(currentRoot, path).then((latest) => {
+        if (cancelled) return;
+        setCards((prev) =>
+          foldCommentThreads(prev, latest, currentRoot, { kind: "path", path }, { mint: false }));
+      }).catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [commentRevision]);
 
   // issue #1381, ux-design.md §2's last three exit-table rows: a run that ends *without delivering*
   // (stopped from the run card, or failed/crashed) must clear `pending_run` on every thread it was
@@ -1867,6 +1925,7 @@ export function TimelinePanel({
         onFocusPathlessCommentAnchor,
         onFocusCommentChange,
         onFocusPathlessCommentChange,
+        onDecideInDocument,
         queuedRunIds,
         liveRunIds,
         terminalRunIds,
@@ -1907,6 +1966,7 @@ export function TimelinePanel({
       onFocusPathlessCommentAnchor,
       onFocusCommentChange,
       onFocusPathlessCommentChange,
+      onDecideInDocument,
       queuedRunIds,
       liveRunIds,
       terminalRunIds,
@@ -2049,8 +2109,8 @@ export function TimelinePanel({
    * A clean or partial run also raises J4 Batch's one grouped-by-comment change-set card
    * (ux-design.md §2/§3, `batchChangeSetCard.ts`, #537) alongside the header accounting — the
    * `BatchAddressStatus` sibling names *which* threads the run touched, this card is the reviewable
-   * artifact those threads produced. Its groups carry no changes yet: no MCP tool ties a delivered
-   * `propose_changes` back to a comment id yet (the P2a-15 gap #1721 does not close), so this is
+   * artifact those threads produced. Its groups carry no changes: nothing says which change of a
+   * multi-comment run answers which comment (the P2a-15 gap #1721 does not close), so this is
    * the honest, forward-compatible shape today (`batchChangeSetCardFor`'s own docs) — a run that
    * addressed nothing raises no card at all.
    */

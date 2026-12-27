@@ -44,7 +44,7 @@ export interface CommentCardProps {
    * `comments/ipc.ts` call already returns) up to the owner of `threads` above, instead of this
    * card applying it to a local copy — the write half of the single-owner pair. Only consulted
    * when `threads` is also given; see that prop's own docs. */
-  onThreadsChange?: (threads: CommentThread[]) => void;
+  onThreadsChange?: (threads: CommentThread[], deletedId?: string) => void;
   /** Reports a `start_run` that rejected outright for this thread's Address-with-AI request
    * (#1777) — this card owns no error surface, so the owner that does is told rather than the
    * rejection being swallowed and the button reading as dead. `timeline/agentActivity.ts`'s
@@ -79,6 +79,8 @@ export interface CommentCardProps {
   /** See `CommentThreadCard`'s own prop — threaded straight through; omitted in a caller with no
    * live editor yet (mirrors `ChangeSetCard`'s identical `onFocusChange`). */
   onFocusChange?: (changeId: string) => boolean | void;
+  /** See `CommentPopover`'s own prop. */
+  onDecideInDocument?: (root: string, path: string, changeIds: string[], decision: LinkedChangeDecision) => void;
   /** See `CommentThreadCard`'s own prop — threaded straight through; omitted in a caller with no
    * live editor yet. */
   onFocusAnchor?: (anchor: Anchor) => void;
@@ -121,6 +123,7 @@ export function CommentCard({
   now,
   pendingSelection,
   onFocusChange,
+  onDecideInDocument,
   onFocusAnchor,
   onActivate,
   activationLabel,
@@ -153,9 +156,10 @@ export function CommentCard({
       ? currentOpen.content
       : undefined;
   };
-  const applyUpdated = (updatedThreads: CommentThread[]) => {
+  const applyUpdated = (updatedThreads: CommentThread[], deletedId?: string) => {
     if (owned) {
-      onThreadsChange(updatedThreads);
+      if (deletedId === undefined) onThreadsChange(updatedThreads);
+      else onThreadsChange(updatedThreads, deletedId);
       return;
     }
     const updated = findSelf(updatedThreads, thread.id);
@@ -217,7 +221,7 @@ export function CommentCard({
       onWithdraw={async (targetId) => {
         try {
           const updated = await withdrawComment(card.root, owner, targetId, timestamp(), liveContent());
-          applyUpdated(updated);
+          applyUpdated(updated, targetId);
         } catch (error) {
           // Keep a late descendant visible beside the refusal even when this card owns a
           // private thread copy rather than the Timeline panel's shared list.
@@ -269,6 +273,10 @@ export function CommentCard({
         void dispatchAddress(guidance);
       } : undefined}
       onDecideLinkedChanges={owner.kind === "path" ? (changeIds: string[], decision: LinkedChangeDecision) => {
+        if (onDecideInDocument) {
+          onDecideInDocument(card.root, owner.path, changeIds, decision);
+          return;
+        }
         void decideLinkedChanges(card.root, owner.path, thread.id, author, timestamp(), changeIds, decision).then(
           applyUpdated,
         );
