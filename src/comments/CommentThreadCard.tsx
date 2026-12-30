@@ -17,6 +17,7 @@ import {
   withoutTerminalPendingRuns,
   type AcknowledgmentRung,
   type Anchor,
+  type CommentDocumentOwner,
   type CommentThread,
   type LinkedChangeDecision,
   type ThreadState,
@@ -81,6 +82,15 @@ export interface PendingReAnchorSelection {
   length: number;
   /** The candidate new-home text, shown so the author can confirm before committing. */
   preview: string;
+  /** Highlights this selection as `thread`'s anchor once the re-anchor has been committed, for a
+   * buffer whose unsaved typing keeps an ordinary thread re-seed from drawing it. */
+  onAnchored?: (thread: CommentThread) => void;
+}
+
+/** A selection tagged with the document it was made in, so it can only re-anchor that document's
+ * comments. */
+export interface DocumentReAnchorSelection extends PendingReAnchorSelection {
+  owner: CommentDocumentOwner;
 }
 
 export interface CommentThreadCardProps {
@@ -103,20 +113,16 @@ export interface CommentThreadCardProps {
   onWithdraw?: (targetId: string) => Promise<void>;
   /** Orphan-only (D17/J4): commits a confirmed [Re-anchor] — `content` is `pendingSelection`'s own
    * live buffer text, `offset`/`length` its UTF-16 selection within it (never re-derived from a
-   * disk read; see `PendingReAnchorSelection`'s docs, issue #517). Omitting it (the default) still
-   * renders the orphan card and its [Re-anchor] trigger, just with the confirm step permanently
-   * disabled — a caller wires this in once it can supply `pendingSelection` for real. */
-  onReAnchor?: (content: string, offset: number, length: number) => void;
-  /** The live document selection to confirm into [Re-anchor], once the user picked one after
-   * clicking [Re-anchor] (ux-design.md J4: click → select new home text in the doc → confirm).
-   * `null`/omitted while nothing is selected yet — Confirm stays disabled. Capturing a real CM6
-   * selection is a follow-up (P2a-1's text-selection surface doesn't exist yet); this prop lets
-   * that future wiring hand the confirmed range straight through. */
+   * disk read; see `PendingReAnchorSelection`'s docs, issue #517). A rejection is shown on the
+   * card. Omitted by a surface with no selection to supply, which then offers no [Re-anchor]. */
+  onReAnchor?: (content: string, offset: number, length: number) => void | Promise<void>;
+  /** The live document selection to confirm into [Re-anchor] (ux-design.md J4: click → select new
+   * home text in the doc → confirm). `null`/omitted while nothing is selected — Confirm stays
+   * disabled. */
   pendingSelection?: PendingReAnchorSelection | null;
   /** [Address with AI] (FR-CMT-2, J4) on a not-yet-addressed thread — starts the run; spawning it
    * is P2a-15's job (out of scope here), so this only fires the caller's own trigger. Omitting it
-   * still renders the button, just inert, matching `onReAnchor`'s "trigger renders regardless"
-   * convention. */
+   * still renders the button, just inert. */
   onAddressWithAI?: () => void;
   /** [Try again — add guidance…] on a reopened thread (J4) — re-delegates with `guidance` (the
    * rejection context is already on `thread.linked_changes`, so the caller only needs the note). */
@@ -138,7 +144,7 @@ export interface CommentThreadCardProps {
    * text") — resolves and scrolls the live editor to this thread's full recorded anchor, even
    * if the passage moved. Distinct from `onFocusChange`,
    * which targets a *linked tracked change*'s range, not the comment's own anchor. Rendered
-   * (as a button) whenever `thread.anchor` is set, matching `onReAnchor`/`onAddressWithAI`'s
+   * (as a button) whenever `thread.anchor` is set, matching `onAddressWithAI`'s
    * "trigger renders regardless" convention — omitting the callback just makes it inert. A
    * document-level thread (`anchor: null`) has no passage to jump to, so nothing renders. */
   onFocusAnchor?: (anchor: Anchor) => void;
@@ -230,6 +236,8 @@ export function CommentThreadCard({
   const resolvedState = state ?? deriveThreadState(effectiveThread);
   const [replyBody, setReplyBody] = useState("");
   const [reAnchorArmed, setReAnchorArmed] = useState(false);
+  const [reAnchoring, setReAnchoring] = useState(false);
+  const [reAnchorError, setReAnchorError] = useState<string | null>(null);
   const [guidanceArmed, setGuidanceArmed] = useState(false);
   const [guidance, setGuidance] = useState("");
   const [correction, setCorrection] = useState<{ targetId: string; mode: "edit" | "delete"; body: string } | null>(null);
@@ -347,10 +355,18 @@ export function CommentThreadCard({
     setReplyBody("");
   };
 
-  const confirmReAnchor = () => {
-    if (!pendingSelection || !onReAnchor) return;
-    onReAnchor(pendingSelection.content, pendingSelection.offset, pendingSelection.length);
-    setReAnchorArmed(false);
+  const confirmReAnchor = async () => {
+    if (!pendingSelection || !onReAnchor || reAnchoring) return;
+    setReAnchoring(true);
+    setReAnchorError(null);
+    try {
+      await onReAnchor(pendingSelection.content, pendingSelection.offset, pendingSelection.length);
+      setReAnchorArmed(false);
+    } catch (error) {
+      setReAnchorError(errorDetail(error, "Could not re-anchor this comment."));
+    } finally {
+      setReAnchoring(false);
+    }
   };
 
   const submitReDelegate = (event: FormEvent<HTMLFormElement>) => {
@@ -734,8 +750,8 @@ export function CommentThreadCard({
         <>
           {anchor ? (
             // UX Principle 6 deep-link: the anchored quote is clickable, scrolling the live editor
-            // to its passage. Renders regardless of `onFocusAnchor` (matching `onReAnchor`'s "trigger
-            // renders regardless" convention) — a caller with no live editor yet gets an inert button.
+            // to its passage. Renders regardless of `onFocusAnchor` — a caller with no live editor yet
+            // gets an inert button.
             <button
               type="button"
               className="comment-thread-card__anchor"
@@ -903,10 +919,13 @@ export function CommentThreadCard({
       {resolvedState === "orphaned" && thread.anchor && (
         <div className="comment-thread-card__orphan">
           <p className="comment-thread-card__orphan-quote">
-            Original text: <q>{thread.anchor.text_snapshot}</q>
+            Original text: <q>{thread.original_quote ?? thread.anchor.text_snapshot}</q>
           </p>
-          {!reAnchorArmed ? (
-            <button type="button" onClick={() => setReAnchorArmed(true)}>
+          {!onReAnchor ? null : !reAnchorArmed ? (
+            <button type="button" onClick={() => {
+              setReAnchorError(null);
+              setReAnchorArmed(true);
+            }}>
               Re-anchor
             </button>
           ) : (
@@ -916,7 +935,8 @@ export function CommentThreadCard({
                   ? `New home: “${pendingSelection.preview}”`
                   : "Select the new home text in the document…"}
               </p>
-              <button type="button" onClick={confirmReAnchor} disabled={!pendingSelection}>
+              {reAnchorError && <p role="alert">{reAnchorError}</p>}
+              <button type="button" onClick={() => void confirmReAnchor()} disabled={!pendingSelection || reAnchoring}>
                 Confirm
               </button>
               <button type="button" onClick={() => setReAnchorArmed(false)}>
@@ -925,6 +945,12 @@ export function CommentThreadCard({
             </div>
           )}
         </div>
+      )}
+      {/* The quote outlives a re-anchor: only the live anchor moves (D17, FR-CMT-6). */}
+      {resolvedState !== "orphaned" && thread.original_quote && (
+        <p className="comment-thread-card__orphan-quote">
+          Original text: <q>{thread.original_quote}</q>
+        </p>
       )}
 
       {resolvedState === "suggestion" && (

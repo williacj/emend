@@ -11,6 +11,7 @@ import { commentAnchors, setSelectedCommentThread } from "./commentHighlights";
 import type { SelectionSnapshot } from "./selectionWatcher";
 import type { OpenDocumentsSnapshot } from "../timeline/referenceData";
 import { loadCommentThreads } from "../comments/ipc";
+import type { PendingReAnchorSelection } from "../comments/CommentThreadCard";
 import type { EditorShellHandle } from "./EditorShell";
 import { DEFAULT_SETTINGS, getSettings, type AutosaveSettings } from "../settings";
 import {
@@ -107,6 +108,8 @@ export interface UntitledDocumentProps {
    * boundary `EditorShell.onQuoteSelection` already draws (#2304 item 4, unblocked by #2342).
    */
   onQuoteSelection?: (quote: { text: string; anchor: Anchor }) => void;
+  /** See `DocumentSurface`'s own prop — threaded straight through. */
+  onReAnchorSelectionChange?: (selection: PendingReAnchorSelection | null) => void;
   /** Backend-minted identity; comment persistence stays structurally absent until it is durable. */
   docId?: string;
   root?: string;
@@ -183,6 +186,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   onCommentThreadSelected,
   onColumnThreadSelected,
   onQuoteSelection,
+  onReAnchorSelectionChange,
   docId,
   root,
   onCommentThreadsChanged,
@@ -968,6 +972,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
         timelineReturn={timelineReturn}
         hostClassName={adoptedPath ? "editor-shell__host" : "untitled-document__buffer"}
         onQuoteSelection={onQuoteSelection}
+        onReAnchorSelectionChange={onReAnchorSelectionChange}
         onViewChange={(view) => { viewRef.current = view; }}
         selectionActionsHidden={commentPopover !== null}
         onCommentSelection={(docId || adoptedPath) ? (selection) =>

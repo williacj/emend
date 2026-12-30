@@ -21,6 +21,7 @@ import { WindowChrome } from "./WindowChrome";
 import { errorDetail, formatActionFailure, formatDocumentActionFailure, UnsupportedRestoreRefusalError } from "./backend";
 import { BatchAddressTrigger, NO_BATCH_FILTER, canBatchAddress, commentCounts, loadCommentThreads, recordChangeDecisions, type Anchor, type BatchAddressFilter, type CommentDocumentOwner, type CommentThread } from "./comments";
 import { keepKnownEntries, type CommentRunLink, type LinkedChangeDecision } from "./comments/types";
+import type { DocumentReAnchorSelection } from "./comments/CommentThreadCard";
 import {
   TabbedEditor,
   type RunActiveCloseRefusal,
@@ -388,6 +389,16 @@ function AuthorWorkspace({
   const commentThreadsRef = useRef(commentThreads);
   commentThreadsRef.current = commentThreads;
   const commentLoadPhase = commentLoad?.key === activeCommentKey ? commentLoad.phase : "pending";
+  // J4 [Re-anchor]: the editor reports its selection only while there is an orphan to re-home, and
+  // a report naming any document but the active one is no candidate.
+  const [editorSelection, setEditorSelection] = useState<DocumentReAnchorSelection | null>(null);
+  const hasOrphanedThread = commentThreads.some((thread) => thread.orphaned);
+  const selectedOwner = editorSelection?.owner;
+  const reAnchorSelection = selectedOwner && activeCommentOwner && (selectedOwner.kind === "path"
+    ? activeCommentOwner.kind === "path" && activeCommentOwner.path === selectedOwner.path
+    : activeCommentOwner.kind === "id" && activeCommentOwner.docId === selectedOwner.docId)
+    ? editorSelection
+    : null;
   const [commentSortByOwner, setCommentSortByOwner] = useState<Record<string, "position" | "recency">>({});
   const commentSort = activeCommentKey ? commentSortByOwner[activeCommentKey] ?? "position" : "position";
   const [commentSortOpen, setCommentSortOpen] = useState(false);
@@ -1618,6 +1629,7 @@ function AuthorWorkspace({
               onDiskTextAdopted={handleDiskTextAdopted}
               onDecideInDocument={handleDecideInDocument}
               onQuoteSelection={setPendingQuote}
+              onReAnchorSelectionChange={hasOrphanedThread ? setEditorSelection : undefined}
               onTriageTargetChange={setTriageTarget}
               deliveries={deliveries}
               onActivePathChange={handleActivePathChange}
@@ -1726,6 +1738,7 @@ function AuthorWorkspace({
           commentOwner={activeCommentOwner ?? undefined}
           onCommentThreadsChange={handleCommentThreadsChange}
           commentNow={commentNow}
+          reAnchorSelection={reAnchorSelection}
           onCommentModeChange={setCommentMode}
           onRegisterBatchAddress={(action) => { batchAddressAction.current = action; }}
           onBatchAddressRunningChange={setBatchAddressRunning}
@@ -1825,6 +1838,7 @@ function AuthorWorkspace({
                     selected={selectedCommentId === thread.id}
                     onDecideInDocument={handleDecideInDocument}
                     onFocusAnchor={() => activateColumnThread(thread)}
+                    pendingSelection={reAnchorSelection}
                   />
                 ))}
                 {hiddenCommentThreads.length > 0 && <button

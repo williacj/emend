@@ -566,6 +566,9 @@ pub struct Thread {
     /// Latest accepted event on this thread, in the sidecar event's millisecond clock.
     pub last_activity_at: i64,
     pub anchor: Option<Anchor>,
+    /// The quote the thread was first anchored to, once a `ReAnchor` has moved `anchor` off it
+    /// (D17, FR-CMT-6); `None` while `anchor` is still the created one.
+    pub original_quote: Option<String>,
     pub body: String,
     pub edited_at: Option<i64>,
     pub withdrawn_at: Option<i64>,
@@ -853,6 +856,7 @@ fn apply_event(
                     author: event.author.clone(),
                     last_activity_at: event.timestamp,
                     anchor: anchor.clone(),
+                    original_quote: None,
                     body: body.clone(),
                     edited_at: None,
                     withdrawn_at: None,
@@ -1016,6 +1020,9 @@ fn apply_event(
         EventKind::ReAnchor { anchor } => {
             if let Some(thread) = threads.get_mut(thread_id) {
                 activity = true;
+                if thread.original_quote.is_none() {
+                    thread.original_quote = thread.anchor.take().map(|first| first.text_snapshot);
+                }
                 thread.anchor = Some(anchor.clone());
                 thread.concluded_run = None;
             }

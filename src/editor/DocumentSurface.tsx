@@ -57,6 +57,7 @@ import {
 import {
   commentHighlightExtensions,
   commentThreadSeedFromDisk,
+  placeCommentAnchor,
   setCommentThreads,
   setDocumentRevision,
 } from "./commentHighlights";
@@ -90,7 +91,8 @@ import {
   documentStatusLeadingItems,
   type DocumentStatusLeadingFacts,
 } from "./DocumentStatusItems";
-import type { Anchor, CommentThread } from "../comments/types";
+import { deriveThreadState, type Anchor, type CommentThread } from "../comments/types";
+import type { PendingReAnchorSelection } from "../comments/CommentThreadCard";
 import { wordCountField, wordCountState } from "./wordCount";
 
 export interface DocumentSurfaceMountOptions {
@@ -172,6 +174,9 @@ export interface DocumentSurfaceProps {
     content: string;
   }) => void;
   selectionActionsHidden?: boolean;
+  /** Reports the live non-empty selection as a candidate new home for an orphaned comment (J4),
+   * `null` when there is none. Supplied only while this surface's document can use one. */
+  onReAnchorSelectionChange?: (selection: PendingReAnchorSelection | null) => void;
   renderOverlay?: (view: EditorView, selection: SelectionSnapshot | null) => ReactNode;
 }
 
@@ -197,6 +202,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
       onQuoteError,
       onCommentSelection,
       selectionActionsHidden = false,
+      onReAnchorSelectionChange,
       renderOverlay,
     },
     ref,
@@ -713,6 +719,37 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
     );
 
     useEffect(() => destroy, []);
+
+    const reAnchorReportRef = useRef(onReAnchorSelectionChange);
+    reAnchorReportRef.current = onReAnchorSelectionChange;
+    const reportsReAnchorSelection = Boolean(onReAnchorSelectionChange);
+    useEffect(() => {
+      const report = reAnchorReportRef.current;
+      const view = viewRef.current;
+      if (!report || !view || hidden || !selection) return;
+      const content = editorOffsetText(view.state);
+      const { offset, length, text } = selection;
+      report({
+        content,
+        offset,
+        length,
+        preview: text,
+        onAnchored: (thread) => {
+          // Text typed since the confirm would make these positions wrong; the next save's
+          // re-read draws the highlight from the persisted anchor instead.
+          if (viewRef.current !== view || editorOffsetText(view.state) !== content) return;
+          view.dispatch({
+            effects: placeCommentAnchor.of({
+              threadId: thread.id,
+              state: deriveThreadState(thread),
+              from: offset,
+              to: offset + length,
+            }),
+          });
+        },
+      });
+      return () => report(null);
+    }, [reportsReAnchorSelection, hidden, selection, version]);
 
     useEffect(() => {
       const view = viewRef.current;
