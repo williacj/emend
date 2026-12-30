@@ -76,7 +76,7 @@ Pinned at the bottom: 1px top `#E3DFD6`, bg `#F0EDE6` (Win) / `#EDEAE2` (mac), p
 
 1. **Quote bar** (only when text was quoted in from the document) — `border-left:3px solid #B8B3A8`, radius `0 6px 6px 0` (Win) / `0 7px 7px 0` (mac), bg `#E8E4DB` (Win) / `#E3DFD6` (mac), padding 7px 10px. Quoted text in Source Serif 4 12.5px `#4A463E`, right-aligned `✕` `#8C8779` to clear.
 2. **Input row** (gap 8px, `align-items:flex-end`) — input `flex:1`, min-height 38px, padding 10px 12px, radius 8px (Win) / 9px (mac), white, placeholder `Message Claude…` 13px `#A39E92`; 36×36 attach button `◉`; `Send` 36px tall, padding 0 12px, `#1F1D1A`, white, 12.5px.
-3. **Footer** — 11px `#8C8779`, gap 8px: `Claude Sonnet ▾` · `Enter to send` (Win) / `↩ to send` (mac). **(36)** Enter sends and Shift+Enter starts a new line, on both platforms; no hint names Ctrl+Enter or ⌘⏎ for sending.
+3. **Footer** — 11px `#8C8779`, gap 8px: `Claude Sonnet ▾` · `Enter to send` (Win) / `↩ to send` (mac). **(37)** Enter sends and Shift+Enter starts a new line, on both platforms; no hint names Ctrl+Enter or ⌘⏎ for sending.
 
 ## Interactions
 

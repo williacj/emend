@@ -2,15 +2,33 @@
 
 Newest first. Each entry lists what changed in the specs since the previous refresh, so an implementer can work the delta.
 
+## 2026-12-26 (38) — Part C: agent conversations against the approved requirements
+
+The owner's brief of 2026-12-26, Part C, working through `docs/conversations-visual-refresh-brief.md`. Sources: FR-CONV-1 to 10, D4, D15, D30, D34 and D35 as amended, `../ux-design.md` J2 and §2 *Conversation states* (main @ `d66e7c8`). New and redrawn frames are on Windows and macOS, light and dark; second views at 900px and `16g.16` are one light and one dark, and `16b.5` is Windows only.
+
+1. **Status.** "Not implementable" is gone. `agent-conversations.md` opens with what is decided and what is Proposed. Every citation of the old draft now names FR-CONV; `16i` keeps the draft's numbers as the record.
+2. **Workshop list.** `16a.5` empty, `16a.6` long (900px, scrolled to the end), `16a.7` open tabs with unsaved text and no disclosure line. The selected row is the same on both platforms (`16k.2` corrected).
+3. **Menu.** `16b.2` macOS View, `16b.3` Windows File (it has no View menu), both *Open Workshop*; `16b.5` where it lands; `16b.6` no project open. Proposed.
+4. **Runs that skip the composer.** `16e.15` for a comment or reply that names an agent, `16e.16` for `Address all…`. Both show the summary still waiting.
+5. **History status.** `16g.3` is two lines, Sharing and Session; `16g.4` is one popover for both. *Saved on this computer* is now *Saved on this computer only*; *Newer turns arrived* is now *Next message starts fresh*. *Reviewers never see it* is replaced: reviews leave history out unless the author chooses to share it. All 20 older headers follow.
+6. **Errors.** `16g.7` is only for an accepted summary that cannot fit; a long history is shortened and disclosed. *Choose turns to carry…* and *Continue from a summary…* are withdrawn for *Shorten the summary…* (`16g.11`) and *Start without it*; `16g.16` is the marker. `16g.8` shows the unreadable and could-not-start errors in place (`16g.10` is folded in). `16k.8` redrawn.
+7. **Earlier chat.** `16j.3` preparing, `16j.6` failed.
+8. **Documents and conversations.** `16l.4` is *Document not available* and adds recovered and unsupported; `16l.6` shows one opened.
+9. **`16h`** now lists UXR-Q26.1 to .9 and three new questions, each with a recommendation. The older Decisions 1 to 3 are in (27) to (30) below.
+10. **Copy.** `16a.1`'s draft card no longer says a summary is being prepared. Sample chat that said "review-branch mirror" says "review copy". One `Display: All markup` label (37) missed, in the old `16b.2`, is gone.
+11. **#323, the rest.** `recovered-document.md` and `authoring-shell.md` each had a line naming Save As as the only way into the project; both corrected.
+12. **Corrections to (37).** Its changes were tagged (36) in the specs and in `9g`; they now say (37). Question 37-1 is removed (J10 Phase A answers it). Items 3 and 5 of that entry carry correction notes.
+13. **Correction to (36).** In turns 17–23 the active document in the Windows light rail was drawn in the macOS solid indigo. It now uses the Windows tint and inset line that `platform-variants.md` gives. Specs were right; no value changes.
+
 ## 2026-12-26 (37) — Part B: what was out of date, and fixes to (36)
 
 The owner's brief of 2026-12-26, Part B. It corrects drawings and specs that no longer match `../ux-design.md` (main @ `d66e7c8`), and the four faults the (36) import found (williacj/emend#362).
 
 1. **B1, `Ask agent` on an untitled document is present.** `9g` now draws `Comment · Quote to chat · Ask agent` before and after the document is in the project. Choosing it saves the document as `Untitled.md` first, with no dialog (D40, FR-ED-10, J12 Phase G). The `9g` notes, `authoring-shell.md` *Selection popover*, `recovered-document.md` and the README's *Pathless selection* say so. Every statement that Save As is the only way an untitled document enters the project is revised, including the drawn over-cap notice (`9e`), which now reads *Saving it into the project is the only way to keep it: use Save As…, or ask the agent about it, which saves it as Untitled.md.* The (19) rule that `Ask agent` waits for Save As is withdrawn.
 2. **B2, four display modes.** `authoring-shell.md`'s status-bar line lists **All / Simple / None / Original**; the mocks' 14 `Display: all markup ▾` labels read `Display: All ▾`.
-3. **B3, Enter sends.** Every composer hint that named Ctrl+Enter or ⌘⏎ for sending now reads `Enter to send` (Windows) or `↩ to send` (macOS), 39 places in the mock; `timeline-rail.md` and `platform-variants.md` say Enter sends and Shift+Enter starts a new line. Two other uses of ⌘⏎ are not about sending and are unchanged: saving an edited comment (`comments.md` *Editing state*) and Accept in 1-by-1 triage. Whether the comment edit should follow Enter is question 37-1.
+3. **B3, Enter sends.** Every composer hint that named Ctrl+Enter or ⌘⏎ for sending now reads `Enter to send` (Windows) or `↩ to send` (macOS), 39 places in the mock; `timeline-rail.md` and `platform-variants.md` say Enter sends and Shift+Enter starts a new line. Two other uses of ⌘⏎ are not about sending and are unchanged: saving an edited comment (`comments.md` *Editing state*) and Accept in 1-by-1 triage. *(Corrected in (38): this was listed as question 37-1, but J10 Phase A already answers it: ⌘⏎ or Ctrl+Enter saves an edited comment.)*
 4. **Fixes to (36).** The *Seven findings* paragraph of `open-conflicts.md`, dropped by (36)'s revision, is restored under its own heading. The (36) questions' intro no longer says every item is Proposed. The 17 note headings that showed raw `<span …>` markup around their status tag render the tag. The turn 19 note gives the *+ Comment on document* button 11.5px, as the spec and drawings do.
-5. **#323.** Taken to be these three contradictions (B1–B3); this design session could not open the issue itself.
+5. **#323.** *(Corrected in (38).)* Its three items are separate conversations (turn 16, done in (38)), `Ask agent` on an untitled document (B1, except two lines fixed in (38)) and the four display modes (B2). B3 comes from #321, question 19, not from #323.
 
 ## 2026-12-26 (36) — Part A: seven new surfaces
 

@@ -1,6 +1,6 @@
 # Proposed J2 / J13 prose — agent conversations (PR #2692, #2690)
 
-**Status (30): proposed for CJ, not applied.** Rulings 4–6 (CJ, 2026-10-15) are folded in. `docs/ux-design.md` is not edited by this project. These replacements assume PR #2692's model is adopted and D4, D15, D30/FR-CHAT-4 and TD-5 are amended first. Appearance is turn 16 and `../specs/agent-conversations.md`. Bracketed items are open decisions or findings from `16i`; CJ settles them, not this text.
+**Status (38): mostly superseded; keep as the record.** `../../ux-design.md` J2 and §2 *Conversation states* now hold the ratified behaviour (williacj/emend#22), so §J2-1, §J2-3, §J2-6 and §J13-3 are **replaced by them; don't apply this text**. §J2-6's three status words and its "too long" route are withdrawn (`../specs/agent-conversations.md` §7). What stays a proposal, each under its UXR-Q26 item: §J2-2's menu (.7) and naming (.1), §J2-4 and §J2-4a (.2, .1), §J2-5's marker and handoff (.3, .4), §J13-4 (.4), §J13-5 and the J7 text (.8). CONV-n here is the draft's numbering and matches FR-CONV-n.
 
 ## J2
 

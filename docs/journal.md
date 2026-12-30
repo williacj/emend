@@ -5,6 +5,16 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-26 — williacj/emend#369: design refresh (38) import
+
+- Imported refresh (38) wholesale over (37): Part C of the owner's brief. Turn 16, agent conversations, is redrawn against FR-CONV-1 to 10 and `docs/ux-design.md` §2 *Conversation states*, and `specs/agent-conversations.md` opens with what is decided and what is Proposed. A recursive comparison with the owner's handoff folder shows no difference.
+- It repairs the faults that the #366 entry below lists, except the `displayMode` inventory. That leaves one trace of #323 in the folder, on its display-mode item.
+- **Deferred Fixes: faults in the generated files, for the owner's design project.** The folder is never edited by hand.
+  - `specs/state.md`, *State*, still gives `displayMode` three values. FR-ED-4 has four, Simple included.
+  - `16j.3` and `specs/agent-conversations.md` §5a say the author can send while a summary of earlier chat is prepared, and that the message goes without the summary. The same section says preparing takes the project's one run slot, so that message would wait behind it (UXR-Q26.4).
+  - `specs/open-conflicts.md` lists 38-2, whether the header says *Continuing*, as open. `docs/ux-design.md` §2 already says nothing extra is shown.
+- **Deferred Fixes: `docs/ux-design.md` §2 still says turn 16's wording and placement "are not ratified"**, while the refreshed spec calls everything it does not mark Proposed buildable. The owner decides which stands.
+
 # 2026-12-26 — williacj/emend#366: design refresh (37) import
 
 - Imported refresh (37) wholesale over (36): Part B of the owner's brief. `Ask agent` is drawn on an untitled document (D40, FR-ED-10), the status bar lists FR-ED-4's four display modes, and composer hints say Enter sends (#321, question 19). A recursive comparison with the owner's handoff folder shows no difference.
