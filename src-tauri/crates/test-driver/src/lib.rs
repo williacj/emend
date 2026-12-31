@@ -39,7 +39,7 @@ use emend_lib::commands::document::{
     save_document_keeping_records_on, AnchorPosition, CommandError,
 };
 use emend_lib::commands::project::{
-    close_project_on, current_project_on, new_session, open_project_on,
+    close_project_on, current_project_on, list_recent_projects_on, new_session, open_project_on,
     project_path_is_enumerable_on, refresh_project_files_on, PROJECT_FILES_EVENT,
     PROJECT_ROUTING_EVENT,
 };
@@ -52,11 +52,12 @@ use emend_lib::commands::tabs::{
     TabSessionCoordinator,
 };
 use emend_lib::commands::transcript::CommandError as TranscriptCommandError;
-use emend_lib::instances::{ProjectRouteOutcome, RouteFailure};
+use emend_lib::instances::{Clock, ProjectRouteOutcome, RouteFailure, SystemClock};
 use emend_lib::project_files::{
     ProjectFilesError, ProjectFilesObserver, ProjectFilesRefreshNotice, ProjectFilesSnapshot,
 };
 use emend_lib::store::comments::{LinkedChangeDecision, RunConclusion};
+use emend_lib::store::recent_projects;
 use emend_lib::store::settings::{
     self as settings_store, Settings, SettingsObserver, SettingsPatch, SettingsService,
 };
@@ -2070,6 +2071,7 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                         },
                     ) {
                         Ok(()) => {
+                            recent_projects::remember(data_dir, &canonical, SystemClock.now_ms());
                             events.project_opened(&canonical);
                             observer.activate();
                             ProjectRouteOutcome::AdoptedHere { root: root.clone() }
@@ -2114,6 +2116,8 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         "/current_project" => run(body, |_: NoArgs| {
             Ok::<_, String>(current_project_on(session))
         }),
+        // No home folder here, so the fixture's locations are shown in full.
+        "/list_recent_projects" => run(body, |_: NoArgs| list_recent_projects_on(data_dir, None)),
         "/refresh_project_files" => run(body, |_: NoArgs| refresh_project_files_on(session)),
         "/events" => run(body, |a: EventsArgs| Ok::<_, String>(events.poll(a))),
         "/request_open_document" => run(body, |_: NoArgs| {

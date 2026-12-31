@@ -11,6 +11,7 @@ use super::{resolve, Action, AnswerStatus, InstanceRegistry, RouteSuccess, SelfS
 use crate::agent::project::{ProjectObservers, SharedOpenProject};
 use crate::commands::project::{adopt_project_with_ownership_on, current_project_on};
 use crate::store::lock::{self, RendezvousOutcome};
+use crate::store::recent_projects;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartupIntent {
@@ -147,14 +148,17 @@ fn route_direct_project(
         .unwrap_or(SelfState::Empty);
     match resolve(root, state, registry) {
         Ok(Action::AdoptHere { root, ownership }) => {
-            if let Err(error) = adopt_project_with_ownership_on(
+            match adopt_project_with_ownership_on(
                 session,
                 &root,
                 ownership,
                 observers,
                 app_local_data_dir,
             ) {
-                eprintln!("Emend could not open the startup project: {error:?}");
+                Ok(()) => {
+                    recent_projects::remember(app_local_data_dir, &root, registry.clock.now_ms())
+                }
+                Err(error) => eprintln!("Emend could not open the startup project: {error:?}"),
             }
             StartupCompletion::Show
         }
@@ -237,7 +241,10 @@ fn route_routed_project_with_writer(
     );
 
     match result {
-        Ok(AnswerStatus::Answered) => StartupCompletion::Show,
+        Ok(AnswerStatus::Answered) => {
+            recent_projects::remember(app_local_data_dir, &rollback_root, registry.clock.now_ms());
+            StartupCompletion::Show
+        }
         Ok(
             AnswerStatus::AlreadyAnswered | AnswerStatus::Expired | AnswerStatus::MissingOrCorrupt,
         ) => routed_non_adoption_completion(),
@@ -354,6 +361,67 @@ mod tests {
                 usize::from(completion == StartupCompletion::Show)
             );
         }
+    }
+
+    #[test]
+    fn a_window_that_starts_on_a_project_lists_it_as_recent() {
+        for routed in [false, true] {
+            let app_data = tempfile::TempDir::new().unwrap();
+            let project = tempfile::TempDir::new().unwrap();
+            let registry = InstanceRegistry::with_identity(app_data.path(), "arriving");
+            let root = project.path().to_path_buf();
+            let intent = if routed {
+                let request_id = Uuid::new_v4();
+                publish_request(
+                    &lock::registry_dir(app_data.path(), &root),
+                    request_id,
+                    i64::MAX,
+                );
+                StartupIntent::Routed { root, request_id }
+            } else {
+                StartupIntent::DirectProject { root }
+            };
+
+            route_startup_intent(
+                intent,
+                &registry,
+                &new_session(),
+                app_data.path(),
+                ProjectObservers::default(),
+            );
+
+            let listed: Vec<PathBuf> = recent_projects::load(app_data.path())
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.root)
+                .collect();
+            assert_eq!(
+                listed,
+                [project.path().canonicalize().unwrap()],
+                "routed: {routed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_routed_start_that_does_not_adopt_lists_nothing() {
+        let app_data = tempfile::TempDir::new().unwrap();
+        let project = tempfile::TempDir::new().unwrap();
+        let registry = InstanceRegistry::with_identity(app_data.path(), "arriving");
+
+        // No request is published, so the adoption is rolled back.
+        route_startup_intent(
+            StartupIntent::Routed {
+                root: project.path().to_path_buf(),
+                request_id: Uuid::new_v4(),
+            },
+            &registry,
+            &new_session(),
+            app_data.path(),
+            ProjectObservers::default(),
+        );
+
+        assert!(recent_projects::load(app_data.path()).unwrap().is_empty());
     }
 
     fn publish_request(registry_dir: &Path, request_id: Uuid, deadline_at_ms: i64) {

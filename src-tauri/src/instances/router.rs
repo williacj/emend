@@ -21,6 +21,7 @@ use super::{
 use crate::agent::project::{OpenProject, ProjectObservers, ProjectRoutingSession};
 use crate::store::lock;
 use crate::store::project_identity;
+use crate::store::recent_projects;
 
 pub const PROJECT_ROUTE_RAISE_BUDGET: Duration = Duration::from_secs(3);
 pub const PROJECT_ROUTE_LAUNCH_BUDGET: Duration = Duration::from_secs(20);
@@ -429,6 +430,7 @@ impl ProjectRouteOperation {
                 RouteFailure::RegistryUnavailable,
             );
         }
+        recent_projects::remember(&self.app_local_data_dir, root, clock.now_ms());
         ProjectRouteOutcome::AdoptedHere { root: root_text }
     }
 }
@@ -1027,6 +1029,68 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn only_a_project_that_opens_joins_the_recent_list_and_nothing_is_written_inside_it() {
+        let app_data = tempfile::TempDir::new().unwrap();
+        let project = tempfile::TempDir::new().unwrap();
+        let router = routed_test_service(
+            app_data.path(),
+            "chooser",
+            crate::commands::project::new_session(),
+            Arc::new(TestClock::new(1_000)),
+        );
+
+        assert!(matches!(
+            router.route(&app_data.path().join("missing")),
+            ProjectRouteOutcome::Failed { .. }
+        ));
+        assert!(recent_projects::load(app_data.path()).unwrap().is_empty());
+
+        // What an open alone leaves in a project, with no list to write.
+        let control = tempfile::TempDir::new().unwrap();
+        drop(OpenProject::open(control.path(), ProjectObservers::default()).unwrap());
+
+        assert!(matches!(
+            router.route(project.path()),
+            ProjectRouteOutcome::AdoptedHere { .. }
+        ));
+        assert_eq!(
+            recent_projects::load(app_data.path()).unwrap(),
+            [recent_projects::Entry {
+                root: project.path().canonicalize().unwrap(),
+                opened_at_ms: 1_000,
+            }]
+        );
+        assert_eq!(entries(project.path()), entries(control.path()));
+    }
+
+    fn entries(root: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_does_not_fail_an_open() {
+        let app_data = tempfile::TempDir::new().unwrap();
+        let project = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(app_data.path().join("recent-projects.json")).unwrap();
+        let router = routed_test_service(
+            app_data.path(),
+            "chooser",
+            crate::commands::project::new_session(),
+            Arc::new(SystemClock),
+        );
+
+        assert!(matches!(
+            router.route(project.path()),
+            ProjectRouteOutcome::AdoptedHere { .. }
+        ));
     }
 
     #[test]
