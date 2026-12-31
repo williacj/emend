@@ -829,6 +829,45 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       })
       .catch((error: unknown) => onError?.(error));
   };
+  /**
+   * Puts the text about to be written into `path`'s session draft, ahead of the write. The session
+   * otherwise records a draft only when the tab set changes, so a process that ended between a save
+   * and the next session write would restore the older draft over the saved file.
+   *
+   * Only this tab's entry changes, on top of the last committed session: a save can be flushed while
+   * the editors are being torn down, when the other buffers can no longer be read. A tab with no
+   * draft needs nothing, since it restores from its file. A failure is reported and the save goes
+   * ahead: the session is disposable and the file is the source of truth.
+   */
+  const recordDraftBeforeWrite = (
+    projectRoot: string,
+    path: string,
+    content: string,
+    written: string,
+  ): Promise<void> => {
+    if (projectRoot !== rootRef.current) return Promise.resolve();
+    const live = editorHandles.current.get(path)?.getContent();
+    // Text typed since this write was asked for is newer still, and stays.
+    const unsavedContent = live === undefined || live === content ? written : live;
+    const attribution = live === undefined ? undefined : unsavedAttributionOf(path);
+    return queueSessionOperation(async () => {
+      const committed = lastPersistedSession.current;
+      const held = committed?.tabs.find((tab) => tab.path === path);
+      if (!committed || !held || held.unsavedContent === null) return;
+      if (held.unsavedContent === unsavedContent) return;
+      const receipt = await saveRecoverySession(projectRoot, {
+        ...committed,
+        tabs: committed.tabs.map((tab) => tab === held
+          ? {
+            ...tab,
+            unsavedContent,
+            ...(attribution ? { unsavedAttribution: attribution } : {}),
+          }
+          : tab),
+      });
+      if (receipt?.session) lastPersistedSession.current = receipt.session;
+    }).catch((error: unknown) => onError?.(error));
+  };
   const ensureUntitledIdentity = (tab: TabRecord): Promise<string> => {
     const current = tabsRef.current.tabs.find((candidate) => candidate.path === tab.path);
     if (current?.docId) return Promise.resolve(current.docId);
@@ -1249,6 +1288,14 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           if (!mountedRef.current || sessionFinalizingRef.current) {
             await endRecoverySession(request.root);
             return;
+          }
+          // The switch unmounts the outgoing editors, and each flushes its pending save. Their
+          // unsaved buffers go into the outgoing session first, so no flushed save outruns its draft.
+          if (previousRoot) {
+            for (const tab of tabsRef.current.tabs.filter((candidate) => candidate.dirty)) {
+              const content = liveContentOf(tab.path);
+              await recordDraftBeforeWrite(previousRoot, tab.path, content, content);
+            }
           }
           loadedPaths.current.clear();
           rollbackPaths.current.clear();
@@ -1869,6 +1916,12 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     const projectRoot = rootRef.current;
     const tab = tabsRef.current.tabs.find((candidate) => candidate.path === path);
     if (!projectRoot || !tab?.surfaceIdentity) return false;
+    await recordDraftBeforeWrite(
+      projectRoot,
+      path,
+      content,
+      normalizeLineEndings ? normalizeContentLineEndings(content) : content,
+    );
     try {
       return await saveDocument(
         projectRoot,
@@ -1927,6 +1980,12 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       onError?.({ kind: "InvalidPath", message: "That file is already open in another tab." });
       return false;
     }
+    await recordDraftBeforeWrite(
+      projectRoot,
+      path,
+      content,
+      normalizeLineEndings ? normalizeContentLineEndings(content) : content,
+    );
     try {
       const revision = await saveDocumentAs(
         projectRoot,
@@ -2324,6 +2383,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 pickSaveAsPath={pickSaveAsPath}
                 missing={missingPaths.has(tab.path)}
                 onSavedAs={(destination) => handleSavedAs(tab.path, destination)}
+                onBeforeWrite={(content, written) =>
+                  recordDraftBeforeWrite(root, tab.path, content, written)}
                 onMissingResolved={() => handleMissingResolved(tab.path)}
                 onRequestClose={() => handleRequestClose(tab.path)}
                 onExternalChangeSaveBlocked={() => {

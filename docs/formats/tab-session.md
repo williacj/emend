@@ -156,6 +156,13 @@ checkpoint; a present ordinal survives unchanged. Unknown fields remain tolerate
 `doc_id` follows the same additive rule: it is optional and defaults to absent, so a version-1 file
 written before it existed still restores, keeping every tab and buffer. So do `unsaved_decisions` and `unsaved_attribution`.
 
+## A draft is never older than a save
+
+Before Emend writes a document's file, it puts the text being written into that tab's
+`unsaved_content`, where the tab holds a draft. So a process that ends before the session records the
+save restores text at least as new as the file. A restored draft equal to the file is shown as a
+saved tab. If that session write fails, Emend reports it and still saves the file.
+
 ## The per-tab unsaved-content cap
 
 `unsaved_content` is kept only when its UTF-8 byte length is at or under
