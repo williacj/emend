@@ -532,7 +532,10 @@ impl Transaction<'_> {
     /// The `.emend/.gitignore` on disk and the last commit's, or `None` where neither exists. An
     /// edit or a deletion that no commit holds yet must not let a file the committed rules ignore
     /// into this commit (TD-12).
-    fn sidecar_rules(&self, parent: &BTreeMap<String, Blob>) -> Result<Option<SidecarRules>, Stop> {
+    fn sidecar_rules(
+        &self,
+        parent: &BTreeMap<String, Blob>,
+    ) -> Result<Option<crate::store::gitignore::IgnoreProbe>, Stop> {
         let mut sources = Vec::new();
         for (path, blob) in parent {
             if self.scope.is_emend_gitignore(path) {
@@ -544,7 +547,10 @@ impl Transaction<'_> {
             return Ok(None);
         }
         let directory = self.checkout.ignore_probe(&self.nonce);
-        Ok(Some(SidecarRules::load(directory, &sources)?))
+        // In the Git directory, so no watcher sees it.
+        Ok(Some(crate::store::gitignore::IgnoreProbe::load(
+            directory, &sources,
+        )?))
     }
 
     fn write_tree(
@@ -730,57 +736,6 @@ fn take_lock(pin: &Path, lock: &Path) -> Result<(), Stop> {
         Err(error) => {
             eprintln!("Emend's checkpoint could not link a Git lock: {error}");
             Err(Stop::Defer(Deferral::LinksUnsupported))
-        }
-    }
-}
-
-/// Versions of `.emend/.gitignore` alone, asked through a scratch repository so that none of the
-/// author's other ignore rules answer for them. Each version has a folder of its own there, so that
-/// none can negate another's rule.
-struct SidecarRules {
-    directory: PathBuf,
-    repo: Repository,
-    versions: usize,
-}
-
-impl SidecarRules {
-    /// `directory` is in the Git directory, so no watcher sees it.
-    fn load(directory: PathBuf, versions: &[Vec<u8>]) -> Result<SidecarRules, CheckpointError> {
-        let repo = Repository::init(&directory)?;
-        let rules = SidecarRules {
-            directory,
-            repo,
-            versions: versions.len(),
-        };
-        let mut config = rules.repo.config()?;
-        config.set_str(
-            "core.excludesfile",
-            &rules.directory.join("no-excludes").to_string_lossy(),
-        )?;
-        locks::remove_if_present(&rules.repo.path().join("info").join("exclude"))?;
-        for (version, bytes) in versions.iter().enumerate() {
-            let folder = rules.directory.join(version.to_string());
-            fs::create_dir(&folder)?;
-            fs::write(folder.join(".gitignore"), bytes)?;
-        }
-        Ok(rules)
-    }
-
-    /// Whether any version ignores `sidecar`, a path inside `.emend/`.
-    fn ignores(&self, sidecar: &str) -> Result<bool, git2::Error> {
-        for version in 0..self.versions {
-            if self.repo.is_path_ignored(format!("{version}/{sidecar}"))? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-}
-
-impl Drop for SidecarRules {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.directory) {
-            eprintln!("Emend could not remove its ignore-rule probe: {error}");
         }
     }
 }

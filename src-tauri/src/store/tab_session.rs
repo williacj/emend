@@ -259,15 +259,21 @@ fn emend_dir(root: &Path) -> PathBuf {
     root.join(".emend")
 }
 
-/// Persists `session` for the project at `root`, atomically (write-then-rename — a crash mid-write
-/// leaves the previous, still-valid session in place, never a torn one), and ensures the runtime
-/// file is gitignored (TD-12 precedent, see module docs).
-pub fn save(root: &Path, session: &Session) -> io::Result<()> {
+/// Puts the rule that keeps the session file out of Git back in force, writing no session. An
+/// error means the rule is not in force (TD §3.2c, "Before each checkpoint").
+pub fn restore_ignore_rule(root: &Path) -> io::Result<()> {
     gitignore::ensure_pattern(
         &emend_dir(root),
         GITIGNORE_PATTERN,
         "# Machine-local tab-session state (TD §3.1, P2a-6) — never committed/synced.",
-    )?;
+    )
+}
+
+/// Persists `session` for the project at `root`, atomically (write-then-rename — a crash mid-write
+/// leaves the previous, still-valid session in place, never a torn one), and ensures the runtime
+/// file is gitignored (TD-12 precedent, see module docs).
+pub fn save(root: &Path, session: &Session) -> io::Result<()> {
+    restore_ignore_rule(root)?;
     atomic::write_json(&session_path(root), session)
 }
 
@@ -719,5 +725,227 @@ mod schema_version_tests {
             Session::new(Vec::new(), None).schema_version,
             SCHEMA_VERSION
         );
+    }
+}
+
+#[cfg(test)]
+mod ignore_rule_tests {
+    use std::process::Command;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// A project folder that is a Git repository, so the real `git` can say what it ignores.
+    fn project(gitignore: Option<&[u8]>) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(git(dir.path(), &["init", "-q"]), Some(0));
+        if let Some(bytes) = gitignore {
+            fs::create_dir_all(emend_dir(dir.path())).unwrap();
+            fs::write(gitignore_path(dir.path()), bytes).unwrap();
+        }
+        dir
+    }
+
+    fn gitignore_path(root: &Path) -> PathBuf {
+        emend_dir(root).join(".gitignore")
+    }
+
+    fn git(root: &Path, args: &[&str]) -> Option<i32> {
+        let absent = root.join("no-such-file");
+        Command::new("git")
+            .arg("-c")
+            .arg(format!("core.excludesFile={}", absent.display()))
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &absent)
+            .output()
+            .unwrap()
+            .status
+            .code()
+    }
+
+    fn git_ignores_the_session_file(root: &Path) -> bool {
+        let args = [
+            "check-ignore",
+            "-q",
+            "--no-index",
+            ".emend/tab-session.json",
+        ];
+        match git(root, &args) {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!("git check-ignore exited {other:?}"),
+        }
+    }
+
+    #[test]
+    fn restoring_the_rule_creates_a_missing_gitignore_git_honours() {
+        let dir = project(None);
+
+        restore_ignore_rule(dir.path()).unwrap();
+
+        assert!(git_ignores_the_session_file(dir.path()));
+    }
+
+    #[test]
+    fn restoring_the_rule_adds_it_to_a_gitignore_that_lacks_it() {
+        // A line with leading spaces is a different pattern to Git, so it is not the rule.
+        for before in ["", "custom-entry\n", "custom-entry", "  tab-session.json\n"] {
+            let dir = project(Some(before.as_bytes()));
+
+            restore_ignore_rule(dir.path()).unwrap();
+
+            assert!(git_ignores_the_session_file(dir.path()), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn restoring_the_rule_overrides_a_later_line_that_cancels_it() {
+        for cancel in [
+            "!tab-session.json",
+            "!/tab-session.json",
+            "!**/tab-session.json",
+            "!*.json",
+            "!tab-*",
+            "!*",
+            "!tab-session.jso?",
+            "!tab-session.jso[n]",
+            "!tab-session.json   ",
+            // Bytes and escapes libgit2 reads differently from Git.
+            "!*.json\n\u{feff}tab-session.json",
+            "!*.json\n*\\",
+            "!tab-session.jso[n\x0b]",
+        ] {
+            let before = format!("tab-session.json\n{cancel}\n# trailing\n");
+            let dir = project(Some(before.as_bytes()));
+            assert!(!git_ignores_the_session_file(dir.path()), "{cancel:?}");
+
+            restore_ignore_rule(dir.path()).unwrap();
+
+            assert!(git_ignores_the_session_file(dir.path()), "{cancel:?}");
+            let after = fs::read_to_string(gitignore_path(dir.path())).unwrap();
+            assert!(after.starts_with(&before), "{cancel:?}: {after:?}");
+        }
+    }
+
+    #[test]
+    fn restoring_the_rule_follows_the_repositorys_case_folding() {
+        let dir = project(Some(b"tab-session.json\n!TAB-SESSION.JSON\n"));
+        assert_eq!(
+            git(dir.path(), &["config", "core.ignorecase", "true"]),
+            Some(0)
+        );
+        assert!(!git_ignores_the_session_file(dir.path()));
+
+        restore_ignore_rule(dir.path()).unwrap();
+
+        assert!(git_ignores_the_session_file(dir.path()));
+    }
+
+    #[test]
+    fn restoring_a_rule_in_force_leaves_the_file_byte_identical() {
+        for before in [
+            "tab-session.json",
+            "tab-session.json\r\ncustom-entry\r\n",
+            "\u{feff}tab-session.json\n",
+            "tab-session.json  \n",
+            "tab-session.json\n!keep.md\n",
+            "tab-session.json\n!tab-session.json/\n",
+            "tab-session.json\n!sub/tab-session.json\n",
+            "tab-session.json\n# !tab-session.json\n",
+            "!tab-session.json\ntab-session.json\n",
+            "tab-session.json\n!tab-*\n*.json\n",
+            "tab-session.json\n!\u{feff}tab-session.json\n",
+            "tab-session.json\n!\x0btab-session.json\n",
+            "tab-session.json\n!*\x0c\n",
+            "tab-session.json\n!tab-session.json\t\n",
+            "tab-session.json\n!tab-session.json\\\n",
+            "tab-session.json\n!tab-session.json\\ \n",
+            "tab-session.json\n!*\r\0\n",
+            "tab-session.json\0\n",
+        ] {
+            let dir = project(Some(before.as_bytes()));
+            assert!(git_ignores_the_session_file(dir.path()), "{before:?}");
+
+            restore_ignore_rule(dir.path()).unwrap();
+
+            let after = fs::read(gitignore_path(dir.path())).unwrap();
+            assert_eq!(after, before.as_bytes(), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn restoring_the_rule_keeps_every_existing_byte_in_place() {
+        // Latin-1 and CRLF, with no final newline: Git reads all of it, so none of it may change.
+        let before: &[u8] = b"# caf\xe9\r\nb-entry\r\n\r\na-entry";
+        let dir = project(Some(before));
+
+        restore_ignore_rule(dir.path()).unwrap();
+
+        assert!(git_ignores_the_session_file(dir.path()));
+        let after = fs::read(gitignore_path(dir.path())).unwrap();
+        assert!(after.starts_with(before));
+        assert_eq!(after[before.len()], b'\n');
+    }
+
+    #[test]
+    fn restoring_the_rule_neither_creates_nor_changes_the_session_file() {
+        let dir = project(None);
+
+        restore_ignore_rule(dir.path()).unwrap();
+        assert!(!session_path(dir.path()).exists());
+
+        fs::write(session_path(dir.path()), "unsaved text").unwrap();
+        fs::write(gitignore_path(dir.path()), "").unwrap();
+        restore_ignore_rule(dir.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(session_path(dir.path())).unwrap(),
+            "unsaved text"
+        );
+    }
+
+    #[test]
+    fn restoring_the_rule_reports_a_gitignore_it_cannot_write() {
+        let dir = project(Some(b"custom-entry\n"));
+        let path = gitignore_path(dir.path());
+        let writable = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+
+        let result = restore_ignore_rule(dir.path());
+
+        fs::set_permissions(&path, writable).unwrap();
+        assert!(result.is_err());
+    }
+
+    /// Git does not read a `.gitignore` that is a symbolic link, so a rule written through one is
+    /// never in force.
+    #[cfg(unix)]
+    #[test]
+    fn restoring_the_rule_reports_a_symlinked_gitignore() {
+        let dir = project(None);
+        fs::create_dir_all(emend_dir(dir.path())).unwrap();
+        fs::write(dir.path().join("shared-ignore"), "tab-session.json\n").unwrap();
+        std::os::unix::fs::symlink("../shared-ignore", gitignore_path(dir.path())).unwrap();
+        assert!(!git_ignores_the_session_file(dir.path()));
+
+        assert!(restore_ignore_rule(dir.path()).is_err());
+    }
+
+    #[test]
+    fn saving_a_session_restores_a_rule_a_later_line_cancelled() {
+        for before in [
+            &b"tab-session.json\n!*.json\n"[..],
+            b"tab-session.json\n!*.json\n\xef\xbb\xbftab-session.json\n",
+        ] {
+            let dir = project(Some(before));
+
+            save(dir.path(), &Session::default()).unwrap();
+
+            assert!(git_ignores_the_session_file(dir.path()), "{before:?}");
+        }
     }
 }
