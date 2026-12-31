@@ -64,13 +64,16 @@ import type { SelectionSnapshot } from "./selectionWatcher";
 import { applyAgentDelivery, isAgentDelivery } from "./delivery";
 import {
   changeGeneration,
+  changesOf,
   decisionGroupClosure,
   decisionsTransaction,
   focusTrackedChange,
   type Decision,
   type DecisionSource,
   type ParsedChange,
+  type BufferChanges,
 } from "./trackedChanges";
+import type { UnsavedChange } from "./sessionPersistence";
 import type { DocumentStatusBarPlatform, DocumentStatusBarTrailingItem } from "./DocumentStatusBar";
 import {
   DocumentSaveStatus,
@@ -106,6 +109,8 @@ export interface EditorShellProps {
    * loaded text, clean) when absent or equal to the loaded text.
    */
   initialContent?: string;
+  /** Who made the changes pending in `initialContent`, when it differs from disk. */
+  initialChanges?: readonly UnsavedChange[];
   /**
    * Autosave debounce interval in ms (FR-ED-2). Injectable so the D23 e2e hook can pause autosave
    * (a large interval) and make dirty-window assertions deterministic instead of racing the live
@@ -290,6 +295,8 @@ export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
    * restore-then-persist race clobbers a just-restored dirty tab's real content with empty text.
    */
   getContent(): string | undefined;
+  /** The attribution that goes with [`getContent`] when the buffer is carried elsewhere. */
+  getUnsavedChanges(): UnsavedChange[] | undefined;
   /** Stops old-path saves after a correlated external move has carried this buffer elsewhere. */
   retireAutosaveForMove(): void;
   /**
@@ -428,6 +435,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     batchAddressControl,
     providerStatuses = null,
     initialContent,
+    initialChanges,
     autosaveIntervalMs,
     revealMarkupAtCursor = false,
     externalChangePollMs,
@@ -749,6 +757,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     () => ({
       getContent: () =>
         viewRef.current ? serializeDocumentState(viewRef.current.state) : undefined,
+      getUnsavedChanges: () => surfaceRef.current?.unsavedChanges(),
       captureDictationTarget: () => surfaceRef.current?.captureDictationTarget() ?? false,
       retireDictationTarget: () => surfaceRef.current?.retireDictationTarget(),
       beginDictation: (generation) => surfaceRef.current?.beginDictation(generation) ?? false,
@@ -1064,7 +1073,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // on the shared atomic-write temp file. The runner serializes them and lets the latest content
     // win; each caller's own promise resolves once the write that actually carries its content
     // lands (see `createSaveRunner`).
-    const runSave = createSaveRunner(async (content) => {
+    const runSave = createSaveRunner<BufferChanges | undefined>(async (content, changes) => {
       // This callback is the issuance boundary, including for a coalesced trailing request. Entry
       // guards improve responsiveness; this recheck is what makes not-yet-issued work revocable.
       if (retiredForMoveRef.current || missingRef.current || externalChangeRef.current) return false;
@@ -1087,6 +1096,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           content,
           normalizeLineEndingsRef.current,
           baseRevision,
+          ...(changes ? [changes] as const : []),
         );
         // Whatever else changed while this write was in flight, its atomic completion is the newest
         // disk state Emend itself has observed. Keep this disk-only baseline current so a poll
@@ -1146,7 +1156,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         // rejection only to keep the serialization chain usable for later authorized work.
         throw error;
       }
-    });
+    }, (content) => changesOf(viewRef.current, content));
     runSaveRef.current = runSave;
 
     const triggerSave = (): void => {
@@ -1304,6 +1314,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           revealMarkupAtCursor: revealMarkupAtCursorRef.current,
           parseDocument: { root, path },
           parseGeneration: displayContent === content ? revision : null,
+          restoredChanges: displayContent === content ? undefined : initialChanges,
           keyBindings: [
             // Key spec comes from `editor/keymap.ts` (P2b-9b, #362) — the single place this
             // app's Cmd/Ctrl bindings are defined.
@@ -1678,8 +1689,16 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // through), and the view is re-checked because an unmount could have landed in that window.
     if (!viewRef.current) return false;
     const content = serializeDocumentState(viewRef.current.state);
+    const changes = changesOf(viewRef.current, content);
     try {
-      await saveDocumentAs(root, path, destination, content, normalizeLineEndingsRef.current);
+      await saveDocumentAs(
+        root,
+        path,
+        destination,
+        content,
+        normalizeLineEndingsRef.current,
+        ...(changes ? [changes] as const : []),
+      );
     } catch (error: unknown) {
       onErrorRef.current?.(error);
       return false;

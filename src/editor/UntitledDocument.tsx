@@ -42,6 +42,8 @@ import {
   type AutosaveScheduler,
   type SaveRunner,
 } from "./autosave";
+import { changesOf, type BufferChanges } from "./trackedChanges";
+import type { UnsavedChange } from "./sessionPersistence";
 import {
   createExternalChangePoller,
   DEFAULT_EXTERNAL_CHANGE_POLL_MS,
@@ -126,9 +128,16 @@ export interface UntitledDocumentProps {
     content: string,
     normalizeLineEndings: boolean,
     baseRevision: string | null,
+    changes?: BufferChanges,
   ) => Promise<string | boolean>;
   onAdoptedSaved?: (content: string, diskContent: string, revision: string) => void;
-  onSaveAsAdopted?: (content: string, normalizeLineEndings: boolean) => Promise<boolean>;
+  onSaveAsAdopted?: (
+    content: string,
+    normalizeLineEndings: boolean,
+    changes?: BufferChanges,
+  ) => Promise<boolean>;
+  /** Who made the changes pending in `content`, restored with it. */
+  initialChanges?: readonly UnsavedChange[];
   autosaveIntervalMs?: number;
   /** App-global reveal preference, applied without remounting the pathless document (TD-26). */
   revealMarkupAtCursor?: boolean;
@@ -198,6 +207,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   onSaveAdopted,
   onAdoptedSaved,
   onSaveAsAdopted,
+  initialChanges,
   autosaveIntervalMs,
   revealMarkupAtCursor = false,
   externalChangePollMs,
@@ -355,9 +365,12 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       return false;
     }
     autosaveSchedulerRef.current?.cancel();
+    const next = serializeDocumentState(viewRef.current.state);
+    const changes = changesOf(viewRef.current, next);
     return await onSaveAsAdoptedRef.current(
-      serializeDocumentState(viewRef.current.state),
+      next,
       normalizeLineEndingsRef.current,
+      ...(changes ? [changes] as const : []),
     );
   };
   const placeholder =
@@ -368,6 +381,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   useEffect(() => {
     surfaceRef.current?.mount({
       content,
+      restoredChanges: initialChanges,
       revealMarkupAtCursor,
       parseDocument: docId && root ? { root, docId } : null,
       parseGeneration: null,
@@ -454,7 +468,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     deliveredRevisionRef.current = null;
     ownPublicationRef.current = null;
 
-    saveRunnerRef.current = createSaveRunner(async (nextContent) => {
+    saveRunnerRef.current = createSaveRunner<BufferChanges | undefined>(async (nextContent, changes) => {
       if (retiredForMoveRef.current || missingRef.current || externalChangeRef.current) return false;
       const issuedEpoch = saveAuthorizationEpochRef.current;
       const normalize = normalizeLineEndingsRef.current;
@@ -464,7 +478,12 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       const dismissedAtIssue = dismissedDiskContentRef.current;
       let saved: string | boolean = false;
       try {
-        saved = await onSaveAdoptedRef.current?.(nextContent, normalize, baseRevision) ?? false;
+        saved = await onSaveAdoptedRef.current?.(
+          nextContent,
+          normalize,
+          baseRevision,
+          ...(changes ? [changes] as const : []),
+        ) ?? false;
       } catch (error: unknown) {
         // Refused over an agent's revision: read it now, so the banner is up before this save's
         // waiters learn it failed.
@@ -504,7 +523,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       publishDirty(false);
       setLastSavedAt(Date.now());
       return true;
-    });
+    }, (next) => changesOf(viewRef.current, next));
     const configureAutosave = (settings: AutosaveSettings) => {
       autosaveSchedulerRef.current?.cancel();
       autosaveSettingsRef.current = settings;
@@ -570,6 +589,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
 
   useImperativeHandle(ref, () => ({
     getContent: () => viewRef.current ? serializeDocumentState(viewRef.current.state) : undefined,
+    getUnsavedChanges: () => surfaceRef.current?.unsavedChanges(),
     captureDictationTarget: () => surfaceRef.current?.captureDictationTarget() ?? false,
     retireDictationTarget: () => surfaceRef.current?.retireDictationTarget(),
     beginDictation: (generation) => surfaceRef.current?.beginDictation(generation) ?? false,

@@ -22,6 +22,9 @@ import {
   seedTrackedChanges,
   seedToLiveChanges,
   trackedChanges,
+  bufferChanges,
+  restoreUnsavedChanges,
+  unsavedChanges,
   type ParsedChange,
 } from "./trackedChanges";
 import { setDisplayMode, setSourceView, viewModeField } from "./viewMode";
@@ -694,5 +697,56 @@ describe("editor/trackedChanges — decideByType: type-filtered bulk ops (P2b-2,
     decideChange(view, "2", "accept");
     decideByType(view, "insertion", "accept");
     expect(view.state.doc.toString()).toBe("A i1 B {--d2--} C n3 D");
+  });
+});
+
+describe("what a buffer says about its changes (#327)", () => {
+  const doc = "a {++so++} b {~~old~>new~~} c";
+  const attributed = (): ParsedChange[] =>
+    [ins(doc, "chg-1", "so"), sub(doc, "chg-2", "old", "new")].map((change) => ({
+      ...recordedAs(change),
+      author: "agent",
+      note: `note for ${change.id}`,
+    }));
+
+  it("places each change by its first inner segment, which typing against the marker leaves exact", () => {
+    const view = viewWith(doc, attributed());
+    view.dispatch({ changes: { from: 2, insert: "x" } });
+    const { live } = bufferChanges(view.state)!;
+    expect(live.map(({ id, from, to }) => [id, view.state.sliceDoc(from, to)])).toEqual([
+      ["chg-1", "so"],
+      ["chg-2", "old"],
+    ]);
+  });
+
+  it("names a decided change until undo brings it back", () => {
+    const view = viewWith(doc, attributed());
+    decideChange(view, "chg-1", "accept");
+    expect(bufferChanges(view.state)!.decided).toEqual(["chg-1"]);
+    undo(view);
+    expect(bufferChanges(view.state)!.decided).toEqual([]);
+    redo(view);
+    expect(bufferChanges(view.state)!.decided).toEqual(["chg-1"]);
+  });
+
+  it("restores an unsaved buffer's attribution over what parsing it alone reports", () => {
+    const held = unsavedChanges(viewWith(doc, attributed()).state);
+    // Parsed again, the first change no longer joins and the second's record has landed on it.
+    const [first, second] = attributed();
+    const parsed = [
+      { ...first!, id: "chg-2", note: "note for chg-2" },
+      { ...second!, id: "snap:2", recorded: false, author: undefined, note: undefined },
+    ];
+    expect(restoreUnsavedChanges(parsed, held)).toEqual(attributed());
+  });
+
+  it("takes a record away from a marker the unsaved buffer had attributed elsewhere", () => {
+    const [first] = attributed();
+    const held = unsavedChanges(viewWith(doc, [first!]).state);
+    const moved = { ...ins(doc, "chg-1", "so"), full: { from: 0, to: 0 }, text: { from: 0, to: 0 } };
+    expect(restoreUnsavedChanges([{ ...moved, author: "agent" }], held)[0]).toMatchObject({
+      recorded: false,
+      author: undefined,
+    });
   });
 });

@@ -8260,3 +8260,66 @@ test("J7 script approval reuses changed arguments through the real callback (#23
     await project.cleanup(page);
   }
 });
+
+test.describe("FR-ED-4 who made a change survives editing and a restart (#327)", () => {
+  /** @type {ReturnType<typeof createFixtureProject>} */
+  let project;
+
+  test.afterEach(async ({ page }) => {
+    await project.cleanup(page);
+  });
+
+  const content = "Alpha one.\n\nOmega two.\n";
+
+  // A delivery, then typing inside the change and in the plain text just before it, unsaved.
+  async function deliverAndEdit(page) {
+    project = createFixtureProject(content);
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    await proposeChanges(project.root, project.path, content, [
+      { range: { offset: content.indexOf(" one"), length: 0 }, replacement: " bigger", note: "size" },
+    ], "Sized it.");
+    await expect(page.locator(".cm-redlineInsert")).toHaveText(" bigger");
+    // By keyboard, so no popover takes the keys: the plain text first, then into the insertion.
+    await page.getByText("Omega two.").click();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Home");
+    await page.keyboard.type("Yes. ");
+    for (let step = 0; step < "Alpha bi".length; step += 1) await page.keyboard.press("ArrowRight");
+    await page.keyboard.type("very");
+    await expect(page.locator(".cm-redlineInsert")).toContainText("very");
+  }
+
+  async function restartAndExpectAttribution(page) {
+    await page.reload();
+    const change = page.locator(".cm-content:visible .cm-redlineInsert");
+    await expect(change).toContainText("very");
+    await change.click();
+    await expect(page.getByRole("dialog", { name: "Agent · insertion: review change" }))
+      .toContainText('why: "size"');
+  }
+
+  test("a change edited inside and beside, then saved, keeps its author and note after a restart", async ({ page }) => {
+    await deliverAndEdit(page);
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toMatch(/^Yes\. Alpha.*very/);
+
+    await restartAndExpectAttribution(page);
+  });
+
+  test("a change edited inside and beside and not yet saved keeps its author and note after a restart", async ({ page }) => {
+    await deliverAndEdit(page);
+    const delivered = project.readSaved();
+    // Opening another tab and coming back checkpoints the unsaved buffer.
+    writeFileSync(join(project.root, "other.md"), "Other.\n");
+    await openDocument(page, project, "other.md");
+    await page.getByRole("tab", { name: project.path, exact: false }).click();
+    const sessionPath = join(project.root, ".emend", "tab-session.json");
+    await expect.poll(() => readFileSync(sessionPath, "utf8")).toMatch(/Yes\. Alpha.*very.*unsaved_changes/s);
+    expect(project.readSaved()).toBe(delivered);
+
+    await restartAndExpectAttribution(page);
+  });
+});

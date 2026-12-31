@@ -17,7 +17,7 @@ use crate::{
     project_files::{ProjectFiles, RecreateCapability, RecreateCapabilityStatus, RecreateOutcome},
 };
 
-use super::changes::AnchoredChanges;
+use super::changes::{keep_change_records, BufferChanges};
 use super::path_confine::{confine, identity_relative, ConfineError};
 
 /// What `open_document` hands the frontend: the file's exact text plus its content-hash revision
@@ -289,8 +289,6 @@ pub(crate) fn save_held_document_on(
     let confined = confine(Path::new(&root), &path)?;
     require_supported_document(&confined)?;
     let mut session = super::project::lock(session);
-    // Read under the session lock and TD-7's write-hold, so these are the bytes being replaced.
-    let anchored = AnchoredChanges::before_save(&root, &path);
     if let Some(project) = session.as_mut().filter(|project| project.is_root(&root)) {
         let identity = identity_relative(Path::new(&root), &confined)?;
         let mut watchdog = project.watchdog_mut();
@@ -305,9 +303,6 @@ pub(crate) fn save_held_document_on(
             delivered,
         )?;
         let revision = Revision::of(&written).as_str().to_string();
-        if let Some(anchored) = anchored {
-            anchored.follow(&written);
-        }
         watchdog.refresh_baseline_to(&identity, written);
         return Ok(revision);
     }
@@ -320,10 +315,56 @@ pub(crate) fn save_held_document_on(
         base_revision.as_deref(),
         delivered,
     )?;
-    if let Some(anchored) = anchored {
-        anchored.follow(&written);
-    }
     Ok(Revision::of(&written).as_str().to_string())
+}
+
+/// [`save_document_over_on`] for the editor, which also says where its changes are so that their
+/// records stay with them ([`keep_change_records`]).
+pub fn save_document_keeping_records_on(
+    session: &SharedOpenProject,
+    root: String,
+    path: String,
+    content: String,
+    normalize_line_endings: bool,
+    base_revision: Option<String>,
+    changes: Option<BufferChanges>,
+) -> Result<String, CommandError> {
+    let revision = save_document_over_on(
+        session,
+        root.clone(),
+        path.clone(),
+        content.clone(),
+        normalize_line_endings,
+        base_revision,
+    )?;
+    if let Some(changes) = changes {
+        keep_change_records(&root, &path, &content, &revision, &changes);
+    }
+    Ok(revision)
+}
+
+/// [`save_document_as_on`] with the editor's changes, as [`save_document_keeping_records_on`].
+pub fn save_document_as_keeping_records_on(
+    session: &SharedOpenProject,
+    root: String,
+    from_path: String,
+    to_path: String,
+    content: String,
+    normalize_line_endings: bool,
+    changes: Option<BufferChanges>,
+) -> Result<String, CommandError> {
+    let revision = save_document_as_on(
+        session,
+        root.clone(),
+        from_path,
+        to_path.clone(),
+        content.clone(),
+        normalize_line_endings,
+    )?;
+    if let Some(changes) = changes {
+        keep_change_records(&root, &to_path, &content, &revision, &changes);
+    }
+    Ok(revision)
 }
 
 #[tauri::command]
@@ -334,14 +375,16 @@ pub fn save_document(
     content: String,
     normalize_line_endings: bool,
     base_revision: Option<String>,
+    changes: Option<BufferChanges>,
 ) -> Result<String, CommandError> {
-    save_document_over_on(
+    save_document_keeping_records_on(
         &session,
         root,
         path,
         content,
         normalize_line_endings,
         base_revision,
+        changes,
     )
 }
 
@@ -413,16 +456,18 @@ pub async fn save_document_as(
     to_path: String,
     content: String,
     normalize_line_endings: bool,
+    changes: Option<BufferChanges>,
 ) -> Result<String, CommandError> {
     let session = Arc::clone(session.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        save_document_as_on(
+        save_document_as_keeping_records_on(
             &session,
             root,
             from_path,
             to_path,
             content,
             normalize_line_endings,
+            changes,
         )
     })
     .await
@@ -894,15 +939,48 @@ mod tests {
         fs::read_to_string(dir.path().join("a.md")).unwrap()
     }
 
-    fn save_a(dir: &TempDir, content: &str) {
-        save_document_on(
+    /// Saves `a.md` as the editor does, naming its pending and decided changes.
+    fn save_a(dir: &TempDir, content: &str, live: &[(&str, usize)], decided: &[&str]) {
+        // The editor's position for the `nth` insertion in the buffer: its inner text, in UTF-16.
+        let live = live
+            .iter()
+            .map(|(id, nth)| {
+                let open = content.match_indices("{++").nth(*nth).unwrap().0 + 3;
+                let close = open + content[open..].find("++}").unwrap();
+                crate::commands::changes::ChangePosition {
+                    id: id.to_string(),
+                    from: content[..open].encode_utf16().count(),
+                    to: content[..close].encode_utf16().count(),
+                }
+            })
+            .collect();
+        save_document_keeping_records_on(
             &closed_session(),
             root_of(dir),
             "a.md".into(),
             content.into(),
             true,
+            None,
+            Some(BufferChanges {
+                live,
+                decided: decided.iter().map(|id| id.to_string()).collect(),
+            }),
         )
         .unwrap();
+    }
+
+    /// The ids the editor holds after opening the saved `a.md`, in document order.
+    fn ids_of(dir: &TempDir) -> Vec<String> {
+        let doc = crate::commands::changes::DocRef {
+            root: root_of(dir),
+            path: "a.md".into(),
+        };
+        let content = fs::read_to_string(dir.path().join("a.md")).unwrap();
+        crate::commands::changes::parse_changes(Some(doc), content)
+            .unwrap()
+            .into_iter()
+            .map(|change| change.id)
+            .collect()
     }
 
     /// The author and note each pending change in the saved `a.md` reopens with.
@@ -932,9 +1010,18 @@ mod tests {
             [(3, " big", "size"), (8, " Three.", "more")],
         );
 
-        let edited = delivered.replace(" big", " very big");
-        save_a(&dir, &edited);
-        save_a(&dir, &edited.replace(" very big", " very, very big"));
+        let ids = ids_of(&dir);
+        let live = [(ids[0].as_str(), 0), (ids[1].as_str(), 1)];
+
+        // Inside the change and in the plain text beside it, between the same two saves.
+        let edited = delivered
+            .replace("One", "One 🎉 fine day")
+            .replace(" big", " very big");
+        save_a(&dir, &edited, &live, &[]);
+        let edited = edited
+            .replace("day", "night")
+            .replace(" very big", " very, very big");
+        save_a(&dir, &edited, &live, &[]);
 
         assert_eq!(
             reopened_attribution(&dir),
@@ -946,8 +1033,14 @@ mod tests {
     fn identical_changes_shifted_by_typing_each_reopen_with_their_own_note() {
         let dir = TempDir::new().unwrap();
         let delivered = deliver_noted(&dir, "a b\n", [(1, " so", "first"), (3, " so", "second")]);
+        let ids = ids_of(&dir);
 
-        save_a(&dir, &format!("Typed. {delivered}"));
+        save_a(
+            &dir,
+            &format!("Typed. {delivered}"),
+            &[(ids[0].as_str(), 0), (ids[1].as_str(), 1)],
+            &[],
+        );
 
         assert_eq!(
             reopened_attribution(&dir),
@@ -956,19 +1049,31 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_typed_where_no_agent_change_stood_takes_no_record() {
+    fn a_marker_typed_like_a_decided_change_takes_no_record_until_undo_restores_it() {
         let dir = TempDir::new().unwrap();
-        let delivered = deliver_noted(
-            &dir,
-            "One two.\n",
-            [(3, " big", "size"), (8, " Three.", "more")],
+        let delivered = deliver_noted(&dir, "a b\n", [(1, " so", "first"), (3, " so", "second")]);
+        let ids = ids_of(&dir);
+        let (first, second) = (ids[0].as_str(), ids[1].as_str());
+
+        // The first is accepted and an identical marker typed ahead of where it stood.
+        let accepted = format!("{{++ so++}}{}", delivered.replacen("{++ so++}", " so", 1));
+        save_a(&dir, &accepted, &[(second, 1)], &[first]);
+        assert_eq!(
+            reopened_attribution(&dir),
+            [(None, None), by_agent("second")]
         );
 
-        // The first change is removed by hand and a different one typed somewhere else.
-        let edited = format!("{{++New ++}}{}", delivered.replace("{++ big++}", ""));
-        save_a(&dir, &edited);
+        // The second is accepted too, which leaves the typed marker the only one reading so.
+        let alone = accepted.replace("b{++ so++}", "b so");
+        save_a(&dir, &alone, &[], &[first, second]);
+        assert_eq!(reopened_attribution(&dir), [(None, None)]);
 
-        assert_eq!(reopened_attribution(&dir), [(None, None), by_agent("more")]);
+        // Undoing both decisions brings their records back.
+        save_a(&dir, &delivered, &[(first, 0), (second, 1)], &[]);
+        assert_eq!(
+            reopened_attribution(&dir),
+            [by_agent("first"), by_agent("second")]
+        );
     }
 
     #[test]

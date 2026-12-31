@@ -17,6 +17,8 @@ import {
 import { Decoration, type DecorationSet, EditorView, type KeyBinding, keymap } from "@codemirror/view";
 import { invertedEffects } from "@codemirror/commands";
 import { KEYMAP } from "./keymap";
+import { serializeDocumentState } from "./document";
+import type { UnsavedChange } from "./sessionPersistence";
 import {
   revealAtCursorEnabledField,
   setRevealAtCursorEnabled,
@@ -64,6 +66,12 @@ export type ParsedChange = ChangeIdentity &
     | { full: ChangeSpan; kind: "deletion"; text: ChangeSpan }
     | { full: ChangeSpan; kind: "substitution"; old: ChangeSpan; new: ChangeSpan }
   );
+
+/** Mirrors `commands::changes::BufferChanges`: what a save tells the backend about its buffer. */
+export interface BufferChanges {
+  live: { id: string; from: number; to: number }[];
+  decided: string[];
+}
 
 /** Keep (`accept`) or discard (`reject`) a change — mirrors `textops::apply::Decision`. */
 export type Decision = "accept" | "reject";
@@ -438,6 +446,78 @@ function invertTrackedChangeEffects(tr: Transaction): readonly StateEffect<unkno
 /** Every live change, in document order. */
 export function trackedChanges(state: EditorState): LiveChange[] {
   return state.field(trackedChangesField, false) ?? [];
+}
+
+/** The ids this buffer has accepted or rejected, kept in step with undo and redo. */
+export const decidedChangesField = StateField.define<string[]>({
+  create: () => [],
+  update(value, tr) {
+    let next = value;
+    for (const effect of tr.effects) {
+      if (effect.is(seedTrackedChanges)) next = [];
+      if (effect.is(dropTrackedChanges)) next = [...next, ...effect.value];
+      if (effect.is(restoreTrackedChanges)) {
+        const restored = new Set(effect.value.map((change) => change.id));
+        next = next.filter((id) => !restored.has(id));
+      }
+    }
+    return next;
+  },
+});
+
+/** The first inner segment, which text typed against the outside of the marker leaves exact. */
+function innerSpan(change: LiveChange): ChangeSpan {
+  return (change.strike ?? change.underline)!;
+}
+
+/** Where each change sits in the buffer and which the buffer has decided, for a save to keep every
+ * change's record with its marker (`commands::changes::BufferChanges`). `undefined` when there is
+ * nothing to say. */
+export function bufferChanges(state: EditorState): BufferChanges | undefined {
+  const live = trackedChanges(state).map((change) => ({ id: change.id, ...innerSpan(change) }));
+  const decided = state.field(decidedChangesField, false) ?? [];
+  return live.length === 0 && decided.length === 0 ? undefined : { live, decided };
+}
+
+/** [`bufferChanges`] for a save of `content`, only while the view still holds exactly that. */
+export function changesOf(view: EditorView | null, content: string): BufferChanges | undefined {
+  if (!view || serializeDocumentState(view.state) !== content) return undefined;
+  return bufferChanges(view.state);
+}
+
+/** The attributed changes pending in a buffer that has not been saved (FR-ED-4), for hot exit. */
+export function unsavedChanges(state: EditorState): UnsavedChange[] {
+  const attributed = trackedChanges(state).filter((change) => change.author !== undefined);
+  return attributed.map((change) => ({
+    id: change.id,
+    ...innerSpan(change),
+    group: attributed.filter((other) => other.groupId === change.groupId).length > 1
+      ? change.groupId
+      : null,
+    author: change.author!,
+    note: change.note ?? null,
+  }));
+}
+
+/** A parse of a restored unsaved buffer, with each change attributed as that buffer had it. The
+ * parse alone joins records to the saved text, so it misses a change edited since, and can give one
+ * change's record to another that now reads like it. */
+export function restoreUnsavedChanges(
+  parsed: ParsedChange[],
+  unsaved: readonly UnsavedChange[],
+): ParsedChange[] {
+  const claimed = new Set(unsaved.map((change) => change.id));
+  return parsed.map((change, ordinal) => {
+    const inner = change.kind === "substitution" ? change.old : change.text;
+    const held = unsaved.find((other) => other.from === inner.from && other.to === inner.to);
+    if (held) {
+      const { id, group, author, note } = held;
+      return { ...change, id, recorded: true, group, author, note: note ?? undefined };
+    }
+    if (!claimed.has(change.id)) return change;
+    const id = `snap:restored:${ordinal}`;
+    return { ...change, id, recorded: false, group: null, author: undefined, note: undefined };
+  });
 }
 
 /** Navigates to an existing live change by stable ID; stale IDs never select another change. */
@@ -836,6 +916,7 @@ export function redlineExtensions(): Extension[] {
   return [
     trackedChangesField,
     changeGenerationField,
+    decidedChangesField,
     redlineDecorationsField,
     EditorView.atomicRanges.of((view) => view.state.field(redlineDecorationsField).atomic),
     // `Prec.high` so triage wins over the default `Mod-Backspace`/`Mod-Enter` bindings when the

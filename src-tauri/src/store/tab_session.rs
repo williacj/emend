@@ -69,6 +69,19 @@ pub struct UnsavedDecision {
     pub now: Option<LinkedChangeDecision>,
 }
 
+/// Who made a pending change in a tab's unsaved buffer, and where it sits there (the UTF-16 span of
+/// the marker's first inner segment). The buffer's text alone cannot say: the change's record names
+/// the saved text, which the buffer may have edited inside and around.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsavedChange {
+    pub id: String,
+    pub from: usize,
+    pub to: usize,
+    pub group: Option<String>,
+    pub author: String,
+    pub note: Option<String>,
+}
+
 /// One open tab's restorable state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSnapshot {
@@ -117,6 +130,9 @@ pub struct TabSnapshot {
     /// Decisions the buffer had not saved, kept even when the buffer itself is over the cap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved_decisions: Vec<UnsavedDecision>,
+    /// The attributed changes pending in `unsaved_content` (FR-ED-4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaved_changes: Vec<UnsavedChange>,
 }
 
 impl TabSnapshot {
@@ -138,6 +154,15 @@ impl TabSnapshot {
             unsaved_content_omitted,
             loss_notice_collapsed: false,
             unsaved_decisions: Vec::new(),
+            unsaved_changes: Vec::new(),
+        }
+    }
+
+    /// Attaches the attribution of the changes pending in this tab's unsaved content.
+    pub fn with_unsaved_changes(self, unsaved_changes: Vec<UnsavedChange>) -> TabSnapshot {
+        TabSnapshot {
+            unsaved_changes,
+            ..self
         }
     }
 

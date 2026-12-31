@@ -24,6 +24,7 @@ function normalized(tab: TabSnapshotPayload): Required<TabSnapshotPayload> {
     unsavedContentOmitted: tab.unsavedContentOmitted === true,
     lossNoticeCollapsed: tab.lossNoticeCollapsed === true,
     unsavedDecisions: tab.unsavedDecisions ?? [],
+    unsavedChanges: tab.unsavedChanges ?? [],
   };
 }
 

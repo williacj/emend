@@ -2,7 +2,7 @@
 // ABOUTME: authority lives in Rust") — open/switch/close transitions, dirty tracking, the
 // ABOUTME: dirty-close guard predicate (FR-ED-3), and mapping to/from the persisted session shape.
 import type { SessionPayload } from "../editor/ipc";
-import type { UnsavedDecisionPayload } from "../editor/sessionPersistence";
+import type { UnsavedChange, UnsavedDecisionPayload } from "../editor/sessionPersistence";
 import { ancestorsOf, movedPath, type ProjectFileMove } from "./project";
 
 /** One open tab: its identity (`path`) and whether it currently differs from disk. */
@@ -526,20 +526,24 @@ export function toSessionPayload(
   state: TabsState,
   contentOf: (path: string) => string,
   unsavedDecisionsOf: (path: string) => UnsavedDecisionPayload[] = () => [],
+  unsavedChangesOf: (path: string) => UnsavedChange[] = () => [],
 ): SessionPayload {
   return {
     tabs: state.tabs.map((t) => {
       const recoveryContentOmitted = t.recoveryContentOmitted === true;
       const content = contentOf(t.path);
       const unsavedDecisions = unsavedDecisionsOf(t.path);
-      return {
-        path: t.path,
-        ...(isRecoveredTab(t) && t.docId ? { docId: t.docId } : {}),
-        unsavedContent: recoveryContentOmitted && content.length === 0 && !t.retainedEmptyContent
+      const unsavedContent =
+        recoveryContentOmitted && content.length === 0 && !t.retainedEmptyContent
           ? null
           : t.dirty || isRecoveredTab(t)
             ? content
-            : null,
+            : null;
+      const unsavedChanges = unsavedContent === null ? [] : unsavedChangesOf(t.path);
+      return {
+        path: t.path,
+        ...(isRecoveredTab(t) && t.docId ? { docId: t.docId } : {}),
+        unsavedContent,
         recoveredFrom: t.recoveredFrom ?? null,
         ...(t.displacedLabelOrdinal === undefined
           ? {}
@@ -549,6 +553,7 @@ export function toSessionPayload(
           ? { lossNoticeCollapsed: true }
           : {}),
         ...(unsavedDecisions.length > 0 ? { unsavedDecisions } : {}),
+        ...(unsavedChanges.length > 0 ? { unsavedChanges } : {}),
       };
     }),
     activePath: state.activePath,

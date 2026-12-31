@@ -11,6 +11,16 @@ export interface UnsavedDecisionPayload {
   now: LinkedChangeDecision | null;
 }
 
+/** Mirrors `store::tab_session::UnsavedChange`: who made a pending change in an unsaved buffer. */
+export interface UnsavedChange {
+  id: string;
+  from: number;
+  to: number;
+  group: string | null;
+  author: string;
+  note: string | null;
+}
+
 export interface TabSnapshotPayload {
   path: string;
   /** Path-independent sidecar identity, present only for an untitled recovery document. */
@@ -25,6 +35,8 @@ export interface TabSnapshotPayload {
   lossNoticeCollapsed?: boolean;
   /** Decisions the buffer had not saved, so discarding it after a restart can take them back. */
   unsavedDecisions?: UnsavedDecisionPayload[];
+  /** The attributed changes pending in `unsavedContent`. */
+  unsavedChanges?: UnsavedChange[];
 }
 
 export interface SessionPayload {

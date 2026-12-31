@@ -28,14 +28,15 @@ use emend_lib::commands::agent::{
     DOCUMENT_BIRTH_EVENT,
 };
 use emend_lib::commands::changes::{
-    parse_changes, parse_changes_by_id, reconcile_change_decisions, standing_changes, DocRef,
+    parse_changes, parse_changes_by_id, reconcile_change_decisions, standing_changes,
+    BufferChanges, DocRef,
 };
 use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
 use emend_lib::commands::diagnostics::{report_render_failure_on, RenderFailureDiagnosticInput};
 use emend_lib::commands::document::{
     capture_anchor, open_document_on, recreate_missing_document_capability_on,
-    recreate_missing_document_on, resolve_anchor, save_document_as_on, save_document_over_on,
-    AnchorPosition, CommandError,
+    recreate_missing_document_on, resolve_anchor, save_document_as_keeping_records_on,
+    save_document_keeping_records_on, AnchorPosition, CommandError,
 };
 use emend_lib::commands::project::{
     close_project_on, current_project_on, new_session, open_project_on,
@@ -85,6 +86,7 @@ struct SaveArgs {
     #[serde(default = "normalize_on_by_default")]
     normalize_line_endings: bool,
     base_revision: Option<String>,
+    changes: Option<BufferChanges>,
 }
 
 fn normalize_on_by_default() -> bool {
@@ -100,6 +102,7 @@ struct SaveAsArgs {
     content: String,
     #[serde(default = "normalize_on_by_default")]
     normalize_line_endings: bool,
+    changes: Option<BufferChanges>,
 }
 
 #[derive(Deserialize)]
@@ -2155,23 +2158,25 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
             Ok::<Option<AnchorPosition>, CommandError>(resolve_anchor(a.content, a.anchor))
         }),
         "/save_document" => run(body, |a: SaveArgs| {
-            save_document_over_on(
+            save_document_keeping_records_on(
                 session,
                 a.root,
                 a.path,
                 a.content,
                 a.normalize_line_endings,
                 a.base_revision,
+                a.changes,
             )
         }),
         "/save_document_as" => run(body, |a: SaveAsArgs| {
-            save_document_as_on(
+            save_document_as_keeping_records_on(
                 session,
                 a.root,
                 a.from_path,
                 a.to_path,
                 a.content,
                 a.normalize_line_endings,
+                a.changes,
             )
         }),
         "/begin_tab_session" => run(body, |a: BeginTabSessionArgs| {

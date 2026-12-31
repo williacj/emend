@@ -4057,6 +4057,8 @@ describe("editor/EditorShell — agent delivery lands in the open buffer (#346, 
       expect(container.querySelector(".cm-redlineInsert")).toBeInTheDocument();
       expect(saveDocumentMock).toHaveBeenCalledWith(
         "/project", "a.md", DELIVERED, true, "rev-delivered",
+        // The save also says where the reloaded buffer holds the delivery's changes (#327).
+        { live: parsed(DELIVERED).map(() => expect.anything()), decided: [] },
       );
     });
 

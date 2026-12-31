@@ -340,163 +340,141 @@ fn identities(
         .collect()
 }
 
-/// The pending changes a save is about to overwrite, so their records can follow them into the
-/// saved text. Without that, typing inside a change, or ahead of one whose marker text repeats,
-/// leaves [`join`] unable to find its record after a reopen, and its author and note are lost
-/// (J1: "change remains attributed").
-pub(crate) struct AnchoredChanges {
-    store: SidecarStore,
-    doc_id: Uuid,
-    before: String,
-    records: Vec<ChangeRecord>,
+/// Where one of the editor's changes sits in its buffer: the UTF-16 span, in the buffer's
+/// LF-joined text, of the marker's first inner segment. The inner span, because text typed against
+/// the outside of a marker leaves it exact.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ChangePosition {
+    pub id: String,
+    pub from: usize,
+    pub to: usize,
 }
 
-impl AnchoredChanges {
-    /// What `path` holds before a save; `None` when nothing there has a record to keep.
-    pub(crate) fn before_save(root: &str, path: &str) -> Option<AnchoredChanges> {
-        let root_path = Path::new(root);
-        let confined = confine(root_path, path).ok()?;
-        let before = std::fs::read_to_string(&confined).ok()?;
-        if parse(&before).is_empty() {
-            return None;
-        }
-        let key = identity_relative(root_path, &confined).ok()?;
-        let store = SidecarStore::new(root);
-        let doc_id = store.doc_id_for_path(&key).ok()??;
-        let records: Vec<ChangeRecord> = store
-            .fold_changes(doc_id)
-            .ok()?
-            .changes
-            .into_values()
-            .collect();
-        (!records.is_empty()).then_some(AnchoredChanges {
-            store,
-            doc_id,
-            before,
-            records,
-        })
-    }
+/// What the editor knows about the changes in the buffer it is saving. It follows every change
+/// through every edit, which the saved text alone cannot: a marker typed by hand can read exactly
+/// like one that was decided.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BufferChanges {
+    /// The changes still pending in the buffer.
+    #[serde(default)]
+    pub live: Vec<ChangePosition>,
+    /// The changes the buffer has accepted or rejected.
+    #[serde(default)]
+    pub decided: Vec<String>,
+}
 
-    /// Re-anchors each record whose marker moved or changed on the way to `saved`. A failure is
-    /// logged, never returned: the document's bytes have already landed.
-    pub(crate) fn follow(self, saved: &str) {
-        if saved == self.before {
+/// After a save of `content` that wrote `revision`, moves each live change's record to where its
+/// marker now is, so [`join`] still finds it after a reopen (J1: "change remains attributed"). A
+/// decided change's record is left naming no text, so a marker typed later never takes it; undoing
+/// the decision brings the change back to `live` and re-anchors it.
+///
+/// A failure is logged, never returned: the document's bytes have already landed.
+pub fn keep_change_records(
+    root: &str,
+    path: &str,
+    content: &str,
+    revision: &str,
+    changes: &BufferChanges,
+) {
+    let root_path = Path::new(root);
+    let Ok(confined) = confine(root_path, path) else {
+        return;
+    };
+    let Ok(saved) = std::fs::read_to_string(&confined) else {
+        return;
+    };
+    // A later write (an agent's delivery) is not the text these positions describe.
+    if Revision::of(&saved).as_str() != revision {
+        return;
+    }
+    let Ok(key) = identity_relative(root_path, &confined) else {
+        return;
+    };
+    let store = SidecarStore::new(root);
+    let Ok(Some(doc_id)) = store.doc_id_for_path(&key) else {
+        return;
+    };
+    let records = match change_records(&store, doc_id) {
+        Ok(records) => records,
+        Err(error) => {
+            eprintln!("Emend could not read a saved document's change records: {error:?}");
             return;
         }
-        let old = parse(&self.before);
-        let new = parse(saved);
-        let joined = join(&self.before, &old, &self.records);
-        let pairs = successors(&self.before, &old, saved, &new);
-        let document = Document::new(saved.to_string());
-        let now = now_millis();
-        let moved: Vec<ChangeRecord> = joined
-            .into_iter()
-            .zip(pairs)
-            .filter_map(|(record, successor)| {
-                let record = &self.records[record?];
-                let span = &new[successor?].full;
-                if record.anchor.offset == span.start
-                    && record.anchor.text_snapshot == saved[span.clone()]
-                {
-                    return None;
-                }
-                Some(ChangeRecord {
-                    anchor: Anchor::new(&document, span.start, span.len()),
-                    updated_at: now,
-                    ..record.clone()
-                })
-            })
-            .collect();
-        if let Err(error) = self.store.append_change_records(self.doc_id, &moved) {
-            eprintln!("Emend could not keep a change's record with its saved text: {error}");
+    };
+    let moved = moved_records(&records, content, &saved, changes);
+    if let Err(error) = store.append_change_records(doc_id, &moved) {
+        eprintln!("Emend could not keep a change's record with its saved text: {error}");
+    }
+}
+
+/// The records [`keep_change_records`] has to rewrite.
+fn moved_records(
+    records: &[ChangeRecord],
+    content: &str,
+    saved: &str,
+    changes: &BufferChanges,
+) -> Vec<ChangeRecord> {
+    // The editor measured its positions with every line joined by LF.
+    let buffer = content.replace("\r\n", "\n");
+    let inner: Vec<Range<usize>> = parse(&buffer)
+        .iter()
+        .map(|markup| segments(&markup.kind).swap_remove(0))
+        .collect();
+    let convert = Utf16Offsets::new(
+        &buffer,
+        inner
+            .iter()
+            .flat_map(|span| [span.start, span.end])
+            .collect(),
+    );
+    let ordinal_at: HashMap<(usize, usize), usize> = inner
+        .iter()
+        .enumerate()
+        .map(|(ordinal, span)| ((convert.at(span.start), convert.at(span.end)), ordinal))
+        .collect();
+    let saved_markups = parse(saved);
+
+    let by_id: HashMap<&str, &ChangeRecord> = records
+        .iter()
+        .map(|record| (record.id.as_str(), record))
+        .collect();
+    let document = Document::new(saved.to_string());
+    let now = now_millis();
+    let rewrite = |record: &ChangeRecord, anchor: Anchor| ChangeRecord {
+        anchor,
+        updated_at: now,
+        ..record.clone()
+    };
+    let mut moved = Vec::new();
+    // Ordinals only correspond while both texts hold the same markers.
+    if inner.len() == saved_markups.len() {
+        for position in &changes.live {
+            let (Some(record), Some(&ordinal)) = (
+                by_id.get(position.id.as_str()),
+                ordinal_at.get(&(position.from, position.to)),
+            ) else {
+                continue;
+            };
+            let span = &saved_markups[ordinal].full;
+            if record.anchor.offset != span.start
+                || record.anchor.text_snapshot != saved[span.clone()]
+            {
+                let anchor = Anchor::new(&document, span.start, span.len());
+                moved.push(rewrite(record, anchor));
+            }
         }
     }
-}
-
-/// Bytes of plain text on each side of a marker that [`successors`] compares.
-const NEIGHBOR_BYTES: usize = 40;
-
-/// The plain text on each side of marker `index`, up to the neighboring marker. It stops there so
-/// that an edit inside one change does not disturb how the change beside it is recognised.
-fn neighbors<'a>(text: &'a str, markups: &[Markup], index: usize) -> (&'a str, &'a str) {
-    let full = &markups[index].full;
-    let previous_end = index.checked_sub(1).map_or(0, |i| markups[i].full.end);
-    let next_start = markups.get(index + 1).map_or(text.len(), |m| m.full.start);
-    let mut from = full.start.saturating_sub(NEIGHBOR_BYTES).max(previous_end);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-    let mut to = (full.end + NEIGHBOR_BYTES).min(next_start);
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    (&text[from..full.start], &text[full.end..to])
-}
-
-/// Which marker of `after` each marker of `before` became, where that is unambiguous:
-///
-/// 1. Identical marker text, occurring equally often on both sides, pairs in document order.
-/// 2. Otherwise the same kind between the same plain text: the user edited inside the marker.
-/// 3. Otherwise identical text with the same plain text on one side: a twin was decided.
-fn successors(before: &str, old: &[Markup], after: &str, new: &[Markup]) -> Vec<Option<usize>> {
-    let old_text = |i: usize| &before[old[i].full.clone()];
-    let new_text = |j: usize| &after[new[j].full.clone()];
-    let mut pairs = vec![None; old.len()];
-    let mut taken = vec![false; new.len()];
-
-    let mut new_by_text: HashMap<&str, Vec<usize>> = HashMap::new();
-    for j in 0..new.len() {
-        new_by_text.entry(new_text(j)).or_default().push(j);
-    }
-    let mut old_by_text: HashMap<&str, Vec<usize>> = HashMap::new();
-    for i in 0..old.len() {
-        old_by_text.entry(old_text(i)).or_default().push(i);
-    }
-    for (text, olds) in &old_by_text {
-        let Some(news) = new_by_text
-            .get(text)
-            .filter(|news| news.len() == olds.len())
-        else {
+    for id in &changes.decided {
+        let Some(record) = by_id.get(id.as_str()) else {
             continue;
         };
-        for (&i, &j) in olds.iter().zip(news) {
-            pairs[i] = Some(j);
-            taken[j] = true;
+        if !record.anchor.text_snapshot.is_empty()
+            && !changes.live.iter().any(|position| position.id == *id)
+        {
+            moved.push(rewrite(record, Anchor::new(&document, 0, 0)));
         }
     }
-
-    let between_same_text = |i: usize, j: usize| {
-        std::mem::discriminant(&old[i].kind) == std::mem::discriminant(&new[j].kind)
-            && neighbors(before, old, i) == neighbors(after, new, j)
-    };
-    pair_uniquely(&mut pairs, &mut taken, between_same_text);
-    let twin_beside_same_text = |i: usize, j: usize| {
-        let (old_left, old_right) = neighbors(before, old, i);
-        let (new_left, new_right) = neighbors(after, new, j);
-        old_text(i) == new_text(j) && (old_left == new_left || old_right == new_right)
-    };
-    pair_uniquely(&mut pairs, &mut taken, twin_beside_same_text);
-    pairs
-}
-
-/// Pairs each still-unpaired old marker with a free new one where each is the other's only match.
-fn pair_uniquely(
-    pairs: &mut [Option<usize>],
-    taken: &mut [bool],
-    matches: impl Fn(usize, usize) -> bool,
-) {
-    let open: Vec<usize> = (0..pairs.len()).filter(|&i| pairs[i].is_none()).collect();
-    let free: Vec<usize> = (0..taken.len()).filter(|&j| !taken[j]).collect();
-    for &i in &open {
-        let mut candidates = free.iter().copied().filter(|&j| matches(i, j));
-        let (Some(j), None) = (candidates.next(), candidates.next()) else {
-            continue;
-        };
-        if open.iter().filter(|&&other| matches(other, j)).count() == 1 {
-            pairs[i] = Some(j);
-            taken[j] = true;
-        }
-    }
+    moved
 }
 
 /// `doc`'s TD-4 record set, through the existing `docs.json` → `fold_changes` path.
