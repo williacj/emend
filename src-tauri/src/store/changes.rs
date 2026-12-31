@@ -335,14 +335,15 @@ pub fn pending_ids(content: &str, records: &[&ChangeRecord]) -> BTreeSet<String>
 /// there, else the author's decision.
 pub type BufferDecisions = BTreeMap<String, Option<LinkedChangeDecision>>;
 
-/// The new anchors of the records whose markers move when `old`, a document's text, is rewritten
-/// as `new` (the tech design's anchor maintenance). Identical markers can only be told apart while
-/// their positions are recorded, so every write of a document moves its records' anchors with it.
+/// The new anchors of the records whose markers move or are edited when `old`, a document's text,
+/// is rewritten as `new` (the tech design's anchor maintenance). A record can only be told apart
+/// while its position and text are recorded, so every write of a document keeps both current.
 ///
 /// Only a record that already joins `old` is followed: through the unchanged text before or after
 /// the edit, else by its order among the markers of the same text, when as many of them remain.
 /// A change the buffer holds as undecided again (an undone decision) takes the one new marker of its
-/// text left over. `taken` names the starts of the markers in `new` that belong to other records.
+/// text left over. A marker edited inside is followed by where the diff of the two texts puts its
+/// two ends. `taken` names the starts of the markers in `new` that belong to other records.
 pub fn carried_anchors(
     old: &str,
     new: &str,
@@ -358,7 +359,8 @@ pub fn carried_anchors(
     let matched = join_preferring(old, &old_markups, records, |record| {
         record.decided().is_none()
     });
-    let mut free: BTreeMap<usize, &str> = parse(new)
+    let new_markups = parse(new);
+    let mut free: BTreeMap<usize, &str> = new_markups
         .iter()
         .filter(|markup| !taken.contains(&markup.full.start))
         .map(|markup| (markup.full.start, &new[markup.full.clone()]))
@@ -367,7 +369,7 @@ pub fn carried_anchors(
 
     // Where each old marker that has not been decided went; `found` is its record, if it joins one.
     let mut placed: Vec<(usize, usize)> = Vec::new();
-    let mut moved: BTreeMap<&str, Vec<Option<usize>>> = BTreeMap::new();
+    let mut moved: BTreeMap<&str, Vec<(&Markup, Option<usize>)>> = BTreeMap::new();
     for (markup, found) in old_markups.iter().zip(&matched) {
         let decided =
             found.is_some_and(|index| matches!(decisions.get(&records[index].id), Some(Some(_))));
@@ -387,9 +389,11 @@ pub fn carried_anchors(
                 free.remove(&start);
                 placed.extend(found.map(|index| (index, start)));
             }
-            None => moved.entry(text).or_default().push(*found),
+            None => moved.entry(text).or_default().push((markup, *found)),
         }
     }
+    // The recorded markers that their text alone does not place.
+    let mut edited: Vec<(&Markup, usize)> = Vec::new();
     for (text, held) in moved {
         let starts: Vec<usize> = free
             .iter()
@@ -397,9 +401,13 @@ pub fn carried_anchors(
             .map(|(start, _)| *start)
             .collect();
         if starts.len() != held.len() {
+            edited.extend(
+                held.into_iter()
+                    .filter_map(|(markup, found)| found.map(|index| (markup, index))),
+            );
             continue;
         }
-        for (found, start) in held.into_iter().zip(starts) {
+        for ((_, found), start) in held.into_iter().zip(starts) {
             free.remove(&start);
             placed.extend(found.map(|index| (index, start)));
         }
@@ -419,16 +427,60 @@ pub fn carried_anchors(
             .count()
             == 1;
         if let (Some((&start, _)), None, true) = (starts.next(), starts.next(), alone) {
+            free.remove(&start);
             placed.push((index, start));
+        }
+    }
+
+    if !edited.is_empty() {
+        let edits = textops::diff::diff(
+            &old[prefix..old.len() - suffix],
+            &new[prefix..new.len() - suffix],
+        );
+        // Where a boundary of `old` falls in `new`, or `None` when an edit replaced the text on
+        // both sides of it. Text typed at a marker's start or end stays outside the marker.
+        let carried_to = |at: usize, is_start: bool| {
+            let mut mapped = at;
+            for edit in &edits {
+                let from = prefix + edit.anchor.offset;
+                let to = from + edit.anchor.length;
+                if from < at && at < to {
+                    return None;
+                }
+                if to < at || (to == at && (is_start || from < at)) {
+                    mapped = mapped + edit.replacement.len() - edit.anchor.length;
+                }
+            }
+            Some(mapped)
+        };
+        for (markup, index) in edited {
+            let (Some(start), Some(end)) = (
+                carried_to(markup.full.start, true),
+                carried_to(markup.full.end, false),
+            ) else {
+                continue;
+            };
+            let same_change = new_markups.iter().any(|other| {
+                other.full == (start..end) && ChangeType::of(&other.kind) == records[index].kind
+            });
+            if same_change && free.remove(&start).is_some() {
+                placed.push((index, start));
+            }
         }
     }
 
     let document = textops::Document::new(new);
     for (index, start) in placed {
         let record = records[index];
-        let length = record.anchor.text_snapshot.len();
-        if start != record.anchor.offset {
-            carried.insert(record.id.clone(), Anchor::new(&document, start, length));
+        let Some(markup) = new_markups.iter().find(|markup| markup.full.start == start) else {
+            continue;
+        };
+        let text = &new[markup.full.clone()];
+        if start != record.anchor.offset || text != record.anchor.text_snapshot {
+            carried.insert(
+                record.id.clone(),
+                Anchor::new(&document, start, text.len()),
+            );
         }
     }
     carried

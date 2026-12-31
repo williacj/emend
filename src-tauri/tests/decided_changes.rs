@@ -2,8 +2,11 @@
 // ABOUTME: decision and save through the real MCP context, save command and sidecar files.
 
 use emend_lib::agent::state::McpContext;
-use emend_lib::commands::document::save_document_over_on;
+use emend_lib::commands::changes::{parse_changes, DocRef};
+use emend_lib::commands::document::{save_document_deciding_on, save_document_over_on};
 use emend_lib::commands::project::new_session;
+use emend_lib::store::changes::BufferDecisions;
+use emend_lib::store::comments::LinkedChangeDecision;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -52,6 +55,54 @@ fn pending(dir: &TempDir) -> Vec<Value> {
     state["pending_changes"].as_array().unwrap().clone()
 }
 
+/// Two different changes, both retyped by the author and saved, then one decided after a reopen:
+/// the decided one leaves the list and the other stays under its own identity.
+fn decide_one_of_two_retyped_changes(decision: LinkedChangeDecision, texts: [&str; 2]) {
+    for (decided, marker) in ["{~~cat~>hound~~}", "{~~bird~>whale~~}"]
+        .into_iter()
+        .enumerate()
+    {
+        let (dir, content) = delivered(
+            "The cat saw a bird.\n",
+            json!([
+                { "range": { "offset": 4, "length": 3 }, "replacement": "dog" },
+                { "range": { "offset": 14, "length": 4 }, "replacement": "fish" }
+            ]),
+        );
+        let root = dir.path().to_string_lossy().into_owned();
+        let save_deciding = |content: &str, held: &BufferDecisions| {
+            save_document_deciding_on(
+                &new_session(),
+                root.clone(),
+                DOC.to_string(),
+                content.to_string(),
+                true,
+                None,
+                held,
+            )
+            .unwrap();
+        };
+        let mut held: BufferDecisions = pending(&dir)
+            .iter()
+            .map(|change| (change["id"].as_str().unwrap().to_string(), None))
+            .collect();
+        let retyped = content.replace("dog", "hound").replace("fish", "whale");
+        save_deciding(&retyped, &held);
+
+        let document = DocRef {
+            root: root.clone(),
+            path: DOC.to_string(),
+        };
+        let reopened = parse_changes(Some(document), retyped.clone()).unwrap();
+        held.insert(reopened[decided].id.clone(), Some(decision));
+        save_deciding(&retyped.replace(marker, texts[decided]), &held);
+
+        let listed = pending(&dir);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], json!(reopened[1 - decided].id));
+    }
+}
+
 #[test]
 fn an_accepted_change_is_not_listed_once_saved() {
     let (dir, content) = one_substitution();
@@ -59,6 +110,7 @@ fn an_accepted_change_is_not_listed_once_saved() {
     save(&dir, &content.replace("{~~cat~>dog~~}", "dog"));
 
     assert_eq!(pending(&dir), Vec::<Value>::new());
+    decide_one_of_two_retyped_changes(LinkedChangeDecision::Accept, ["hound", "whale"]);
 }
 
 #[test]
@@ -68,6 +120,7 @@ fn a_rejected_change_is_not_listed_once_saved() {
     save(&dir, &content.replace("{~~cat~>dog~~}", "cat"));
 
     assert_eq!(pending(&dir), Vec::<Value>::new());
+    decide_one_of_two_retyped_changes(LinkedChangeDecision::Reject, ["cat", "bird"]);
 }
 
 #[test]
