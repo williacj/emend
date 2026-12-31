@@ -143,6 +143,10 @@ rename or move updates only that map.
   agent-facing anchor `$def`). `base_revision` is a content-hash token
   (`"<algorithm>:<hex>"`, TD-6) naming the exact document text the anchor's
   `offset`/`length` were measured against.
+- **A change record follows its marker across saves.** When a save moves a pending
+  change's marker or alters the text inside it, Emend re-captures that record's
+  `anchor` against the saved text and moves `updated_at`. A marker it cannot match
+  without guessing keeps its old anchor.
 
 ## Validation helper
 

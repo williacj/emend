@@ -46,6 +46,10 @@ interface ChangeIdentity {
    * group: on a recorded change that is the backend asserting a singleton; on an unrecorded one it
    * is simply the absence of a record to assert anything. */
   group: string | null;
+  /** The record's author; absent on an unrecorded change. */
+  author?: string;
+  /** The record's note, if it carries one. */
+  note?: string;
 }
 
 /**
@@ -81,6 +85,8 @@ export interface LiveChange {
   full: ChangeSpan;
   underline?: ChangeSpan;
   strike?: ChangeSpan;
+  /** Who made the change, from its stored record; absent where nothing recorded it. */
+  author?: string;
   /** Optional agent note (from the delivery metadata, not the marker) shown in the popover. */
   note?: string;
 }
@@ -161,20 +167,20 @@ export const decisionSource = Annotation.define<Exclude<DecisionSource, "redo">>
 /** Turn a snapshot change into a live change (pre-grouping): split its segments into the redline
  * add/remove sides the decoration and resolution both read. */
 function toLiveChange(change: ParsedChange): LiveChange {
+  const identity = {
+    id: change.id,
+    groupId: change.id,
+    full: change.full,
+    author: change.author,
+    note: change.note,
+  };
   switch (change.kind) {
     case "insertion":
-      return { id: change.id, groupId: change.id, kind: "insertion", full: change.full, underline: change.text };
+      return { ...identity, kind: "insertion", underline: change.text };
     case "deletion":
-      return { id: change.id, groupId: change.id, kind: "deletion", full: change.full, strike: change.text };
+      return { ...identity, kind: "deletion", strike: change.text };
     case "substitution":
-      return {
-        id: change.id,
-        groupId: change.id,
-        kind: "substitution",
-        full: change.full,
-        strike: change.old,
-        underline: change.new,
-      };
+      return { ...identity, kind: "substitution", strike: change.old, underline: change.new };
   }
 }
 

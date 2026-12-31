@@ -4199,7 +4199,7 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     );
     await toolbar.getByRole("button", { name: "Rich text" }).click();
     await page.locator(".cm-redlineParagraph").click({ position: { x: 35, y: 10 } });
-    const popover = page.getByRole("dialog", { name: "Insertion: review change" });
+    const popover = page.getByRole("dialog", { name: "no author recorded · insertion: review change" });
     await expect(popover).toBeVisible();
     expect(
       await popover.evaluate((element) => {
