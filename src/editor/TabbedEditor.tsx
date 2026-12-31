@@ -82,7 +82,8 @@ import {
   relativeToProjectRoot,
 } from "../stores/menu";
 import { isMac } from "./keymap";
-import type { UnsavedDecisionPayload } from "./sessionPersistence";
+import type { UnsavedAttribution, UnsavedDecisionPayload } from "./sessionPersistence";
+import type { BufferChanges } from "./trackedChanges";
 import { getRunState } from "../timeline/agentActivity";
 import { useRenderRecoveryAttempt } from "../renderRecovery/context";
 import { clearOwnedUserAppStatus, setOwnedUserAppStatus, type OwnedUserAppStatus } from "../stores/appStatus";
@@ -718,6 +719,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
   const pendingSessionRestoreRequest = useRef<number | null>(null);
   const restoredContentRef = useRef(restoredContent);
   restoredContentRef.current = restoredContent;
+  // Who made the changes in each restored or carried buffer, seeded into the editor that mounts it.
+  const restoredAttributionRef = useRef(new Map<string, UnsavedAttribution>());
   const editorHandles = useRef(new Map<string, EditorShellHandle>());
   const refCallbacks = useRef(new Map<string, (handle: EditorShellHandle | null) => void>());
   /**
@@ -730,8 +733,15 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
    */
   const liveContentOf = (path: string): string =>
     editorHandles.current.get(path)?.getContent() ?? restoredContentRef.current.get(path) ?? "";
+  // A mounted buffer that cannot say is unknown: what was carried in described other content.
+  const unsavedAttributionOf = (path: string): UnsavedAttribution | undefined => {
+    const handle = editorHandles.current.get(path);
+    return handle?.getContent() === undefined
+      ? restoredAttributionRef.current.get(path)
+      : handle.getUnsavedAttribution();
+  };
   const sessionPayloadOf = (state: TabsState): SessionPayload =>
-    toSessionPayload(state, liveContentOf, unsavedDecisionsOf);
+    toSessionPayload(state, liveContentOf, unsavedDecisionsOf, unsavedAttributionOf);
   /**
    * Reads [`TabbedEditorHandle.openDocuments`] off the live tab state — see that method's docs.
    *
@@ -1075,7 +1085,12 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     const carried = [...rekeyed.filter(({ from }) =>
       dirtyPaths.has(from) || current.tabs.some((tab) => tab.path === from && tab.surfaceIdentity),
     ), ...recovered].map(
-      ({ from, to }) => ({ from, to, content: editorHandles.current.get(from)?.getContent() }),
+      ({ from, to }) => ({
+        from,
+        to,
+        content: editorHandles.current.get(from)?.getContent(),
+        attribution: unsavedAttributionOf(from),
+      }),
     );
     // Every identity whose editor state this transition invalidates: each old path, and each
     // destination — which either had no editor at all, or had the *displaced* document's, whose
@@ -1103,6 +1118,10 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       }
       return next;
     });
+    for (const path of evicted) restoredAttributionRef.current.delete(path);
+    for (const { to, attribution } of carried) {
+      if (attribution) restoredAttributionRef.current.set(to, attribution);
+    }
     setRestoredContent((previous) => {
       const next = new Map(previous);
       for (const path of evicted) next.delete(path);
@@ -1275,6 +1294,9 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           for (const tab of session.tabs) {
             if (tab.unsavedContent !== null) overrides.set(tab.path, tab.unsavedContent);
           }
+          restoredAttributionRef.current = new Map(session.tabs.flatMap((tab) =>
+            tab.unsavedAttribution ? [[tab.path, tab.unsavedAttribution] as const] : [],
+          ));
           bufferDecisions.current = new Map(session.tabs.map((tab) => [
             tab.path,
             new Map((tab.unsavedDecisions ?? []).map(
@@ -1742,6 +1764,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     refCallbacks.current.delete(path);
     paneMounts.current.delete(path);
     bufferDecisions.current.delete(path);
+    restoredAttributionRef.current.delete(path);
     // Drop the closed tab's tracked parse generation too (symmetric with the handle/ref cleanup) —
     // a reopened tab remounts and reseeds its own, so a lingering entry could only ever mislead.
     setGenerations(without(path));
@@ -1841,12 +1864,20 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     content: string,
     normalizeLineEndings: boolean,
     baseRevision: string | null,
+    changes?: BufferChanges,
   ): Promise<string | false> => {
     const projectRoot = rootRef.current;
     const tab = tabsRef.current.tabs.find((candidate) => candidate.path === path);
     if (!projectRoot || !tab?.surfaceIdentity) return false;
     try {
-      return await saveDocument(projectRoot, path, content, normalizeLineEndings, baseRevision);
+      return await saveDocument(
+        projectRoot,
+        path,
+        content,
+        normalizeLineEndings,
+        baseRevision,
+        ...(changes ? [changes] as const : []),
+      );
     } catch (error: unknown) {
       // A refused save is answered by the surface's changed-on-disk banner, not reported as a fault.
       if (!isRevisionConflict(error)) onError?.(error);
@@ -1875,6 +1906,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     path: string,
     content: string,
     normalizeLineEndings: boolean,
+    changes?: BufferChanges,
   ): Promise<boolean> => {
     const projectRoot = rootRef.current;
     if (!projectRoot) return false;
@@ -1902,6 +1934,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
         destination,
         content,
         normalizeLineEndings,
+        ...(changes ? [changes] as const : []),
       );
       setAdoptedBaselines((previous) => {
         const next = new Map(previous);
@@ -2198,6 +2231,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 adoptedPath={tab.surfaceIdentity ? tab.path : undefined}
                 adoptedBaseline={tab.surfaceIdentity ? adoptedBaselines.get(tab.path) : undefined}
                 content={restoredContent.get(tab.path) ?? ""}
+                initialAttribution={restoredAttributionRef.current.get(tab.path)}
                 liveOverCap={liveOverCapPaths.has(tab.path)}
                 recoveryContentOmitted={tab.recoveryContentOmitted === true}
                 unsupportedSource={tab.recoveredFrom !== undefined && !isSupportedDocumentPath(tab.recoveredFrom)}
@@ -2211,8 +2245,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 onBlur={() => handleUntitledBlur(tab)}
                 onSaveAs={() => void handleUntitledSaveAs(tab)}
                 onSaveAdopted={tab.surfaceIdentity
-                  ? (content, normalize, baseRevision) =>
-                    saveAdoptedDocument(tab.path, content, normalize, baseRevision)
+                  ? (content, normalize, baseRevision, changes) =>
+                    saveAdoptedDocument(tab.path, content, normalize, baseRevision, changes)
                   : undefined}
                 onAdoptedSaved={tab.surfaceIdentity
                   ? (content, diskContent, revision) => recordAdoptedSavedBaseline(
@@ -2220,7 +2254,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                   )
                   : undefined}
                 onSaveAsAdopted={tab.surfaceIdentity
-                  ? (content, normalize) => saveAdoptedDocumentAs(tab.path, content, normalize)
+                  ? (content, normalize, changes) =>
+                    saveAdoptedDocumentAs(tab.path, content, normalize, changes)
                   : undefined}
                 autosaveIntervalMs={autosaveIntervalMs}
                 revealMarkupAtCursor={revealMarkupAtCursor}
@@ -2282,6 +2317,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 platform={platform}
                 providerStatuses={providerStatuses}
                 initialContent={restoredContent.get(tab.path)}
+                initialAttribution={restoredAttributionRef.current.get(tab.path)}
                 autosaveIntervalMs={autosaveIntervalMs}
                 revealMarkupAtCursor={revealMarkupAtCursor}
                 externalChangePollMs={externalChangePollMs}

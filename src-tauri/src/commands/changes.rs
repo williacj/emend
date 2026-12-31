@@ -27,10 +27,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use textops::critic::{parse, Markup, MarkupKind};
-use textops::{Revision, Utf16Offsets};
+use textops::{Anchor, Document, Revision, Utf16Offsets};
 use uuid::Uuid;
 
-use crate::store::changes::ChangeRecord;
+use crate::store::changes::{now_millis, ChangeRecord};
 use crate::store::service::SidecarStore;
 
 use super::document::CommandError;
@@ -99,6 +99,12 @@ pub struct ChangePayload {
     /// change that is the backend positively asserting a singleton; for an unrecorded one it
     /// simply carries no record to assert anything (see [`recorded`](Self::recorded)).
     pub group: Option<String>,
+    /// The joined record's author; absent for an unrecorded marker, whose author nobody stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// The joined record's note, the delivery's "why" for this one change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// The whole marker span, delimiters included (the click / decision target).
     pub full: Span,
     /// The kind and its inner-segment spans.
@@ -259,6 +265,8 @@ fn parse_changes_with_records(
             id: identity.id,
             recorded: identity.recorded,
             group: identity.group,
+            author: identity.author,
+            note: identity.note,
             full: span(&m.full),
             kind: match &m.kind {
                 MarkupKind::Insertion { text } => ChangeKind::Insertion { text: span(text) },
@@ -278,6 +286,8 @@ struct Identity {
     id: String,
     recorded: bool,
     group: Option<String>,
+    author: Option<String>,
+    note: Option<String>,
 }
 
 /// Resolve every marker's identity: the joined record's durable `chg-` id and group where the
@@ -314,6 +324,8 @@ fn identities(
                     id: record.id.clone(),
                     recorded: true,
                     group: record.group.clone(),
+                    author: Some(record.author.clone()),
+                    note: record.note.clone(),
                 }
             }
             None => Identity {
@@ -321,9 +333,148 @@ fn identities(
                 id: format!("snap:{doc_name}:{}:{ordinal}", generation.as_str()),
                 recorded: false,
                 group: None,
+                author: None,
+                note: None,
             },
         })
         .collect()
+}
+
+/// Where one of the editor's changes sits in its buffer: the UTF-16 span, in the buffer's
+/// LF-joined text, of the marker's first inner segment. The inner span, because text typed against
+/// the outside of a marker leaves it exact.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ChangePosition {
+    pub id: String,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// What the editor knows about the changes in the buffer it is saving. It follows every change
+/// through every edit, which the saved text alone cannot: a marker typed by hand can read exactly
+/// like one that was decided.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BufferChanges {
+    /// The changes still pending in the buffer.
+    #[serde(default)]
+    pub live: Vec<ChangePosition>,
+    /// The changes the buffer has accepted or rejected.
+    #[serde(default)]
+    pub decided: Vec<String>,
+}
+
+/// After a save of `content` that wrote `revision`, moves each live change's record to where its
+/// marker now is, so [`join`] still finds it after a reopen (J1: "change remains attributed"). A
+/// decided change's record is left naming no text, so a marker typed later never takes it; undoing
+/// the decision brings the change back to `live` and re-anchors it.
+///
+/// A failure is logged, never returned: the document's bytes have already landed.
+pub fn keep_change_records(
+    root: &str,
+    path: &str,
+    content: &str,
+    revision: &str,
+    changes: &BufferChanges,
+) {
+    let root_path = Path::new(root);
+    let Ok(confined) = confine(root_path, path) else {
+        return;
+    };
+    let Ok(saved) = std::fs::read_to_string(&confined) else {
+        return;
+    };
+    // A later write (an agent's delivery) is not the text these positions describe.
+    if Revision::of(&saved).as_str() != revision {
+        return;
+    }
+    let Ok(key) = identity_relative(root_path, &confined) else {
+        return;
+    };
+    let store = SidecarStore::new(root);
+    let Ok(Some(doc_id)) = store.doc_id_for_path(&key) else {
+        return;
+    };
+    let records = match change_records(&store, doc_id) {
+        Ok(records) => records,
+        Err(error) => {
+            eprintln!("Emend could not read a saved document's change records: {error:?}");
+            return;
+        }
+    };
+    let moved = moved_records(&records, content, &saved, changes);
+    if let Err(error) = store.append_change_records(doc_id, &moved) {
+        eprintln!("Emend could not keep a change's record with its saved text: {error}");
+    }
+}
+
+/// The records [`keep_change_records`] has to rewrite.
+fn moved_records(
+    records: &[ChangeRecord],
+    content: &str,
+    saved: &str,
+    changes: &BufferChanges,
+) -> Vec<ChangeRecord> {
+    // The editor measured its positions with every line joined by LF.
+    let buffer = content.replace("\r\n", "\n");
+    let inner: Vec<Range<usize>> = parse(&buffer)
+        .iter()
+        .map(|markup| segments(&markup.kind).swap_remove(0))
+        .collect();
+    let convert = Utf16Offsets::new(
+        &buffer,
+        inner
+            .iter()
+            .flat_map(|span| [span.start, span.end])
+            .collect(),
+    );
+    let ordinal_at: HashMap<(usize, usize), usize> = inner
+        .iter()
+        .enumerate()
+        .map(|(ordinal, span)| ((convert.at(span.start), convert.at(span.end)), ordinal))
+        .collect();
+    let saved_markups = parse(saved);
+
+    let by_id: HashMap<&str, &ChangeRecord> = records
+        .iter()
+        .map(|record| (record.id.as_str(), record))
+        .collect();
+    let document = Document::new(saved.to_string());
+    let now = now_millis();
+    let rewrite = |record: &ChangeRecord, anchor: Anchor| ChangeRecord {
+        anchor,
+        updated_at: now,
+        ..record.clone()
+    };
+    let mut moved = Vec::new();
+    // Ordinals only correspond while both texts hold the same markers.
+    if inner.len() == saved_markups.len() {
+        for position in &changes.live {
+            let (Some(record), Some(&ordinal)) = (
+                by_id.get(position.id.as_str()),
+                ordinal_at.get(&(position.from, position.to)),
+            ) else {
+                continue;
+            };
+            let span = &saved_markups[ordinal].full;
+            if record.anchor.offset != span.start
+                || record.anchor.text_snapshot != saved[span.clone()]
+            {
+                let anchor = Anchor::new(&document, span.start, span.len());
+                moved.push(rewrite(record, anchor));
+            }
+        }
+    }
+    for id in &changes.decided {
+        let Some(record) = by_id.get(id.as_str()) else {
+            continue;
+        };
+        if !record.anchor.text_snapshot.is_empty()
+            && !changes.live.iter().any(|position| position.id == *id)
+        {
+            moved.push(rewrite(record, Anchor::new(&document, 0, 0)));
+        }
+    }
+    moved
 }
 
 /// `doc`'s TD-4 record set, through the existing `docs.json` → `fold_changes` path.
@@ -602,6 +753,27 @@ mod join_tests {
             "snap:{doc}:{}:{ordinal}",
             textops::Revision::of(content).as_str()
         )
+    }
+
+    #[test]
+    fn a_recorded_change_carries_its_records_author_and_note() {
+        let content = "Hi {++there++}!";
+        let (_dir, doc) = project(content);
+        let mut noted = record_for("chg-abc", content, "{++there++}");
+        noted.author = "Priya".to_string();
+        noted.note = Some("warmer greeting".to_string());
+        store(&doc, &[noted]);
+
+        let c = parse_doc(doc, content);
+        assert_eq!(c[0].author.as_deref(), Some("Priya"));
+        assert_eq!(c[0].note.as_deref(), Some("warmer greeting"));
+    }
+
+    #[test]
+    fn an_unrecorded_change_carries_no_author_and_no_note() {
+        let c = parse_changes(None, "Hi {++there++}!".to_string()).unwrap();
+        assert_eq!(c[0].author, None);
+        assert_eq!(c[0].note, None);
     }
 
     #[test]

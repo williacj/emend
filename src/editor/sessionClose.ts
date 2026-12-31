@@ -16,7 +16,11 @@ export function composeProposedSession(
   return { tabs, activePath };
 }
 
-function normalized(tab: TabSnapshotPayload): Required<TabSnapshotPayload> {
+// `unsavedAttribution` is left as it is: absent (unknown) and present but empty (nothing attributed)
+// restore differently.
+function normalized(
+  tab: TabSnapshotPayload,
+): Required<Omit<TabSnapshotPayload, "unsavedAttribution">> & TabSnapshotPayload {
   return {
     ...tab,
     docId: tab.docId ?? "",

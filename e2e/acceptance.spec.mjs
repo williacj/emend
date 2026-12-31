@@ -2071,6 +2071,58 @@ test.describe("P2a-2 walking skeleton", () => {
     await expect.poll(() => project.readSaved()).toBe(revised);
   });
 
+  // The disk poll can read the file before an autosave and answer after it. Those bytes are the
+  // ones the save replaced, not an outside edit, and must not stop later saves. The test holds one
+  // real read's answer until the save has been answered (test-plan §7b: transport cadence only).
+  test("a disk read answered after a later autosave does not stop the next save", async ({ page }) => {
+    await page.goto("/");
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+    await expect(editor).toContainText("Walking skeleton");
+
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    let answered;
+    const readTaken = new Promise((resolve) => { answered = resolve; });
+    let held = false;
+    await page.route("**/open_document", async (route) => {
+      if (held || route.request().method() !== "POST") return route.continue();
+      held = true;
+      const response = await route.fetch();
+      answered();
+      await released;
+      await route.fulfill({ response });
+    });
+    await readTaken;
+
+    // One page task and one frame, so an answer's handler and the render it causes have run.
+    const settle = () => page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
+    );
+    const finished = (command) => page.waitForEvent(
+      "requestfinished",
+      (request) => request.url().endsWith(command) && request.method() === "POST",
+    );
+
+    await editor.click();
+    await page.keyboard.press(`${mod}+a`);
+    const autosaved = finished("/save_document");
+    await page.keyboard.type("# Walking skeleton\n\n");
+    await autosaved;
+    await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\n");
+    await settle();
+
+    const lateAnswer = finished("/open_document");
+    release();
+    await lateAnswer;
+    await settle();
+
+    await page.keyboard.type("Saved after a late read.");
+    await page.keyboard.press(`${mod}+s`);
+
+    await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\nSaved after a late read.");
+  });
+
   test("file-backed rich text uses the bundled document-body typography (#2386)", async ({
     page,
   }) => {
@@ -4242,7 +4294,7 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     );
     await toolbar.getByRole("button", { name: "Rich text" }).click();
     await page.locator(".cm-redlineParagraph").click({ position: { x: 35, y: 10 } });
-    const popover = page.getByRole("dialog", { name: "Insertion: review change" });
+    const popover = page.getByRole("dialog", { name: "no author recorded · insertion: review change" });
     await expect(popover).toBeVisible();
     expect(
       await popover.evaluate((element) => {
@@ -7192,6 +7244,8 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     await expect(page.getByRole("tab", { name: /notes\.md/ })).toBeVisible();
     await expect(originalRow).toHaveAttribute("aria-current", "page");
     const editor = page.locator(".cm-content:visible");
+    // The tab opens before the document is read: removing the file then would fail the open.
+    await expect(editor).toContainText("Original disk bytes");
     project.removeFile();
     await rail.getByRole("button", { name: "Refresh project files" }).click();
     await expect(page.getByRole("button", { name: /Missing on disk: notes\.md/ })).toBeVisible();
@@ -7385,6 +7439,8 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     const rail = page.getByRole("complementary", { name: "Project files" });
     await rail.getByRole("treeitem", { name: "notes.md" }).click();
     await expect(page.getByRole("tab", { name: /notes\.md/ })).toBeVisible();
+    // The tab opens before the document is read: removing the file then would fail the open.
+    await expect(page.locator(".cm-content:visible")).toContainText("Reviewer boundary");
     project.removeFile();
     await rail.getByRole("button", { name: "Refresh project files" }).click();
 
@@ -8364,4 +8420,155 @@ test("J7 script approval reuses changed arguments through the real callback (#23
     await driver.close();
     await project.cleanup(page);
   }
+});
+
+test.describe("FR-ED-4 who made a change survives editing and a restart (#327)", () => {
+  /** @type {ReturnType<typeof createFixtureProject>} */
+  let project;
+
+  test.afterEach(async ({ page }) => {
+    await project.cleanup(page);
+  });
+
+  const content = "Alpha one.\n\nOmega two.\n";
+
+  // A delivery, then typing inside the change and in the plain text just before it, unsaved.
+  async function deliverAndEdit(page) {
+    project = createFixtureProject(content);
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    await proposeChanges(project.root, project.path, content, [
+      { range: { offset: content.indexOf(" one"), length: 0 }, replacement: " bigger", note: "size" },
+    ], "Sized it.");
+    await expect(page.locator(".cm-redlineInsert")).toHaveText(" bigger");
+    // By keyboard, so no popover takes the keys: the plain text first, then into the insertion.
+    await page.getByText("Omega two.").click();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Home");
+    await page.keyboard.type("Yes. ");
+    for (let step = 0; step < "Alpha bi".length; step += 1) await page.keyboard.press("ArrowRight");
+    await page.keyboard.type("very");
+    await expect(page.locator(".cm-redlineInsert")).toContainText("very");
+  }
+
+  async function restartAndExpectAttribution(page) {
+    await page.reload();
+    const change = page.locator(".cm-content:visible .cm-redlineInsert");
+    await expect(change).toContainText("very");
+    await change.click();
+    await expect(page.getByRole("dialog", { name: "Agent · insertion: review change" }))
+      .toContainText('why: "size"');
+  }
+
+  // The unsaved text the session holds for the document; null once the session records it as saved.
+  function sessionUnsaved() {
+    const session = JSON.parse(readFileSync(join(project.root, ".emend", "tab-session.json"), "utf8"));
+    return session.tabs.find((tab) => tab.path === project.path)?.unsaved_content ?? null;
+  }
+
+  test("a change edited inside and beside, then saved, keeps its author and note after a restart", async ({ page }) => {
+    await deliverAndEdit(page);
+    await expect.poll(sessionUnsaved).not.toBeNull();
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toMatch(/^Yes\. Alpha.*very/);
+    // The session follows the file. A restart between the two would restore the older unsaved text.
+    await expect.poll(sessionUnsaved).toBeNull();
+
+    await restartAndExpectAttribution(page);
+  });
+
+  test("a change edited inside and beside and not yet saved keeps its author and note after a restart", async ({ page }) => {
+    await deliverAndEdit(page);
+    const delivered = project.readSaved();
+    // Opening another tab and coming back checkpoints the unsaved buffer.
+    writeFileSync(join(project.root, "other.md"), "Other.\n");
+    await openDocument(page, project, "other.md");
+    await page.getByRole("tab", { name: project.path, exact: false }).click();
+    const sessionPath = join(project.root, ".emend", "tab-session.json");
+    await expect.poll(() => readFileSync(sessionPath, "utf8")).toMatch(/Yes\. Alpha.*very.*unsaved_attribution/s);
+    expect(project.readSaved()).toBe(delivered);
+
+    await restartAndExpectAttribution(page);
+  });
+
+  // Accepts the recorded insertion without saving, types an identical marker, then restarts.
+  // `typed` replaces the whole buffer; where it equals the saved text the tab reads as clean.
+  const delivered = "Alpha{++ bigger++} one.\n";
+  async function acceptTypeTwinAndRestart(page, typed = "Typed {++ bigger++}\n") {
+    const original = "Alpha one.\n";
+    project = createFixtureProject(original);
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    await proposeChanges(project.root, project.path, original, [
+      { range: { offset: original.indexOf(" one"), length: 0 }, replacement: " bigger", note: "size" },
+    ], "Sized it.");
+    await expect(page.locator(".cm-redlineInsert")).toHaveText(" bigger");
+    await page.locator(".cm-redlineInsert").click();
+    await page.getByRole("dialog").getByRole("button", { name: "✓ Accept" }).click();
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.type(typed);
+    writeFileSync(join(project.root, "other.md"), "Other.\n");
+    await openDocument(page, project, "other.md");
+    await page.getByRole("tab", { name: project.path, exact: false }).click();
+    const sessionPath = join(project.root, ".emend", "tab-session.json");
+    await expect.poll(() => {
+      const session = JSON.parse(readFileSync(sessionPath, "utf8"));
+      const tab = session.tabs.find((candidate) => candidate.path === project.path);
+      return { tabs: session.tabs.length, unsaved: tab?.unsaved_content ?? null };
+    }).toEqual({ tabs: 2, unsaved: typed === delivered ? null : typed });
+    expect(project.readSaved()).toBe(delivered);
+    await page.reload();
+    await page.getByRole("button", { name: "Rich text", exact: true }).click();
+  }
+
+  async function expectUnrecorded(page) {
+    await page.locator(".cm-content:visible .cm-redlineInsert").click();
+    const dialog = page.getByRole("dialog", { name: "no author recorded · insertion: review change" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).not.toContainText("why:");
+  }
+
+  test("a marker typed like an accepted change stays unrecorded after a restart with it unsaved", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page);
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed like an accepted change stays unrecorded once saved after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page);
+    await expect(page.locator(".cm-content:visible .cm-redlineInsert")).toBeVisible();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe("Typed {++ bigger++}\n");
+    await expect.poll(sessionUnsaved).toBeNull();
+    await page.reload();
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed back to the saved text stays unrecorded after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page, delivered);
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed back to the saved text stays unrecorded once saved after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page, delivered);
+    await expectUnrecorded(page);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.type("More.");
+    await expect.poll(sessionUnsaved).not.toBeNull();
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe(`${delivered}More.`);
+    await expect.poll(sessionUnsaved).toBeNull();
+    await page.reload();
+    await page.getByRole("button", { name: "Rich text", exact: true }).click();
+    await expectUnrecorded(page);
+  });
 });

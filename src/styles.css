@@ -5920,6 +5920,13 @@ button.comment-thread-card__anchor--withdrawn {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
 }
 
+.redline-popover__heading {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-muted);
+}
+
 .redline-popover__diff {
   font-family: var(--font-mono, ui-monospace, monospace);
   margin-bottom: 6px;
@@ -5937,6 +5944,10 @@ button.comment-thread-card__anchor--withdrawn {
 
 .redline-popover__note {
   margin: 4px 0 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--color-border);
+  font-size: 12px;
+  color: var(--color-muted);
 }
 
 /* The `QuoteAffordance` + `CommentTrigger` pair (#259, P2b-7) share this wrapper rather than each
