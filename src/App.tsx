@@ -939,6 +939,11 @@ function AuthorWorkspace({
     if (root) await openProjectRoot(root);
   }
 
+  async function handleOpenRecent(root: string) {
+    beginAppStatusRequest();
+    await openProjectRoot(root);
+  }
+
   // Optimistic seed for `hasOpenTabs` (P2b-6b): a new `request` — whether non-null (a tab is about
   // to open/focus) or null (a fresh project with nothing to restore) — is applied immediately so
   // the layout doesn't flash workshop-mode-without-a-placeholder for the one render between
@@ -1504,6 +1509,7 @@ function AuthorWorkspace({
         {statusRegion}
         <WelcomeScreen
           onOpenFolder={handleOpenFolder}
+          onOpenRecent={handleOpenRecent}
           onClaimStatusRegion={claimStatusRegion}
           providerStatuses={providerStatuses}
           platform={platform}

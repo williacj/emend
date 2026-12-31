@@ -31,6 +31,7 @@ use crate::project_files::{
 };
 use crate::store::lock as store_lock;
 use crate::store::lock::ProjectLockGuard;
+use crate::store::recent_projects;
 
 /// A command-level error (§3.1 typed errors).
 #[derive(Debug, Serialize)]
@@ -45,6 +46,55 @@ pub enum CommandError {
     /// Closing the project would tear down the active run's MCP server and watchdog mid-turn,
     /// leaving the child alive without its D21 delivery/enforcement boundary.
     RunActive(String),
+    /// The stored recent-projects list cannot be read, which is not the same as it being empty.
+    RecentUnavailable(String),
+}
+
+/// One row of the welcome screen's `Recent` list (J8 Screen 1).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentProject {
+    /// What choosing the row asks TD-20 to open.
+    pub root: String,
+    /// The folder's location as shown, with the home folder written `~`.
+    pub location: String,
+    /// When it was last opened, in milliseconds since the Unix epoch.
+    pub opened_at_ms: i64,
+}
+
+/// The `Recent` list, most recently opened first. A folder that no longer exists is still listed:
+/// J9 says so only when it is chosen.
+pub fn list_recent_projects_on(
+    app_local_data_dir: &std::path::Path,
+    home: Option<&std::path::Path>,
+) -> Result<Vec<RecentProject>, CommandError> {
+    let entries = recent_projects::load(app_local_data_dir).map_err(|error| {
+        eprintln!("Emend could not read the recent list: {error}");
+        CommandError::RecentUnavailable(error.to_string())
+    })?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| {
+            let location = match home.and_then(|home| entry.root.strip_prefix(home).ok()) {
+                Some(within) => std::path::Path::new("~").join(within),
+                None => entry.root.clone(),
+            };
+            RecentProject {
+                root: entry.root.to_string_lossy().into_owned(),
+                location: location.to_string_lossy().into_owned(),
+                opened_at_ms: entry.opened_at_ms,
+            }
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn list_recent_projects(app: AppHandle) -> Result<Vec<RecentProject>, CommandError> {
+    let data = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| CommandError::RecentUnavailable(error.to_string()))?;
+    list_recent_projects_on(&data, app.path().home_dir().ok().as_deref())
 }
 
 /// The channel [`TauriProjectFilesEmitter`] pushes every automatic project-files refresh transition
@@ -384,6 +434,48 @@ mod tests {
     use crate::agent::session::{AgentSession, SessionError};
     use crate::store::lock::{self, LockOutcome, LockOwner};
     use std::path::Path;
+
+    #[test]
+    fn recent_entries_carry_each_folders_location_with_the_home_folder_abbreviated() {
+        let data = tempfile::TempDir::new().unwrap();
+        let home = data.path().join("home");
+        let inside = home.join("work").join("notes");
+        // A sibling that only shares the home folder's spelling is not inside it.
+        let outside = data.path().join("home-backup");
+        for (at, root) in [(1, &inside), (2, &outside)] {
+            crate::store::recent_projects::record(data.path(), root, at).unwrap();
+        }
+
+        let entries = list_recent_projects_on(data.path(), Some(&home)).unwrap();
+
+        let separator = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            entries,
+            [
+                RecentProject {
+                    root: outside.to_string_lossy().into_owned(),
+                    location: outside.to_string_lossy().into_owned(),
+                    opened_at_ms: 2,
+                },
+                RecentProject {
+                    root: inside.to_string_lossy().into_owned(),
+                    location: format!("~{separator}work{separator}notes"),
+                    opened_at_ms: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unreadable_recent_list_is_reported_rather_than_read_as_empty() {
+        let data = tempfile::TempDir::new().unwrap();
+        std::fs::write(data.path().join("recent-projects.json"), "{ torn").unwrap();
+
+        assert!(matches!(
+            list_recent_projects_on(data.path(), None),
+            Err(CommandError::RecentUnavailable(_))
+        ));
+    }
 
     fn idle_queue() -> RunQueue {
         RunQueue::new(

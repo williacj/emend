@@ -671,7 +671,7 @@ test.describe("D5 existing welcome composition", () => {
     await page.goto("/");
     const welcome = page.locator(".welcome-screen");
     await expect(welcome).toBeVisible();
-    await expect(welcome).toHaveCSS("max-width", "520px");
+    await expect(welcome).toHaveCSS("max-width", "560px");
     const heading = welcome.getByRole("heading", { name: "Welcome to Emend" });
     await expect(heading).toHaveCSS("font-family", /Source Serif 4/);
     await expect(heading).toHaveCSS("font-size", "27px");
@@ -709,8 +709,11 @@ test.describe("D5 existing welcome composition", () => {
       const parent = element.parentElement?.getBoundingClientRect();
       return { width: rect.width, left: rect.left, parentWidth: parent?.width ?? 0 };
     });
-    expect(geometry.width).toBe(520);
+    // The screen is as wide as the Recent column (mock 23a); the rest keeps its 520px.
+    expect(geometry.width).toBe(560);
     expect(Math.abs(geometry.left - (geometry.parentWidth - geometry.width) / 2)).toBeLessThan(3);
+    await expect(welcome.getByRole("region", { name: "Recent projects" })).toHaveCSS("width", "560px");
+    await expect(welcome.getByRole("region", { name: "Writing partners" })).toHaveCSS("width", "520px");
   }
 
   test("Windows welcome uses the warm 520px entry composition", async ({ page }) => {
@@ -718,6 +721,62 @@ test.describe("D5 existing welcome composition", () => {
   });
   test("macOS welcome uses the warm 520px entry composition", async ({ page }) => {
     await checkWelcome(page, "mac", "MacIntel");
+  });
+});
+
+test.describe("J8 welcome Recent list", () => {
+  /** @type {ReturnType<typeof createFixtureProject>[]} */
+  let projects;
+
+  test.beforeEach(() => {
+    projects = [createFixtureProject("# Older\n"), createFixtureProject("# Newer\n")];
+  });
+
+  test.afterEach(async ({ page }) => {
+    for (const project of projects) await project.cleanup(page);
+  });
+
+  test("opened projects are listed newest first on a later welcome screen and open by keyboard", async ({ page }) => {
+    const [older, newer] = projects;
+    await page.goto("/");
+    const open = page.getByRole("button", { name: "Open a folder…" });
+    for (const project of [older, newer]) {
+      await expect(open).toBeVisible();
+      await page.evaluate((root) => window.__EMEND_E2E__?.openProjectFolder(root), project.root);
+      await expect(open).toBeHidden();
+      await post("close_project", {});
+      await page.reload();
+    }
+
+    const rows = page.getByRole("region", { name: "Recent projects" }).getByRole("button");
+    await expect(rows.nth(0)).toContainText(newer.root);
+    await expect(rows.nth(1)).toContainText(older.root);
+    await expect(rows.nth(0)).toContainText("Today");
+    await expect(rows.nth(0)).toHaveCSS("font-size", "12.5px");
+    await expect(rows.nth(0).locator(".welcome-screen__recent-location")).toHaveCSS("color", "rgb(107, 102, 92)");
+    // Mock 23b gives the folder name its own ink in each theme.
+    const name = rows.nth(0).locator(".welcome-screen__recent-name");
+    await expect(name).toHaveCSS("color", "rgb(51, 48, 42)");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(name).toHaveCSS("color", "rgb(230, 231, 234)");
+    await page.emulateMedia({ colorScheme: "light" });
+
+    // Tab reaches the first row from the button above it, so the focus is a keyboard focus.
+    await open.focus();
+    await page.keyboard.press("Tab");
+    await expect(rows.nth(0)).toBeFocused();
+    await expect(rows.nth(0)).toHaveCSS("outline", "rgb(79, 70, 229) solid 2px");
+    await expect(rows.nth(0)).toHaveCSS("outline-offset", "-2px");
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(1)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(rows.nth(0)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+
+    await expect(open).toBeHidden();
+    // Windows names an open project by its `\\?\` spelling.
+    await expect.poll(() => post("current_project", {})).toContain(older.root);
   });
 });
 
