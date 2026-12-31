@@ -56,7 +56,7 @@ pub struct TabSnapshotPayload {
     /// Decisions the tab's buffer had not saved (FR-CMT-7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved_decisions: Vec<UnsavedDecisionPayload>,
-    /// Who made the changes in the unsaved content (FR-ED-4).
+    /// Who made the changes in the tab's buffer (FR-ED-4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsaved_attribution: Option<UnsavedAttribution>,
 }
@@ -743,6 +743,7 @@ mod tests {
             now: None,
         }];
         session.tabs[0].unsaved_attribution = Some(UnsavedAttribution {
+            digest: "9:abc".into(),
             changes: vec![crate::store::tab_session::UnsavedChange {
                 id: "chg-1".into(),
                 from: 3,

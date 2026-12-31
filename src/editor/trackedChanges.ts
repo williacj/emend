@@ -492,8 +492,27 @@ export function changesOf(view: EditorView | null, content: string): BufferChang
   return bufferChanges(view.state);
 }
 
-/** What an unsaved buffer knows about its changes (FR-ED-4), for hot exit; `undefined` before a
- * parse has seeded it. */
+/** Names a buffer's text (length and 32-bit FNV-1a over its UTF-16 units), so positions taken from
+ * one text are never read against another. */
+function textDigest(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`;
+}
+
+/** `held`, if `state` holds the text it was taken from. */
+export function attributionFor(
+  state: EditorState,
+  held: UnsavedAttribution | undefined,
+): UnsavedAttribution | null {
+  return held && held.digest === textDigest(serializeDocumentState(state)) ? held : null;
+}
+
+/** What a buffer knows about its changes (FR-ED-4), for hot exit; `undefined` before a parse has
+ * seeded it, or where it has nothing to say. It can differ from what the records say even where the
+ * text matches the saved file. */
 export function unsavedAttribution(state: EditorState): UnsavedAttribution | undefined {
   const decided = state.field(decidedChangesField, false);
   if (!decided) return undefined;
@@ -507,10 +526,13 @@ export function unsavedAttribution(state: EditorState): UnsavedAttribution | und
     author: change.author!,
     note: change.note ?? null,
   }));
-  return { changes, decided };
+  const text = serializeDocumentState(state);
+  // With no change, decision or marker, there is nothing a record could be wrongly given to.
+  if (changes.length === 0 && decided.length === 0 && !/\{(\+\+|--|~~)/.test(text)) return undefined;
+  return { digest: textDigest(text), changes, decided };
 }
 
-/** A parse of a restored unsaved buffer, with each change attributed as that buffer had it. The
+/** A parse of a restored buffer, with each change attributed as that buffer had it. The
  * parse alone joins records to the saved text, so it misses a change edited since, and can give a
  * record to a marker that now reads like its change. */
 export function restoreUnsavedChanges(

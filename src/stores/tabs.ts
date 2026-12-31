@@ -539,8 +539,8 @@ export function toSessionPayload(
           : t.dirty || isRecoveredTab(t)
             ? content
             : null;
-      const unsavedAttribution =
-        unsavedContent === null ? undefined : unsavedAttributionOf(t.path);
+      // Clean tabs too: a buffer typed back to the saved text can attribute it differently.
+      const unsavedAttribution = unsavedAttributionOf(t.path);
       return {
         path: t.path,
         ...(isRecoveredTab(t) && t.docId ? { docId: t.docId } : {}),

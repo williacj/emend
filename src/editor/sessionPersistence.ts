@@ -21,9 +21,11 @@ export interface UnsavedChange {
   note: string | null;
 }
 
-/** Mirrors `store::tab_session::UnsavedAttribution`: what an unsaved buffer knows about its
- * changes. A marker it does not list is unrecorded, whatever the records say about the saved text. */
+/** Mirrors `store::tab_session::UnsavedAttribution`: what a tab's buffer knows about its changes. A
+ * marker it does not list is unrecorded, whatever the records say about the saved text. */
 export interface UnsavedAttribution {
+  /** Names the text the positions were taken from. */
+  digest: string;
   changes: UnsavedChange[];
   decided: string[];
 }
@@ -42,7 +44,7 @@ export interface TabSnapshotPayload {
   lossNoticeCollapsed?: boolean;
   /** Decisions the buffer had not saved, so discarding it after a restart can take them back. */
   unsavedDecisions?: UnsavedDecisionPayload[];
-  /** Who made the changes in `unsavedContent`; absent where the buffer could not say. */
+  /** Who made the changes in the tab's buffer; absent where the buffer could not say. */
   unsavedAttribution?: UnsavedAttribution;
 }
 

@@ -55,6 +55,7 @@ import {
   redlineExtensions,
   restoreUnsavedChanges,
   unsavedAttribution,
+  attributionFor,
 } from "./trackedChanges";
 import type { UnsavedAttribution } from "./sessionPersistence";
 import {
@@ -127,13 +128,13 @@ export interface DocumentSurfaceMountOptions {
   };
   /** Reports canonical parse failures without converting unavailable truth into an empty parse. */
   onParseError?: (error: unknown) => void;
-  /** Who made the changes in an unsaved `content` carried over from another buffer. */
+  /** Who made the changes, as another buffer had it; applies only if it described `content`. */
   restoredAttribution?: UnsavedAttribution;
 }
 
 export interface DocumentSurfaceHandle {
   mount(options: DocumentSurfaceMountOptions): EditorView;
-  /** The attribution to carry with this buffer's unsaved content; `undefined` while unknown. */
+  /** The attribution to carry with this buffer; `undefined` while unknown. */
   unsavedAttribution(): UnsavedAttribution | undefined;
   destroy(): void;
   view(): EditorView | null;
@@ -635,7 +636,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
             parent: hostRef.current,
           });
           viewRef.current = view;
-          restoredAttributionRef.current = options.restoredAttribution ?? null;
+          restoredAttributionRef.current = attributionFor(view.state, options.restoredAttribution);
           const parsePolicy = {
             document: options.parseDocument,
             generation: options.parseGeneration,

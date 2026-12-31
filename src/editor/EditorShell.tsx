@@ -109,7 +109,7 @@ export interface EditorShellProps {
    * loaded text, clean) when absent or equal to the loaded text.
    */
   initialContent?: string;
-  /** Who made the changes pending in `initialContent`, when it differs from disk. */
+  /** Who made the changes pending in the restored buffer, whether or not it differs from disk. */
   initialAttribution?: UnsavedAttribution;
   /**
    * Autosave debounce interval in ms (FR-ED-2). Injectable so the D23 e2e hook can pause autosave
@@ -1314,7 +1314,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           revealMarkupAtCursor: revealMarkupAtCursorRef.current,
           parseDocument: { root, path },
           parseGeneration: displayContent === content ? revision : null,
-          restoredAttribution: displayContent === content ? undefined : initialAttribution,
+          restoredAttribution: initialAttribution,
           keyBindings: [
             // Key spec comes from `editor/keymap.ts` (P2b-9b, #362) — the single place this
             // app's Cmd/Ctrl bindings are defined.

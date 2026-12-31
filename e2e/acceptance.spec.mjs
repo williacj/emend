@@ -8324,7 +8324,9 @@ test.describe("FR-ED-4 who made a change survives editing and a restart (#327)",
   });
 
   // Accepts the recorded insertion without saving, types an identical marker, then restarts.
-  async function acceptTypeTwinAndRestart(page) {
+  // `typed` replaces the whole buffer; where it equals the saved text the tab reads as clean.
+  const delivered = "Alpha{++ bigger++} one.\n";
+  async function acceptTypeTwinAndRestart(page, typed = "Typed {++ bigger++}\n") {
     const original = "Alpha one.\n";
     project = createFixtureProject(original);
     await page.goto("/");
@@ -8339,13 +8341,17 @@ test.describe("FR-ED-4 who made a change survives editing and a restart (#327)",
     await page.getByRole("button", { name: "Markdown", exact: true }).click();
     await visibleEditor(page).click();
     await page.keyboard.press(`${mod}+a`);
-    await page.keyboard.type("Typed {++ bigger++}\n");
+    await page.keyboard.type(typed);
     writeFileSync(join(project.root, "other.md"), "Other.\n");
     await openDocument(page, project, "other.md");
     await page.getByRole("tab", { name: project.path, exact: false }).click();
     const sessionPath = join(project.root, ".emend", "tab-session.json");
-    await expect.poll(() => readFileSync(sessionPath, "utf8")).toContain("Typed {++ bigger++}");
-    expect(project.readSaved()).toBe("Alpha{++ bigger++} one.\n");
+    await expect.poll(() => {
+      const session = JSON.parse(readFileSync(sessionPath, "utf8"));
+      const tab = session.tabs.find((candidate) => candidate.path === project.path);
+      return { tabs: session.tabs.length, unsaved: tab?.unsaved_content ?? null };
+    }).toEqual({ tabs: 2, unsaved: typed === delivered ? null : typed });
+    expect(project.readSaved()).toBe(delivered);
     await page.reload();
     await page.getByRole("button", { name: "Rich text", exact: true }).click();
   }
@@ -8369,6 +8375,27 @@ test.describe("FR-ED-4 who made a change survives editing and a restart (#327)",
     await page.keyboard.press(`${mod}+s`);
     await expect.poll(() => project.readSaved()).toBe("Typed {++ bigger++}\n");
     await page.reload();
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed back to the saved text stays unrecorded after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page, delivered);
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed back to the saved text stays unrecorded once saved after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page, delivered);
+    await expectUnrecorded(page);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.type("More.");
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe(`${delivered}More.`);
+    await page.reload();
+    await page.getByRole("button", { name: "Rich text", exact: true }).click();
     await expectUnrecorded(page);
   });
 });

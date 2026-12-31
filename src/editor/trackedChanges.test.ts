@@ -25,6 +25,7 @@ import {
   bufferChanges,
   restoreUnsavedChanges,
   unsavedAttribution,
+  attributionFor,
   type ParsedChange,
 } from "./trackedChanges";
 import { setDisplayMode, setSourceView, viewModeField } from "./viewMode";
@@ -755,7 +756,7 @@ describe("what a buffer says about its changes (#327)", () => {
     decideChange(view, "chg-1", "accept");
     decideChange(view, "chg-2", "reject");
     const held = unsavedAttribution(view.state)!;
-    expect(held).toEqual({ changes: [], decided: ["chg-1", "chg-2"] });
+    expect(held).toMatchObject({ changes: [], decided: ["chg-1", "chg-2"] });
 
     // The parse of the restored buffer joins the still-saved record to the typed twin.
     const [first] = attributed();
@@ -764,6 +765,15 @@ describe("what a buffer says about its changes (#327)", () => {
     const again = viewWith(doc, []);
     again.dispatch({ effects: seedTrackedChanges.of({ changes: restored, decided: held.decided }) });
     expect(bufferChanges(again.state)!.decided).toEqual(["chg-1", "chg-2"]);
+  });
+
+  it("applies carried attribution only to the text it was taken from", () => {
+    const view = viewWith(doc, attributed());
+    const held = unsavedAttribution(view.state)!;
+    expect(attributionFor(viewWith(doc, []).state, held)).toBe(held);
+    expect(attributionFor(viewWith(`x${doc}`, []).state, held)).toBeNull();
+    expect(attributionFor(viewWith(doc.replace("so", "os"), []).state, held)).toBeNull();
+    expect(attributionFor(view.state, undefined)).toBeNull();
   });
 
   it("cannot say who made what until a parse has seeded the buffer", () => {

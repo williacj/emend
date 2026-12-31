@@ -710,7 +710,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
   const pendingSessionRestoreRequest = useRef<number | null>(null);
   const restoredContentRef = useRef(restoredContent);
   restoredContentRef.current = restoredContent;
-  // Who made the changes in each `restoredContent` buffer, seeded into the editor that mounts it.
+  // Who made the changes in each restored or carried buffer, seeded into the editor that mounts it.
   const restoredAttributionRef = useRef(new Map<string, UnsavedAttribution>());
   const editorHandles = useRef(new Map<string, EditorShellHandle>());
   const refCallbacks = useRef(new Map<string, (handle: EditorShellHandle | null) => void>());
@@ -1740,6 +1740,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     refCallbacks.current.delete(path);
     paneMounts.current.delete(path);
     bufferDecisions.current.delete(path);
+    restoredAttributionRef.current.delete(path);
     // Drop the closed tab's tracked parse generation too (symmetric with the handle/ref cleanup) —
     // a reopened tab remounts and reseeds its own, so a lingering entry could only ever mislead.
     setGenerations(without(path));
