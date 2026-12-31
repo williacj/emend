@@ -1004,6 +1004,9 @@ export function TimelinePanel({
   const [activeFacetId, setActiveFacetId] = useState<string>(ALL_FACET_ID);
   const [scrollRequest, setScrollRequest] = useState<VirtualListScrollRequest | undefined>(undefined);
   const [threads, setThreads] = useState<CommentThread[]>(commentThreads ?? []);
+  // Counts every write of newer thread data into this panel, so that a re-read can tell its answer
+  // may be older than what is shown (#300).
+  const threadWritesRef = useRef(0);
   const [batchOutcomes, setBatchOutcomes] = useState<{
     root: string;
     path: string;
@@ -1315,6 +1318,7 @@ export function TimelinePanel({
   // survive the owner's next re-render — the owner passing the same array is not new information.
   useEffect(() => {
     if (!commentThreads) return;
+    threadWritesRef.current += 1;
     setThreads(commentThreads);
     // The second writer of this state, and it needs the same mutation-time ref write as
     // `handleThreadsChange` for the same reason: a conclusion racing this re-seed would otherwise
@@ -1356,6 +1360,7 @@ export function TimelinePanel({
   // own docs for why that matters beyond this one panel instance).
   const handleThreadsChange = useCallback(
     (updated: CommentThread[], deletedId?: string) => {
+      threadWritesRef.current += 1;
       const current = commentContextRef.current;
       if (current.documentKey !== documentKey) {
         // A card can answer after the panel has moved to another document. The list then only
@@ -1391,6 +1396,7 @@ export function TimelinePanel({
   // document, which is what keeps the card's state panel-owned across the unmount/remount cycle
   // virtualization puts every off-window row through.
   const handleInactiveThreadsChange = useCallback((card: CommentCardData, updated: CommentThread[]) => {
+    threadWritesRef.current += 1;
     setCards((prev) => foldCommentThreads(
       prev,
       updated,
@@ -1701,6 +1707,7 @@ export function TimelinePanel({
     for (const path of paths) {
       void loadCommentThreads(currentRoot, path).then((latest) => {
         if (cancelled) return;
+        threadWritesRef.current += 1;
         setCards((prev) =>
           foldCommentThreads(prev, latest, currentRoot, { kind: "path", path }, { mint: false }));
       }).catch(() => {});
@@ -1795,7 +1802,8 @@ export function TimelinePanel({
     [showLatestThreads],
   );
 
-  // A completed run's marks are already cleared on disk (#300), so the panel only re-reads. The
+  // A completed run's marks are already cleared on disk (#300), so the panel only re-reads. An
+  // answer overtaken by another write is read again, so it cannot undo that write on screen. The
   // guard is released once nothing is held any more, so an admission response that arrives late
   // and restores the old mark is re-read too. It stays set if the mark survived the re-read, which
   // would otherwise re-read forever.
@@ -1809,7 +1817,12 @@ export function TimelinePanel({
       void (async () => {
         let stillHeld = false;
         for (const document of heldDocuments) {
-          const latest = await loadCommentThreads(document.root, document.path);
+          let writesBefore: number;
+          let latest: CommentThread[];
+          do {
+            writesBefore = threadWritesRef.current;
+            latest = await loadCommentThreads(document.root, document.path);
+          } while (writesBefore !== threadWritesRef.current);
           stillHeld ||= latest.some((thread) => isHeldBy(thread, runId));
           showLatestThreads(document.root, document.path, latest);
         }

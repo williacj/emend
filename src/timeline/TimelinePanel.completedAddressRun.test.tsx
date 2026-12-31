@@ -2,7 +2,7 @@
 // ABOUTME: #300 — when an "Address with AI" run completes normally, the backend has cleared the
 // ABOUTME: run's pending mark, so TimelinePanel re-reads the threads it still shows as held. The
 // ABOUTME: backend half lives in `src-tauri/tests/address_run_completion.rs`.
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { thread } from "../comments/threadFixture";
 import type { CommentThread } from "../comments/types";
@@ -10,10 +10,12 @@ import type { RunStatus } from "./agentActivity";
 import { createCommentCard } from "./types";
 
 const loadCommentThreadsMock = vi.fn();
+const resolveCommentMock = vi.fn();
 const invokeMock = vi.fn();
 const listenMock = vi.fn();
 vi.mock("../comments/ipc", () => ({
   loadCommentThreads: (...args: unknown[]) => loadCommentThreadsMock(...args),
+  resolveComment: (...args: unknown[]) => resolveCommentMock(...args),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
@@ -33,11 +35,24 @@ function push(phase: RunStatus["phase"]) {
 
 const held = thread("a", { pending_run: "run-1", pending_run_started: true });
 const released = thread("a");
+const resolved = thread("a", { resolved: true });
+
+/** Holds the first re-read open, to answer as things stood before a Resolve; every later read sees
+ * the Resolve, as the backend's would. Returns the call that delivers the older answer. */
+function holdFirstReread() {
+  let finish!: (threads: CommentThread[]) => void;
+  loadCommentThreadsMock
+    .mockReturnValueOnce(new Promise<CommentThread[]>((resolve) => { finish = resolve; }))
+    .mockResolvedValue([resolved]);
+  return () => act(async () => { finish([released]); });
+}
 
 describe("timeline/TimelinePanel — a completed address run (#300)", () => {
   beforeEach(() => {
     loadCommentThreadsMock.mockReset();
     loadCommentThreadsMock.mockResolvedValue([released]);
+    resolveCommentMock.mockReset();
+    resolveCommentMock.mockResolvedValue([resolved]);
     invokeMock.mockReset();
     invokeMock.mockResolvedValue([]);
     listenMock.mockReset();
@@ -109,5 +124,60 @@ describe("timeline/TimelinePanel — a completed address run (#300)", () => {
     rerender(panel([{ ...held }]));
 
     await waitFor(() => expect(loadCommentThreadsMock).toHaveBeenCalledTimes(2));
+  });
+
+  async function resolveDuringReread() {
+    push({ phase: "completed", reply: null });
+    await waitFor(() => expect(loadCommentThreadsMock).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await screen.findByText("Resolved");
+  }
+
+  it("keeps a Resolve made while the completion re-read is in flight (#300)", async () => {
+    const deliverOlderAnswer = holdFirstReread();
+    const onCommentThreadsChange = vi.fn();
+    render(
+      <TimelinePanel
+        commentThreads={[held]}
+        commentPath="doc.md"
+        root="/project"
+        onCommentThreadsChange={onCommentThreadsChange}
+      />,
+    );
+    await resolveDuringReread();
+
+    await deliverOlderAnswer();
+
+    expect(screen.queryByText("Resolved")).not.toBeNull();
+    expect(onCommentThreadsChange).not.toHaveBeenCalledWith([released]);
+  });
+
+  it("keeps a newer list from the owner while the completion re-read is in flight (#300)", async () => {
+    const deliverOlderAnswer = holdFirstReread();
+    const panel = (threads: CommentThread[]) => (
+      <TimelinePanel commentThreads={threads} commentPath="doc.md" root="/project" />
+    );
+    const { rerender } = render(panel([held]));
+    push({ phase: "completed", reply: null });
+    await waitFor(() => expect(loadCommentThreadsMock).toHaveBeenCalledTimes(1));
+    rerender(panel([resolved]));
+    await screen.findByText("Resolved");
+
+    await deliverOlderAnswer();
+
+    expect(screen.queryByText("Resolved")).not.toBeNull();
+  });
+
+  it("keeps a Resolve made on an inactive document's card during the completion re-read (#300)", async () => {
+    const deliverOlderAnswer = holdFirstReread();
+    const card = createCommentCard("/project", "background.md", held, { id: "card-a" });
+    render(
+      <TimelinePanel initialCards={[card]} commentThreads={[]} commentPath="active.md" root="/project" />,
+    );
+    await resolveDuringReread();
+
+    await deliverOlderAnswer();
+
+    expect(screen.queryByText("Resolved")).not.toBeNull();
   });
 });
