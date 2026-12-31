@@ -1383,6 +1383,23 @@ fn a_new_document_takes_the_disks_folder_spelling_or_the_first_held_by_bytes() {
         let expected = format!("{recorded}/Deeper/New.md");
         assert_eq!(repo.changed(), statuses(&[(&expected, "A")]), "{folder}");
     }
+
+    // Every folder down to the document is held twice, each spelling with rules of its own. There
+    // are 2^24 ways to take one spelling per folder, too many to build.
+    let repo = Repo::with_literal_names();
+    let mut folder = String::new();
+    for _ in 0..24 {
+        repo.stage_only(&format!("{folder}D/.gitattributes"), "*.md text\n");
+        repo.stage_only(&format!("{folder}d/.gitattributes"), "*.md eol=lf\n");
+        folder.push_str("d/");
+    }
+    repo.git(&["commit", "--quiet", "-m", "nested folders"]);
+    let document = format!("{folder}New.md");
+    repo.write(&document, "new\n");
+
+    assert_committed(repo.checkpoint_under(CASELESS, ""));
+
+    assert_eq!(repo.changed(), statuses(&[(&document, "A")]));
 }
 
 #[test]
@@ -1440,6 +1457,30 @@ fn a_filter_in_either_spelling_of_a_committed_folder_defers() {
 
         assert!(!repo.holds_plain_text_of("docs/a.md"), "{filtered}");
     }
+}
+
+#[test]
+fn spellings_that_leave_too_many_ways_to_read_the_attributes_defer() {
+    let repo = Repo::with_literal_names();
+    let mut macros = String::new();
+    let mut folder = String::new();
+    // One spelling of each folder settles a macro of that folder's own without expanding it, and
+    // the other leaves it open, so no two of the 2^11 ways read what is above them alike.
+    for level in 0..11 {
+        macros.push_str(&format!("[attr]m{level} filter=emend-undefined\n"));
+        repo.stage_only(
+            &format!("{folder}D/.gitattributes"),
+            &format!("*.md !m{level}\n"),
+        );
+        repo.stage_only(&format!("{folder}d/.gitattributes"), "*.md text\n");
+        folder.push_str("d/");
+    }
+    repo.stage_only(".gitattributes", &macros);
+    repo.git(&["commit", "--quiet", "-m", "attributes"]);
+    repo.write(&format!("{folder}a.md"), "draft\n");
+
+    // No way gives a filter, but Emend stops reading them before it can tell.
+    repo.assert_defers_under(CASELESS, "", Deferral::ExternalFilter);
 }
 
 #[test]

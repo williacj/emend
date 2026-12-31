@@ -1,7 +1,7 @@
 // ABOUTME: Whether Git's attributes put an external filter on a path, as the working tree gives them
 // ABOUTME: and as a commit gives them (§3.2c (5)). Follows Git's own rules, which libgit2's do not.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,9 @@ const MACRO_PREFIX: &[u8] = b"[attr]";
 const FILTER: &[u8] = b"filter";
 const MAX_LINE: usize = 2048;
 const MAX_FILE: usize = 100 * 1024 * 1024;
+/// How many different ways of reading a commit's spellings are followed before giving up. It takes
+/// macros that lead to `filter`, assigned differently by two spellings, to have more than one.
+const MAX_WAYS: usize = 1024;
 /// The macro Git defines itself, which any file's definition replaces.
 const BUILT_IN: &[u8] = b"[attr]binary -diff -merge -text";
 
@@ -283,34 +286,36 @@ impl<'a> Attributes<'a> {
                 self.folders.insert((*folder).to_string(), sources);
             }
         }
-        // Each way of taking one of the commit's files per folder, then the working tree's.
-        let mut views: Vec<Vec<&Source>> = vec![Vec::new()];
-        for folder in &folders {
-            let committed = &self.folders[*folder].committed;
-            views = views
-                .iter()
-                .flat_map(|view| {
-                    committed.iter().map(move |source| {
-                        let mut view = view.clone();
-                        view.push(source);
-                        view
-                    })
-                })
-                .collect();
+        let read: Vec<&FolderSources> = folders
+            .iter()
+            .map(|folder| &self.folders[*folder])
+            .collect();
+        let working = read.iter().map(|folder| vec![&folder.working]).collect();
+        if self.gives_filter(path, &folders, working) {
+            return Ok(true);
         }
-        let working = folders.iter().map(|folder| &self.folders[*folder].working);
-        views.push(working.collect());
-        Ok(views.into_iter().any(|view| {
-            // Lowest rank first, each with the part of `path` its patterns are matched against.
-            let mut sources: Vec<(&Source, &str)> =
-                self.outside.iter().map(|source| (source, path)).collect();
-            sources.extend(folders.iter().zip(view).map(|(folder, source)| {
-                let below = path[folder.len()..].trim_start_matches('/');
-                (source, below)
-            }));
-            sources.push((&self.info, path));
-            gives_filter_a_value(&sources, path, self.rules.ignores_case)
+        // The root's file may define macros, so each of the commit's is read on its own.
+        Ok(read[0].committed.iter().any(|root| {
+            let deeper = read[1..]
+                .iter()
+                .map(|folder| folder.committed.iter().collect());
+            let committed = std::iter::once(vec![root]).chain(deeper).collect();
+            self.gives_filter(path, &folders, committed)
         }))
+    }
+
+    /// Whether `path` gets a `filter` value where each of `folders`, from the working directory
+    /// down, has one of the files `choices` gives it.
+    fn gives_filter(&self, path: &str, folders: &[&str], choices: Vec<Vec<&Source>>) -> bool {
+        // Lowest rank first.
+        let outside = self.outside.iter().map(|source| Level::of(source, path));
+        let mut levels: Vec<Level> = outside.collect();
+        levels.extend(folders.iter().zip(choices).map(|(folder, sources)| Level {
+            sources,
+            below: path[folder.len()..].trim_start_matches('/'),
+        }));
+        levels.push(Level::of(&self.info, path));
+        gives_filter_a_value(&levels, path, self.rules.ignores_case)
     }
 
     fn read_folder(&self, folder: &str) -> Result<FolderSources, CheckpointError> {
@@ -381,44 +386,116 @@ fn read_attributes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Resolves `filter` as Git does: from the highest rank down, the first assignment of each
+/// The files that may stand at one rank, and the part of the path their patterns match against.
+struct Level<'a> {
+    sources: Vec<&'a Source>,
+    below: &'a str,
+}
+
+impl<'a> Level<'a> {
+    fn of(source: &'a Source, below: &'a str) -> Level<'a> {
+        Level {
+            sources: vec![source],
+            below,
+        }
+    }
+}
+
+type Macros<'a> = HashMap<&'a [u8], &'a Assignments>;
+
+/// Whether any way of taking one file at each level gives `filter` a value, or there are too many
+/// ways to tell. Resolves as Git does: from the highest rank down, the first assignment of each
 /// attribute stands, and a macro that is set assigns its own attributes in its place.
-fn gives_filter_a_value(sources: &[(&Source, &str)], path: &str, ignores_case: bool) -> bool {
-    let mut macros: HashMap<&[u8], &Assignments> = HashMap::new();
+///
+/// The ways are never listed, as their number is the product of the levels' choices. Ways that
+/// have assigned the same names that bear on `filter` are one way from there down.
+fn gives_filter_a_value(levels: &[Level], path: &str, ignores_case: bool) -> bool {
+    let mut macros = Macros::new();
     // A file below the working directory's own may not define a macro. Its patterns match against
     // less than the whole path.
-    for (source, _) in sources.iter().filter(|(_, below)| *below == path) {
-        for line in &source.0 {
+    for level in levels.iter().filter(|level| level.below == path) {
+        for line in level.sources.iter().flat_map(|source| &source.0) {
             if let Line::Macro(name, assigned) = line {
                 macros.insert(name, assigned);
             }
         }
     }
-    let mut known: HashMap<&[u8], &State> = HashMap::new();
-    for (source, below) in sources.iter().rev() {
-        for line in source.0.iter().rev() {
-            if let Line::Pattern(pattern, assigned) = line {
-                if matches_path(pattern, below.as_bytes(), ignores_case) {
-                    assign(assigned, &macros, &mut known);
+    let bearing = bearing_on_filter(&macros);
+    // The bearing names assigned by each way that leaves `filter` open.
+    let mut open = BTreeSet::from([BTreeSet::new()]);
+    for level in levels.iter().rev() {
+        let mut next = BTreeSet::new();
+        for source in &level.sources {
+            let matched: Vec<&Assignments> = source
+                .0
+                .iter()
+                .rev()
+                .filter_map(|line| match line {
+                    Line::Pattern(pattern, assigned)
+                        if matches_path(pattern, level.below.as_bytes(), ignores_case) =>
+                    {
+                        Some(assigned)
+                    }
+                    _ => None,
+                })
+                .collect();
+            for way in &open {
+                let mut known = way.clone();
+                let mut filter = None;
+                for assigned in &matched {
+                    assign(assigned, &macros, &bearing, &mut known, &mut filter);
+                }
+                match filter {
+                    Some(State::Value) => return true,
+                    Some(_) => {}
+                    None => {
+                        next.insert(known);
+                        if next.len() > MAX_WAYS {
+                            return true;
+                        }
+                    }
                 }
             }
         }
+        open = next;
     }
-    known.get(FILTER) == Some(&&State::Value)
+    false
+}
+
+/// `filter`, and each macro that assigns it or another such name. No other name can change what
+/// `filter` comes to.
+fn bearing_on_filter<'a>(macros: &Macros<'a>) -> BTreeSet<&'a [u8]> {
+    let mut bearing = BTreeSet::from([FILTER]);
+    loop {
+        let found = bearing.len();
+        for (&name, assigned) in macros {
+            if assigned
+                .iter()
+                .any(|(other, _)| bearing.contains(other.as_slice()))
+            {
+                bearing.insert(name);
+            }
+        }
+        if bearing.len() == found {
+            return bearing;
+        }
+    }
 }
 
 fn assign<'a>(
     assigned: &'a Assignments,
-    macros: &HashMap<&[u8], &'a Assignments>,
-    known: &mut HashMap<&'a [u8], &'a State>,
+    macros: &Macros<'a>,
+    bearing: &BTreeSet<&[u8]>,
+    known: &mut BTreeSet<&'a [u8]>,
+    filter: &mut Option<&'a State>,
 ) {
     for (name, state) in assigned.iter().rev() {
-        if !known.contains_key(name.as_slice()) {
-            known.insert(name, state);
-            if *state == State::Set {
-                if let Some(expansion) = macros.get(name.as_slice()) {
-                    assign(expansion, macros, known);
-                }
+        let name = name.as_slice();
+        if name == FILTER {
+            filter.get_or_insert(state);
+        } else if bearing.contains(name) && known.insert(name) && *state == State::Set {
+            if let Some(expansion) = macros.get(name) {
+                assign(expansion, macros, bearing, known, filter);
             }
         }
     }
