@@ -742,6 +742,13 @@ impl McpContext {
             .get_or_mint_for_path(&self.relative_to_root(&identity)?)?;
         self.store.append_change_records(doc_id, &records)?;
         atomic::write(&identity, new_text.as_bytes()).map_err(|e| ToolError::Io(e.to_string()))?;
+        // Best effort: the delivery is on disk, and a stale anchor only costs a change its identity.
+        if let Err(error) = self
+            .store
+            .carry_change_anchors(doc_id, &live, &new_text, &records)
+        {
+            eprintln!("Emend could not move change anchors after a delivery: {error}");
+        }
         // From here a save based on older bytes is refused rather than replacing this revision.
         hold.insert(new_rev.clone());
         // Released before the observers run: an announcement must not make a save wait.

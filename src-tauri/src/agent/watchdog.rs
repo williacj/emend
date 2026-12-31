@@ -800,6 +800,13 @@ impl Watchdog {
         self.store.append_change_records(doc_id, &records)?;
         atomic::write(confined, rendered.text.as_bytes())
             .map_err(|e| WatchdogError::Io(e.to_string()))?;
+        // Best effort, as for a `propose_changes` delivery.
+        if let Err(error) = self
+            .store
+            .carry_change_anchors(doc_id, base, &rendered.text, &records)
+        {
+            eprintln!("Emend could not move change anchors after a delivery: {error}");
+        }
 
         // The delivered markup is now the known-good baseline; a later write diffs against it.
         self.baselines
@@ -1361,6 +1368,34 @@ mod watchdog_tests {
         let change = fold.changes.values().next().unwrap();
         assert_eq!(change.author, changes::AGENT_AUTHOR);
         assert_eq!(change.kind, ChangeType::Insertion);
+    }
+
+    #[test]
+    fn a_converted_write_moves_the_earlier_changes_anchors_with_their_markers() {
+        let (_dir, root) = project("draft.md", "hello world\n");
+        let mut wd = Watchdog::new(root.clone());
+        wd.open_tab("draft.md");
+        wd.begin_run("run-1", &["draft.md".to_string()]);
+        let store = SidecarStore::new(&root);
+        let mut convert = |raw: &str| {
+            wd.observe("run-1", &write_event("draft.md"));
+            fs::write(root.join("draft.md"), raw).unwrap();
+            let WriteOutcome::Converted { change_ids, .. } = wd.on_write("draft.md").unwrap()
+            else {
+                panic!("expected a conversion");
+            };
+            change_ids
+        };
+
+        let earlier = convert("hello brave world\n");
+        convert("Oh, hello {++brave ++}world\n");
+
+        let id = store.doc_id_for_path("draft.md").unwrap().unwrap();
+        let anchor = &store.fold_changes(id).unwrap().changes[&earlier[0]].anchor;
+        assert_eq!(
+            anchor.offset,
+            read(&root, "draft.md").find("{++brave ++}").unwrap()
+        );
     }
 
     #[test]

@@ -335,6 +335,127 @@ pub fn pending_ids(content: &str, records: &[&ChangeRecord]) -> BTreeSet<String>
 /// there, else the author's decision.
 pub type BufferDecisions = BTreeMap<String, Option<LinkedChangeDecision>>;
 
+/// The new anchors of the records whose markers move when `old`, a document's text, is rewritten
+/// as `new` (the tech design's anchor maintenance). Identical markers can only be told apart while
+/// their positions are recorded, so every write of a document moves its records' anchors with it.
+///
+/// Only a record that already joins `old` is followed: through the unchanged text before or after
+/// the edit, else by its order among the markers of the same text, when as many of them remain.
+/// A change the buffer holds as undecided again (an undone decision) takes the one new marker of its
+/// text left over. `taken` names the starts of the markers in `new` that belong to other records.
+pub fn carried_anchors(
+    old: &str,
+    new: &str,
+    records: &[&ChangeRecord],
+    decisions: &BufferDecisions,
+    taken: &[usize],
+) -> BTreeMap<String, Anchor> {
+    let mut carried = BTreeMap::new();
+    if old == new {
+        return carried;
+    }
+    let old_markups = parse(old);
+    let matched = join_preferring(old, &old_markups, records, |record| {
+        record.decided().is_none()
+    });
+    let mut free: BTreeMap<usize, &str> = parse(new)
+        .iter()
+        .filter(|markup| !taken.contains(&markup.full.start))
+        .map(|markup| (markup.full.start, &new[markup.full.clone()]))
+        .collect();
+    let (prefix, suffix) = unchanged_ends(old, new);
+
+    // Where each old marker that has not been decided went; `found` is its record, if it joins one.
+    let mut placed: Vec<(usize, usize)> = Vec::new();
+    let mut moved: BTreeMap<&str, Vec<Option<usize>>> = BTreeMap::new();
+    for (markup, found) in old_markups.iter().zip(&matched) {
+        let decided =
+            found.is_some_and(|index| matches!(decisions.get(&records[index].id), Some(Some(_))));
+        if decided {
+            continue;
+        }
+        let text = &old[markup.full.clone()];
+        let start = if markup.full.end <= prefix {
+            Some(markup.full.start)
+        } else if markup.full.start >= old.len() - suffix {
+            Some(markup.full.start + new.len() - old.len())
+        } else {
+            None
+        };
+        match start.filter(|start| free.get(start) == Some(&text)) {
+            Some(start) => {
+                free.remove(&start);
+                placed.extend(found.map(|index| (index, start)));
+            }
+            None => moved.entry(text).or_default().push(*found),
+        }
+    }
+    for (text, held) in moved {
+        let starts: Vec<usize> = free
+            .iter()
+            .filter(|(_, other)| **other == text)
+            .map(|(start, _)| *start)
+            .collect();
+        if starts.len() != held.len() {
+            continue;
+        }
+        for (found, start) in held.into_iter().zip(starts) {
+            free.remove(&start);
+            placed.extend(found.map(|index| (index, start)));
+        }
+    }
+
+    let returned: Vec<usize> = (0..records.len())
+        .filter(|&index| {
+            decisions.get(&records[index].id) == Some(&None) && !matched.contains(&Some(index))
+        })
+        .collect();
+    for &index in &returned {
+        let snapshot = records[index].anchor.text_snapshot.as_str();
+        let mut starts = free.iter().filter(|(_, text)| **text == snapshot);
+        let alone = returned
+            .iter()
+            .filter(|&&other| records[other].anchor.text_snapshot == snapshot)
+            .count()
+            == 1;
+        if let (Some((&start, _)), None, true) = (starts.next(), starts.next(), alone) {
+            placed.push((index, start));
+        }
+    }
+
+    let document = textops::Document::new(new);
+    for (index, start) in placed {
+        let record = records[index];
+        let length = record.anchor.text_snapshot.len();
+        if start != record.anchor.offset {
+            carried.insert(record.id.clone(), Anchor::new(&document, start, length));
+        }
+    }
+    carried
+}
+
+/// The lengths of the text `old` and `new` share at their start and, past that, at their end.
+fn unchanged_ends(old: &str, new: &str) -> (usize, usize) {
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let mut suffix = old[prefix..]
+        .bytes()
+        .rev()
+        .zip(new[prefix..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) {
+        suffix -= 1;
+    }
+    (prefix, suffix)
+}
+
 /// The `outcome` that saving `content` implies for each record (TD-1 amendment #92 (4)), where
 /// `None` is a stored `null`. A record left out keeps its stored value: its marker was already
 /// gone and this buffer never decided it.
@@ -418,6 +539,47 @@ fn derive(records: &[ChangeRecord]) -> BTreeMap<String, ChangeRecord> {
         changes.insert(record.id.clone(), record.clone());
     }
     changes
+}
+
+#[cfg(test)]
+mod carried_anchor_tests {
+    use super::*;
+
+    fn record(text: &str, offset: usize, length: usize) -> ChangeRecord {
+        ChangeRecord {
+            schema_version: SCHEMA_VERSION,
+            id: "chg-1".to_string(),
+            kind: ChangeType::Insertion,
+            author: AGENT_AUTHOR.to_string(),
+            anchor: Anchor::new(&textops::Document::new(text), offset, length),
+            created_at: 1,
+            updated_at: 1,
+            group: None,
+            change_set: None,
+            note: None,
+            outcome: None,
+        }
+    }
+
+    #[test]
+    fn an_anchor_follows_its_marker_past_edits_that_share_a_leading_byte() {
+        // `é` and `è` differ only in their second byte, so the shared ends stop inside a character.
+        let (old, new) = ("é {++a++} é", "è {++a++} è");
+        let held = record(old, 3, 7);
+        assert!(carried_anchors(old, new, &[&held], &BufferDecisions::new(), &[]).is_empty());
+
+        let longer = "éè {++a++} é";
+        let carried = carried_anchors(old, longer, &[&held], &BufferDecisions::new(), &[]);
+        assert_eq!(carried["chg-1"].offset, longer.find('{').unwrap());
+    }
+
+    #[test]
+    fn a_record_that_did_not_join_the_old_text_is_not_moved() {
+        let old = "{++a++} {++a++}";
+        let stale = record(old, 1, 7);
+        let new = format!("more {old}");
+        assert!(carried_anchors(old, &new, &[&stale], &BufferDecisions::new(), &[]).is_empty());
+    }
 }
 
 #[cfg(test)]

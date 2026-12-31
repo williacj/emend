@@ -14,7 +14,9 @@ use uuid::Uuid;
 use textops::{Anchor, Document, Revision, Utf16Offsets};
 
 use crate::store::atomic;
-use crate::store::changes::{implied_outcomes, BufferDecisions, ChangeRecord, Outcome};
+use crate::store::changes::{
+    carried_anchors, implied_outcomes, BufferDecisions, ChangeRecord, Outcome,
+};
 use crate::store::service::{SidecarError, SidecarStore};
 use crate::{
     agent::{project::SharedOpenProject, watchdog::Watchdog},
@@ -218,11 +220,13 @@ fn sidecar_doc_id(root: &str, path: &str) -> Option<Uuid> {
 }
 
 /// Publishes `content` through `publish`, recording on `doc_id`'s change records what that content
-/// and the buffer's `decisions` imply (TD-1 amendment #92 (4)). The caller holds TD-7's
+/// and the buffer's `decisions` imply (TD-1 amendment #92 (4)), and moving the anchors of the
+/// records whose markers move from `previous`, the text being replaced. The caller holds TD-7's
 /// write-hold throughout, so no delivery can add a record in between.
 pub(crate) fn publish_recording_decisions<T, E>(
     root: &Path,
     doc_id: Option<Uuid>,
+    previous: Option<&str>,
     content: &str,
     decisions: &BufferDecisions,
     publish: impl FnOnce() -> Result<T, E>,
@@ -239,16 +243,31 @@ where
             None
         }
     });
-    let Some((id, records)) = records else {
+    let Some((id, mut records)) = records else {
         return publish();
     };
-    publish_in_outcome_order(
+    let anchors = previous.map_or_else(BTreeMap::new, |previous| {
+        let held: Vec<&ChangeRecord> = records.values().collect();
+        carried_anchors(previous, content, &held, decisions, &[])
+    });
+    // The outcomes are read off the new text, so against where its markers now are.
+    for (change_id, anchor) in &anchors {
+        if let Some(record) = records.get_mut(change_id) {
+            record.anchor = anchor.clone();
+        }
+    }
+    let published = publish_in_outcome_order(
         &records,
         content,
         decisions,
         |outcomes| store.write_change_outcomes(id, outcomes),
         publish,
-    )
+    )?;
+    // Like an outcome, an anchor that cannot be written never fails a published save.
+    if let Err(error) = store.write_change_anchors(id, &anchors) {
+        eprintln!("emend: saved, but could not move change anchors: {error}");
+    }
+    Ok(published)
 }
 
 type StoredOutcomes = BTreeMap<String, Option<Option<Outcome>>>;
@@ -393,21 +412,58 @@ pub fn save_document_deciding_on(
     base_revision: Option<String>,
     decisions: &BufferDecisions,
 ) -> Result<String, CommandError> {
+    let replaces = path.clone();
+    save_replacing_on(
+        session,
+        root,
+        path,
+        &replaces,
+        content,
+        normalize_line_endings,
+        base_revision,
+        decisions,
+    )
+}
+
+/// [`save_document_deciding_on`] where the text the buffer's change records describe is the file
+/// at `replaces`: `path` itself, or the document Save As is leaving.
+#[allow(clippy::too_many_arguments)]
+fn save_replacing_on(
+    session: &SharedOpenProject,
+    root: String,
+    path: String,
+    replaces: &str,
+    content: String,
+    normalize_line_endings: bool,
+    base_revision: Option<String>,
+    decisions: &BufferDecisions,
+) -> Result<String, CommandError> {
     let delivered = atomic::hold_document_writes();
     let doc_id = sidecar_doc_id(&root, &path);
     let written = as_written(&content, normalize_line_endings).into_owned();
     let project = PathBuf::from(&root);
-    publish_recording_decisions(&project, doc_id, &written, decisions, || {
-        save_held_document_on(
-            &delivered,
-            session,
-            root,
-            path,
-            content,
-            normalize_line_endings,
-            base_revision,
-        )
-    })
+    // Read only for a document with records, and never needed for the save itself.
+    let previous = doc_id
+        .and_then(|_| confine(&project, replaces).ok())
+        .and_then(|file| fs::read_to_string(file).ok());
+    publish_recording_decisions(
+        &project,
+        doc_id,
+        previous.as_deref(),
+        &written,
+        decisions,
+        || {
+            save_held_document_on(
+                &delivered,
+                session,
+                root,
+                path,
+                content,
+                normalize_line_endings,
+                base_revision,
+            )
+        },
+    )
 }
 
 /// [`save_document_over_on`] for a caller that already has TD-7's write-hold, which it shows by
@@ -539,10 +595,11 @@ pub fn save_document_as_deciding_on(
                 .map_err(CommandError::History)?;
         }
     }
-    let saved = save_document_deciding_on(
+    let saved = save_replacing_on(
         session,
         root,
         to_path,
+        &from_path,
         content,
         normalize_line_endings,
         None,

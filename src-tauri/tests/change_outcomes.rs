@@ -6,7 +6,7 @@ use emend_lib::agent::state::McpContext;
 use emend_lib::commands::adoption::{
     land_adoption_deciding_on, prepare_adoption_on, AdoptionCoordinator,
 };
-use emend_lib::commands::changes::standing_changes;
+use emend_lib::commands::changes::{parse_changes, standing_changes, DocRef};
 use emend_lib::commands::document::{
     save_document_as_deciding_on, save_document_deciding_on, CommandError,
 };
@@ -162,6 +162,108 @@ fn editing_a_pending_change_into_a_decided_ones_text_keeps_their_identities() {
         save(&dir, &edited, &buffer(&[])).unwrap();
         assert_eq!(pending_ids(&dir), [undecided]);
         assert_eq!(stored(&dir, DOC, &decided), Some(Some(decision.into())));
+    }
+}
+
+/// The ids the editor gives the markers of `content` when it opens the document, in order.
+fn reopened_ids(dir: &TempDir, content: &str) -> Vec<String> {
+    let doc = DocRef {
+        root: dir.path().to_string_lossy().into_owned(),
+        path: DOC.into(),
+    };
+    parse_changes(Some(doc), content.to_string())
+        .unwrap()
+        .into_iter()
+        .map(|change| change.id)
+        .collect()
+}
+
+#[test]
+fn identical_changes_moved_by_a_save_keep_their_identities_after_reopening() {
+    for decided in [0, 1] {
+        for (decision, text) in [(Accept, "dog"), (Reject, "cat")] {
+            let (dir, content, ids) = twins();
+            let other = 1 - decided;
+            let drifted = format!("A new first line.\n{content}");
+            save(&dir, &drifted, &BufferDecisions::new()).unwrap();
+            let held = reopened_ids(&dir, &drifted);
+            assert_eq!(held, ids);
+
+            let at = drifted.match_indices(MARKER).nth(decided).unwrap().0;
+            let mut resolved = drifted.clone();
+            resolved.replace_range(at..at + MARKER.len(), text);
+            save(
+                &dir,
+                &resolved,
+                &buffer(&[(&held[decided], Some(decision)), (&held[other], None)]),
+            )
+            .unwrap();
+
+            assert_eq!(pending_ids(&dir), [ids[other].clone()]);
+            assert_eq!(
+                stored(&dir, DOC, &ids[decided]),
+                Some(Some(decision.into()))
+            );
+        }
+    }
+}
+
+#[test]
+fn identical_changes_moved_by_a_later_delivery_keep_their_identities() {
+    for (decision, text) in [(Accept, "dog"), (Reject, "cat")] {
+        let (dir, content, ids) = twins();
+        let context = McpContext::new(dir.path(), vec![DOC.to_string()]);
+        let revision = context.get_document_state(DOC).unwrap()["revision"].clone();
+        context
+            .propose_changes(&json!({
+                "doc": DOC,
+                "revision": revision,
+                "edits": [{ "range": { "offset": 0, "length": 0 }, "replacement": "Intro. " }],
+                "summary": "an introduction"
+            }))
+            .unwrap();
+        let delivered = std::fs::read_to_string(dir.path().join(DOC)).unwrap();
+        assert_eq!(delivered, format!("{{++Intro. ++}}{content}"));
+        let held = reopened_ids(&dir, &delivered);
+        assert_eq!(held[1..], ids);
+
+        save(
+            &dir,
+            &delivered.replacen(MARKER, text, 1),
+            &buffer(&[
+                (&held[0], None),
+                (&held[1], Some(decision)),
+                (&held[2], None),
+            ]),
+        )
+        .unwrap();
+
+        let mut listed = pending_ids(&dir);
+        listed.sort();
+        let mut expected = [held[0].clone(), ids[1].clone()];
+        expected.sort();
+        assert_eq!(listed, expected);
+    }
+}
+
+/// Text typed above moves the twin that stayed pending, and undoing the other one's accept then
+/// moves it again while that one returns.
+#[test]
+fn identical_changes_keep_their_identities_across_an_undo_that_moves_them() {
+    for decided in [0, 1] {
+        let (dir, content, ids) = twins();
+        let other = 1 - decided;
+        let at = content.match_indices(MARKER).nth(decided).unwrap().0;
+        let mut accepted = content.clone();
+        accepted.replace_range(at..at + MARKER.len(), "dog");
+        let held = buffer(&[(&ids[decided], Some(Accept)), (&ids[other], None)]);
+        save(&dir, &accepted, &held).unwrap();
+        save(&dir, &format!("A new first line.\n{accepted}"), &held).unwrap();
+
+        let undone = format!("A new first line.\n{content}");
+        save(&dir, &undone, &buffer(&[(&ids[0], None), (&ids[1], None)])).unwrap();
+
+        assert_eq!(reopened_ids(&dir, &undone), ids);
     }
 }
 

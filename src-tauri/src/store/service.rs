@@ -874,6 +874,51 @@ impl SidecarStore {
         self.write_changes(id, &fold)
     }
 
+    /// Replaces the anchor of each named record, moving its `updated_at` forward. An id with no
+    /// record is skipped.
+    pub fn write_change_anchors(
+        &self,
+        id: Uuid,
+        anchors: &std::collections::BTreeMap<String, textops::Anchor>,
+    ) -> Result<(), SidecarError> {
+        if anchors.is_empty() {
+            return Ok(());
+        }
+        let _write = lock_change_writes();
+        let mut fold = self.fold_changes(id)?;
+        for (change_id, anchor) in anchors {
+            if let Some(record) = fold.changes.get_mut(change_id) {
+                record.anchor = anchor.clone();
+                record.updated_at = changes::now_millis().max(record.updated_at + 1);
+            }
+        }
+        self.write_changes(id, &fold)
+    }
+
+    /// Moves the anchors of the records that were already there when a delivery rewrote `old` as
+    /// `new`, adding the `delivered` ones.
+    pub fn carry_change_anchors(
+        &self,
+        id: Uuid,
+        old: &str,
+        new: &str,
+        delivered: &[ChangeRecord],
+    ) -> Result<(), SidecarError> {
+        let fold = self.fold_changes(id)?;
+        let earlier: Vec<&ChangeRecord> = fold
+            .changes
+            .values()
+            .filter(|record| delivered.iter().all(|new| new.id != record.id))
+            .collect();
+        let taken: Vec<usize> = delivered
+            .iter()
+            .map(|record| record.anchor.offset)
+            .collect();
+        let anchors =
+            changes::carried_anchors(old, new, &earlier, &changes::BufferDecisions::new(), &taken);
+        self.write_change_anchors(id, &anchors)
+    }
+
     fn write_changes(&self, id: Uuid, fold: &changes::Fold) -> Result<(), SidecarError> {
         atomic::write_json(&self.changes_file(id), &fold.changes)?;
         Ok(())

@@ -211,6 +211,8 @@ pub fn land_adoption_deciding_on(
             let revision = super::document::publish_recording_decisions(
                 root_path,
                 Some(doc_id),
+                // An untitled buffer has no file whose markers these could have moved from.
+                None,
                 &written,
                 decisions,
                 || {
