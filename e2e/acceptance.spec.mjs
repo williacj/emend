@@ -3725,6 +3725,8 @@ test.describe("P2a-5 redline decorations + accept/reject triage", () => {
   test("a save records which of two identical changes the author accepted, and an undo clears it (FR-AGENT-9)", async ({
     page,
   }) => {
+    // Narrower, the review stepper this test reads can move into the toolbar's overflow menu.
+    await page.setViewportSize({ width: 1600, height: 720 });
     project = createFixtureProject("cat and cat\n");
     const twice = [0, 8].map((offset) => ({ range: { offset, length: 3 }, replacement: "dog" }));
     await proposeChanges(project.root, project.path, "cat and cat\n", twice, "twice");
