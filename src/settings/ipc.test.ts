@@ -42,9 +42,13 @@ describe("settings/ipc", () => {
     expect(settings).toEqual(stored);
   });
 
-  it("defines the safe schema-v4 first-run default with reveal-at-cursor off", () => {
+  it("has completion notifications off before the settings file is read", () => {
+    expect(DEFAULT_SETTINGS.notifications.completion).toBe(false);
+  });
+
+  it("defines the safe schema-v5 first-run default with reveal-at-cursor off", () => {
     expect(DEFAULT_SETTINGS).toMatchObject({
-      schema_version: 4,
+      schema_version: 5,
       reveal_markup_at_cursor: false,
       voice: { input_device_id: null, input_device_name: null },
     });
