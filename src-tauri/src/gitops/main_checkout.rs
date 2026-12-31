@@ -489,10 +489,8 @@ impl Transaction<'_> {
             if committed.is_none() && self.repo.is_path_ignored(path)? {
                 continue;
             }
-            if let (Some(sidecar), Some(rules)) = (self.scope.sidecar_path(path), &sidecar_rules) {
-                if rules.ignores(sidecar)? {
-                    continue;
-                }
+            if self.leaves_out(path, sidecar_rules.as_ref())? {
+                continue;
             }
             chosen.push((read, path, file, committed));
         }
@@ -503,12 +501,13 @@ impl Transaction<'_> {
         let mut attributes =
             Attributes::load(self.repo, workdir, index, parent, self.scope.rules())?;
         // Those on disk, and those the last commit holds, deleted ones included.
-        let in_scope = chosen
-            .iter()
-            .map(|&(_, path, ..)| path)
-            .chain(parent.keys().filter(|path| self.scope.contains(path)));
-        for path in in_scope {
+        for &(_, path, ..) in &chosen {
             if attributes.filters(path)? {
+                return Err(Stop::Defer(Deferral::ExternalFilter));
+            }
+        }
+        for path in parent.keys().filter(|path| self.scope.contains(path)) {
+            if !self.leaves_out(path, sidecar_rules.as_ref())? && attributes.filters(path)? {
                 return Err(Stop::Defer(Deferral::ExternalFilter));
             }
         }
@@ -542,6 +541,14 @@ impl Transaction<'_> {
             }
         }
         Ok(changes)
+    }
+
+    /// Whether `path` is a sidecar that `.emend/.gitignore` keeps out of the checkpoint.
+    fn leaves_out(&self, path: &str, rules: Option<&SidecarRules>) -> Result<bool, Stop> {
+        match (self.scope.sidecar_path(path), rules) {
+            (Some(sidecar), Some(rules)) => Ok(rules.ignores(sidecar)?),
+            _ => Ok(false),
+        }
     }
 
     /// The `.emend/.gitignore` on disk and the last commit's, or `None` where neither exists. An

@@ -1509,6 +1509,10 @@ fn a_filter_on_files_outside_the_scope_does_not_stop_a_commit() {
     repo.write(".emend/.gitignore", "tab-session.json\n");
     repo.write("image.png", "pixels\n");
     repo.commit_all("attributes");
+    // Forced into history, and still left out.
+    repo.write(".emend/tab-session.json", "{}\n");
+    repo.git(&["add", "-f", ".emend/tab-session.json"]);
+    repo.git(&["commit", "--quiet", "-m", "forced"]);
     repo.write("image.png", "more pixels\n");
     repo.write("private.md", "ignored\n");
     repo.write(".emend/tab-session.json", "{}\n");
