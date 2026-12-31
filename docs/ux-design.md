@@ -551,16 +551,20 @@ When something goes wrong, the user may need to send Emend's log files to whoeve
 
 The sentence never says that the files are safe to share, or that they leave something out. `docs/tech-design.md` TD-34 owns what the files hold. It keeps out document text, prompts, agent replies and the user's file and folder names, so the sentence does not warn about them (the owner, 2026-12-31). If TD-34 ever admits one of these, this sentence must name it.
 
+**Which folder it shows.** It always shows **the log folder**, the one `logs/` folder that `docs/tech-design.md` TD-34 gives Emend on each platform. TD-34 puts the log files one level down: in `app` for Emend itself, and in one folder for each project. The user therefore sees those folders first, and opens one to reach its files. Emend never shows one of them directly, because a failure can be recorded in `app`, in a project's folder, or in both.
+
+**What counts as a log file.** A log file is the current file or a rotated file of any log TD-34 defines: `app`'s and every project's, whichever project is open. The `lock` file beside them is not a log file.
+
 **What using it does.**
 
 | Case | What the user sees |
 |---|---|
-| There are log files | The computer's own file manager, Finder on macOS or File Explorer on Windows, opens a window on the folder that holds them. Emend opens no file and shows no message, because that window is the outcome |
-| There are no log files yet, whether or not the folder exists | The file manager does not open. Emend says `There are no log files yet.` |
-| The folder cannot be shown | Emend says `Emend couldn’t show the log folder. You can try opening it yourself:`, then the folder's full path on its own line, then `<detail>` |
+| Emend finds at least one log file, and the file manager opens the log folder | The computer's own file manager, Finder on macOS or File Explorer on Windows, has a window open on the log folder, listing `app` and the project folders that exist. Emend opens no file and shows no message, because that window is the outcome |
+| Emend finds no log file, and no folder it had to look in was unreadable. A log folder that does not exist is this case | The file manager does not open. Emend says `There are no log files yet.` |
+| The log folder cannot be shown. Either Emend finds a log file but the file manager does not open the log folder, or Emend finds none and could not look in the log folder or in a folder in it | Emend says `Emend couldn’t show the log folder. You can try opening it yourself:`, then the log folder's full path on its own line, then `<detail>` |
 
 - `<detail>` is the failure's own text, placed last and inserted verbatim, under *Unattributed internal failure*'s rules for a failure Emend can attribute. It is omitted when there is none.
-- A folder that Emend cannot look inside is a folder that cannot be shown. Emend never reports it as having no log files.
+- Emend never says that there are no log files when there was a folder it could not look in. Where it finds a log file in another folder, it shows the log folder as usual.
 - The user can select and copy the path.
 
 **Where the messages show.** Each one shows in Settings, with the button, because Settings covers the status region. Emend announces it once, and focus stays on the button. It goes when the user uses the button again or closes Settings. Settings stays open in every case.
@@ -568,13 +572,13 @@ The sentence never says that the files are safe to share, or that they leave som
 **When it is available.**
 
 - **With a project open:** yes, in authoring and in workshop mode.
-- **With no project open:** yes. The welcome screen has the Settings trigger (J8), because a project that will not open is itself a reason to need the files. The button shows the same folder with or without a project open.
+- **With no project open:** yes. The welcome screen has the Settings trigger (J8), because a project that will not open is itself a reason to need the files. The button shows the same log folder with or without a project open.
 - **When Settings cannot load or save its values:** yes. The button depends on no stored setting.
 - **In reviewer mode:** no. The button and its sentence are absent, not disabled (J6, *Mode boundary*). Reviewer chrome exposes no folder or filesystem control (*Review workspace states*), and Principle 7 keeps local project paths from a reviewer.
 
 **What its tests must prove.** williacj/emend#343 builds this control and writes its tests. Three pending rows in `docs/test-matrix.md` state what those tests must prove, and that card fills them in:
 
-- `NI-log-files-control-folder`: which case applies, and which folder is shown.
+- `NI-log-files-control-folder`: which files count, which case applies, and which folder is shown.
 - `NI-log-files-control-messages`: what the user reads, and where.
 - `NI-log-files-control-availability`: where the button is, and where it is absent.
 
@@ -582,6 +586,7 @@ The sentence never says that the files are safe to share, or that they leave som
 
 - A reviewer whose review fails cannot reach the files from that window. They need an Emend window in author mode or on the welcome screen. UXR-Q33 asks the owner whether that is acceptable.
 - J15's fallback offers only `[Reload window]`, so the user cannot reach the button until the window has recovered or they have opened Emend again.
+- The log folder can list several project folders, and a project folder's name does not say which project it is (TD-34's accepted cost 3). A user who has opened more than one project may have to send more than the log that matters.
 - Where Emend has never been able to write a log file, the user reads `There are no log files yet.`, which is true but does not say why.
 
 ### Render-failure fallback states (J15; FR-X-5; #2130) — **ratified by the owner 2026-12-26**
