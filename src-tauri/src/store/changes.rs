@@ -425,7 +425,8 @@ pub fn carried_anchors(
     taken: &[usize],
 ) -> BTreeMap<String, Anchor> {
     let mut carried = BTreeMap::new();
-    if old == new {
+    // Unchanged bytes can still have exchanged markers, which only the tracked places show.
+    if old == new && tracked.is_empty() {
         return carried;
     }
     let old_markups = parse(old);

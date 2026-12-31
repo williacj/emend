@@ -778,6 +778,42 @@ describe("editor/trackedChanges — a moved marker keeps its change (FR-AGENT-9)
     ]);
   });
 
+  it("leaves behind text typed against a marker's edges when only the marker is moved", () => {
+    for (const to of ["start", "end"] as const) {
+      const view = seeded();
+      view.dispatch({ changes: { from: 0, insert: "prefix " } });
+      const marker = cut(view, 7, 16);
+      paste(view, to === "start" ? 0 : view.state.doc.length, marker);
+      const moved = trackedChanges(view.state).find((change) => change.id === "a")!;
+      expect(view.state.sliceDoc(moved.full.from, moved.full.to)).toBe("{++red++}");
+      decideChange(view, "a", "accept");
+      expect(view.state.doc.toString()).toBe(
+        to === "start" ? "redprefix one\n{++blue++}two\n" : "prefix one\n{++blue++}two\nred",
+      );
+    }
+  });
+
+  it("leaves another change's marker alone when a marker is pasted against it", () => {
+    const view = seeded();
+    const marker = cut(view, 0, "{++red++}".length);
+    paste(view, view.state.doc.toString().indexOf("{++blue++}"), marker);
+    decideChange(view, "b", "accept");
+    expect(view.state.doc.toString()).toBe("one\n{++red++}bluetwo\n");
+    expect(held(view)).toEqual({ a: "{++red++}" });
+  });
+
+  it("keeps the changes in document order for navigation", () => {
+    const view = seeded();
+    const line = cut(view, 0, redLine.length);
+    paste(view, view.state.doc.length, line);
+    expect(trackedChanges(view.state).map(({ id }) => id)).toEqual(["b", "a"]);
+    expect(nextChange(view.state, 0)?.id).toBe("a");
+    expect(prevChange(view.state, view.state.doc.length)?.id).toBe("a");
+    undo(view);
+    undo(view);
+    expect(trackedChanges(view.state).map(({ id }) => id)).toEqual(["a", "b"]);
+  });
+
   it("does not guess which of two identical markers cut apart was pasted", () => {
     const view = twins();
     cut(view, 12, 19);

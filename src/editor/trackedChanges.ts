@@ -299,23 +299,33 @@ function lift(change: LiveChange, tr: Transaction): Lifted | undefined {
     if (from > marker.from || to < marker.to) return;
     const removed = tr.startState.sliceDoc(from, to);
     const leading = removed.length - removed.replace(/^\n+/, "").length;
+    const chunk = removed.slice(leading).replace(/\n+$/, "");
+    const start = from + leading;
     lifted = {
       text: tr.startState.sliceDoc(marker.from, marker.to),
-      chunk: removed.slice(leading).replace(/\n+$/, ""),
-      at: marker.from - from - leading,
-      change,
+      chunk,
+      at: marker.from - start,
+      // Text typed against the marker travels with it only if it was removed with it.
+      change: {
+        ...change,
+        full: {
+          from: Math.max(change.full.from, start),
+          to: Math.min(change.full.to, start + chunk.length),
+        },
+      },
     };
   });
   return lifted;
 }
 
-/** The lifted change, with its marker now starting at `at`. */
-function setDown({ change }: Lifted, at: number): LiveChange {
+/** The lifted change, with its marker now starting at `at`. `alone` says that only the marker's
+ * own text was found there, not what was removed with it. */
+function setDown({ change }: Lifted, at: number, alone: boolean): LiveChange {
   const by = at - change.marker!.from;
   const shift = (span: ChangeSpan) => ({ from: span.from + by, to: span.to + by });
   return {
     ...change,
-    full: shift(change.full),
+    full: shift(alone ? change.marker! : change.full),
     underline: change.underline && shift(change.underline),
     strike: change.strike && shift(change.strike),
     marker: shift(change.marker!),
@@ -372,20 +382,44 @@ function followMovedMarkers(
     }
     return found.length === 1 ? found[0] : undefined;
   };
-  const claims = new Map<number, typeof lost>();
+  const claims = new Map<number, ((typeof lost)[number] & { alone: boolean })[]>();
   for (const entry of lost) {
     const { text, chunk, at } = entry.lifted;
     let start = insertedAt(chunk, at);
-    if (start === undefined && lost.filter((other) => other.lifted.text === text).length === 1) {
+    const alone = start === undefined;
+    if (alone && lost.filter((other) => other.lifted.text === text).length === 1) {
       start = insertedAt(text, 0) ?? (entry.justNow ? onlyCopyAt(text) : undefined);
     }
     if (start === undefined || taken.has(start)) continue;
-    claims.set(start, [...(claims.get(start) ?? []), entry]);
+    claims.set(start, [...(claims.get(start) ?? []), { ...entry, alone }]);
   }
   for (const [start, [claimant, ...rivals]] of claims) {
-    if (rivals.length === 0) next[claimant.index] = setDown(claimant.lifted, start);
+    if (rivals.length === 0) next[claimant.index] = setDown(claimant.lifted, start, claimant.alone);
   }
   return next;
+}
+
+/**
+ * The changes in document order, as navigation reads them, with no change's span reaching into
+ * another's marker. A span grows to take in what is inserted against it, and a marker moved there
+ * would otherwise be removed by deciding its neighbour.
+ */
+function keepApart(changes: readonly LiveChange[]): LiveChange[] {
+  const placed = changes
+    .filter((change) => hasMarker(change.marker))
+    .sort((a, b) => a.marker!.from - b.marker!.from);
+  const clipped = new Map<LiveChange, LiveChange>();
+  placed.forEach((change, index) => {
+    const { full, marker } = change;
+    const before = placed[index - 1]?.marker!.to;
+    const after = placed[index + 1]?.marker!.from;
+    const from = before !== undefined && before <= marker!.from ? Math.max(full.from, before) : full.from;
+    const to = after !== undefined && after >= marker!.to ? Math.min(full.to, after) : full.to;
+    if (from !== full.from || to !== full.to) clipped.set(change, { ...change, full: { from, to } });
+  });
+  return changes
+    .map((change) => clipped.get(change) ?? change)
+    .sort((a, b) => a.full.from - b.full.from || a.full.to - b.full.to);
 }
 
 function geometryOf(change: LiveChange): TrackedChangeGeometry {
@@ -486,7 +520,7 @@ export const trackedChangesField = StateField.define<LiveChange[]>({
           : change;
       });
     }
-    return tr.docChanged ? followMovedMarkers(value, next, tr) : next;
+    return tr.docChanged ? keepApart(followMovedMarkers(value, next, tr)) : next;
   },
 });
 

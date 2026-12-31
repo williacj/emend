@@ -45,6 +45,30 @@ fn twins() -> (TempDir, String, [String; 2]) {
     (dir, content, ids)
 }
 
+/// Insertions `red` and `blue`, the delivered text, and their record ids in document order.
+fn two_insertions() -> (TempDir, String, [String; 2]) {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join(DOC), "one two\n").unwrap();
+    let context = McpContext::new(dir.path(), vec![DOC.to_string()]);
+    let revision = context.get_document_state(DOC).unwrap()["revision"].clone();
+    context
+        .propose_changes(&json!({
+            "doc": DOC,
+            "revision": revision,
+            "edits": [
+                { "range": { "offset": 0, "length": 0 }, "replacement": "red" },
+                { "range": { "offset": 4, "length": 0 }, "replacement": "blue" }
+            ],
+            "summary": "two insertions"
+        }))
+        .unwrap();
+    let mut listed = pending(&dir);
+    listed.sort_by_key(|change| change["anchor"]["offset"].as_u64());
+    let ids = [0, 1].map(|index: usize| listed[index]["id"].as_str().unwrap().to_string());
+    let content = std::fs::read_to_string(dir.path().join(DOC)).unwrap();
+    (dir, content, ids)
+}
+
 /// A fresh context each time, as after an app restart.
 fn pending_at(dir: &TempDir, path: &str) -> Vec<Value> {
     let state = McpContext::new(dir.path(), vec![])
@@ -425,24 +449,7 @@ fn pending_at_markers(content: &str, ids: &[String]) -> BufferDecisions {
 #[test]
 fn changes_retyped_into_each_others_text_keep_their_identities_after_reopening() {
     for (decided, decision) in [(0, Accept), (0, Reject), (1, Accept), (1, Reject)] {
-        let dir = TempDir::new().unwrap();
-        std::fs::write(dir.path().join(DOC), "one two\n").unwrap();
-        let context = McpContext::new(dir.path(), vec![DOC.to_string()]);
-        let revision = context.get_document_state(DOC).unwrap()["revision"].clone();
-        context
-            .propose_changes(&json!({
-                "doc": DOC,
-                "revision": revision,
-                "edits": [
-                    { "range": { "offset": 0, "length": 0 }, "replacement": "red" },
-                    { "range": { "offset": 4, "length": 0 }, "replacement": "blue" }
-                ],
-                "summary": "two insertions"
-            }))
-            .unwrap();
-        let mut listed = pending(&dir);
-        listed.sort_by_key(|change| change["anchor"]["offset"].as_u64());
-        let ids = [0, 1].map(|index: usize| listed[index]["id"].as_str().unwrap().to_string());
+        let (dir, _, ids) = two_insertions();
 
         // A character outside the Basic Multilingual Plane, so units and bytes differ.
         let retyped = "\u{1F389} {++blue++}one {++green++}two\n";
@@ -467,6 +474,31 @@ fn changes_retyped_into_each_others_text_keep_their_identities_after_reopening()
             Some(Some(decision.into()))
         );
         assert_eq!(stored(&dir, DOC, &ids[other]), Some(None));
+    }
+}
+
+/// Two markers that change places and are retyped into each other's text leave the file's bytes as
+/// they were, and the save still moves each record to the marker the editor tracked it to.
+#[test]
+fn changes_that_change_places_without_changing_the_bytes_keep_their_identities() {
+    for decision in [Accept, Reject] {
+        let (dir, content, ids) = two_insertions();
+        let exchanged = [ids[1].clone(), ids[0].clone()];
+        save(&dir, &content, &pending_at_markers(&content, &exchanged)).unwrap();
+        let held = reopened_ids(&dir, &content);
+        assert_eq!(held, exchanged);
+
+        let text = match decision {
+            Accept => "red",
+            Reject => "",
+        };
+        let resolved = content.replacen("{++red++}", text, 1);
+        let mut buffered = pending_at_markers(&resolved, std::slice::from_ref(&held[1]));
+        buffered.insert(held[0].clone(), BufferChange::Decided(decision));
+        save(&dir, &resolved, &buffered).unwrap();
+
+        assert_eq!(pending_ids(&dir), [ids[0].clone()]);
+        assert_eq!(stored(&dir, DOC, &ids[1]), Some(Some(decision.into())));
     }
 }
 
