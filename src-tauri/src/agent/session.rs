@@ -11,7 +11,7 @@
 //! byte-identical. [`AgentSession::saw_propose_changes`] only *observes* that fact (for tests and
 //! UI); it plays no role in enforcing it.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
@@ -115,8 +115,12 @@ pub struct AgentSession {
     /// Whether any [`DELIVERY_TOOLS`] call — tracked changes *or* comments — has been observed
     /// anywhere in the stream so far (a superset of `saw_propose_changes`).
     saw_delivery: bool,
-    /// Ids of announced [`FILE_WRITE_TOOLS`] calls whose result has not arrived.
-    pending_writes: HashSet<String>,
+    /// Announced [`FILE_WRITE_TOOLS`] calls whose result has not arrived: call id to the
+    /// project-relative file it writes, `None` for `create_document`.
+    pending_writes: HashMap<String, Option<String>>,
+    /// The files whose [`FILE_WRITE_TOOLS`] call has come back successful, other than
+    /// `create_document`'s, which the MCP boundary reports.
+    written_files: Vec<String>,
     /// Whether any [`FILE_WRITE_TOOLS`] call has come back successful.
     completed_file_write: bool,
     /// The agent's prose answer for this turn (`agent::reply`), captured off the terminal `result`
@@ -337,7 +341,8 @@ impl AgentSession {
             provider_version: None,
             saw_propose_changes: false,
             saw_delivery: false,
-            pending_writes: HashSet::new(),
+            pending_writes: HashMap::new(),
+            written_files: Vec::new(),
             completed_file_write: false,
             reply: None,
             resume_attempted,
@@ -427,8 +432,8 @@ impl AgentSession {
     fn fold_file_writes(&mut self, event: &Value) {
         for block in announced_tool_uses(event) {
             if let Some(id) = block.get("id").and_then(Value::as_str) {
-                if writes_project_file(block, &self.project_root) {
-                    self.pending_writes.insert(id.to_string());
+                if let Some(path) = project_file_write(block, &self.project_root) {
+                    self.pending_writes.insert(id.to_string(), path);
                 }
             }
         }
@@ -439,10 +444,14 @@ impl AgentSession {
             let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
                 continue;
             };
-            if self.pending_writes.remove(id)
-                && block.get("is_error").and_then(Value::as_bool) != Some(true)
-            {
+            let Some(path) = self.pending_writes.remove(id) else {
+                continue;
+            };
+            if block.get("is_error").and_then(Value::as_bool) != Some(true) {
                 self.completed_file_write = true;
+                if let Some(path) = path.filter(|path| !self.written_files.contains(path)) {
+                    self.written_files.push(path);
+                }
             }
         }
     }
@@ -506,6 +515,11 @@ impl AgentSession {
     /// permission, refused, or failed has changed nothing.
     pub fn completed_file_write(&self) -> bool {
         self.completed_file_write
+    }
+
+    /// The project files this run's own writing and editing tools have written, each once.
+    pub fn written_files(&self) -> &[String] {
+        &self.written_files
     }
 
     /// The agent's answer for this turn, once its terminal `result` event has been read
@@ -972,27 +986,24 @@ fn announced_tools(event: &Value) -> impl Iterator<Item = &str> {
     announced_tool_uses(event).filter_map(|block| block.get("name").and_then(Value::as_str))
 }
 
-/// True iff the `tool_use` block is a [`FILE_WRITE_TOOLS`] call that targets a file in `root`.
-/// `create_document` is confined to the project by its own MCP boundary.
-fn writes_project_file(block: &Value, root: &Path) -> bool {
-    let Some(name) = block.get("name").and_then(Value::as_str) else {
-        return false;
-    };
+/// For a [`FILE_WRITE_TOOLS`] call that targets a file in `root`, that file, or `None` inside for
+/// `create_document`, which its own MCP boundary confines to the project. `None` outside for every
+/// other block.
+fn project_file_write(block: &Value, root: &Path) -> Option<Option<String>> {
+    let name = block.get("name").and_then(Value::as_str)?;
     if !FILE_WRITE_TOOLS.contains(&name) {
-        return false;
+        return None;
     }
     if name == CREATE_DOCUMENT_TOOL {
-        return true;
+        return Some(None);
     }
     let path_field = if name == "NotebookEdit" {
         "notebook_path"
     } else {
         "file_path"
     };
-    block["input"]
-        .get(path_field)
-        .and_then(Value::as_str)
-        .is_some_and(|path| announced_path_identity(root, path).is_some())
+    let path = block["input"].get(path_field).and_then(Value::as_str)?;
+    announced_path_identity(root, path).map(Some)
 }
 
 /// True iff `event` announces a `propose_changes` MCP tool call.
