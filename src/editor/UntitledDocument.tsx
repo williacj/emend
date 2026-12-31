@@ -32,6 +32,7 @@ import {
   openDocument,
   recreateMissingDocument,
   recreateMissingDocumentCapability,
+  type ChangeDecisions,
 } from "./ipc";
 import { focusAnchorInEditor, revealCommentThreadInEditor } from "./focusAnchor";
 import {
@@ -126,9 +127,14 @@ export interface UntitledDocumentProps {
     content: string,
     normalizeLineEndings: boolean,
     baseRevision: string | null,
+    changeDecisions?: ChangeDecisions,
   ) => Promise<string | boolean>;
   onAdoptedSaved?: (content: string, diskContent: string, revision: string) => void;
-  onSaveAsAdopted?: (content: string, normalizeLineEndings: boolean) => Promise<boolean>;
+  onSaveAsAdopted?: (
+    content: string,
+    normalizeLineEndings: boolean,
+    changeDecisions?: ChangeDecisions,
+  ) => Promise<boolean>;
   autosaveIntervalMs?: number;
   /** App-global reveal preference, applied without remounting the pathless document (TD-26). */
   revealMarkupAtCursor?: boolean;
@@ -355,9 +361,11 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       return false;
     }
     autosaveSchedulerRef.current?.cancel();
+    const decisions = surfaceRef.current?.changeDecisions();
     return await onSaveAsAdoptedRef.current(
       serializeDocumentState(viewRef.current.state),
       normalizeLineEndingsRef.current,
+      ...(decisions ? [decisions] as const : []),
     );
   };
   const placeholder =
@@ -454,7 +462,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     deliveredRevisionRef.current = null;
     ownPublicationRef.current = null;
 
-    saveRunnerRef.current = createSaveRunner(async (nextContent) => {
+    saveRunnerRef.current = createSaveRunner<ChangeDecisions | undefined>(async (nextContent, decisions) => {
       if (retiredForMoveRef.current || missingRef.current || externalChangeRef.current) return false;
       const issuedEpoch = saveAuthorizationEpochRef.current;
       const normalize = normalizeLineEndingsRef.current;
@@ -464,7 +472,12 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       const dismissedAtIssue = dismissedDiskContentRef.current;
       let saved: string | boolean = false;
       try {
-        saved = await onSaveAdoptedRef.current?.(nextContent, normalize, baseRevision) ?? false;
+        saved = await onSaveAdoptedRef.current?.(
+          nextContent,
+          normalize,
+          baseRevision,
+          ...(decisions ? [decisions] as const : []),
+        ) ?? false;
       } catch (error: unknown) {
         // Refused over an agent's revision: read it now, so the banner is up before this save's
         // waiters learn it failed.
@@ -504,7 +517,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       publishDirty(false);
       setLastSavedAt(Date.now());
       return true;
-    });
+    }, () => surfaceRef.current?.changeDecisions());
     const configureAutosave = (settings: AutosaveSettings) => {
       autosaveSchedulerRef.current?.cancel();
       autosaveSettingsRef.current = settings;
@@ -606,6 +619,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       if (spec) view.dispatch(spec);
       return decided;
     },
+    changeDecisions: () => surfaceRef.current?.changeDecisions(),
     pendingChanges: (ids: string[]) => viewRef.current
       ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
       : [],

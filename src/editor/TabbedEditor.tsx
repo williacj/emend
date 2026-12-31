@@ -12,6 +12,7 @@ import {
   saveDocumentAs,
   saveTabSession,
   setOpenTabs,
+  type ChangeDecisions,
   type SessionPayload,
   type TabSessionReceipt,
 } from "./ipc";
@@ -1817,12 +1818,20 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     content: string,
     normalizeLineEndings: boolean,
     baseRevision: string | null,
+    changeDecisions?: ChangeDecisions,
   ): Promise<string | false> => {
     const projectRoot = rootRef.current;
     const tab = tabsRef.current.tabs.find((candidate) => candidate.path === path);
     if (!projectRoot || !tab?.surfaceIdentity) return false;
     try {
-      return await saveDocument(projectRoot, path, content, normalizeLineEndings, baseRevision);
+      return await saveDocument(
+        projectRoot,
+        path,
+        content,
+        normalizeLineEndings,
+        baseRevision,
+        ...(changeDecisions ? [changeDecisions] as const : []),
+      );
     } catch (error: unknown) {
       // A refused save is answered by the surface's changed-on-disk banner, not reported as a fault.
       if (!isRevisionConflict(error)) onError?.(error);
@@ -1851,6 +1860,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     path: string,
     content: string,
     normalizeLineEndings: boolean,
+    changeDecisions?: ChangeDecisions,
   ): Promise<boolean> => {
     const projectRoot = rootRef.current;
     if (!projectRoot) return false;
@@ -1878,6 +1888,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
         destination,
         content,
         normalizeLineEndings,
+        ...(changeDecisions ? [changeDecisions] as const : []),
       );
       setAdoptedBaselines((previous) => {
         const next = new Map(previous);
@@ -1997,7 +2008,13 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     try {
       // This buffer has never passed through the ordinary document-open line-ending policy. CJ's
       // #1379 ruling therefore keeps its bytes exactly as authored during adoption, including CRLF.
-      const receipt = await landAdoption(root, adoptionId, content);
+      const decisions = editorHandles.current.get(path)?.changeDecisions();
+      const receipt = await landAdoption(
+        root,
+        adoptionId,
+        content,
+        ...(decisions ? [decisions] as const : []),
+      );
       landedRevision = receipt.revision;
       destination = receipt.destination;
       landedPersistencePending = receipt.pending;
@@ -2187,8 +2204,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 onBlur={() => handleUntitledBlur(tab)}
                 onSaveAs={() => void handleUntitledSaveAs(tab)}
                 onSaveAdopted={tab.surfaceIdentity
-                  ? (content, normalize, baseRevision) =>
-                    saveAdoptedDocument(tab.path, content, normalize, baseRevision)
+                  ? (content, normalize, baseRevision, decisions) =>
+                    saveAdoptedDocument(tab.path, content, normalize, baseRevision, decisions)
                   : undefined}
                 onAdoptedSaved={tab.surfaceIdentity
                   ? (content, diskContent, revision) => recordAdoptedSavedBaseline(
@@ -2196,7 +2213,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                   )
                   : undefined}
                 onSaveAsAdopted={tab.surfaceIdentity
-                  ? (content, normalize) => saveAdoptedDocumentAs(tab.path, content, normalize)
+                  ? (content, normalize, decisions) =>
+                    saveAdoptedDocumentAs(tab.path, content, normalize, decisions)
                   : undefined}
                 autosaveIntervalMs={autosaveIntervalMs}
                 revealMarkupAtCursor={revealMarkupAtCursor}

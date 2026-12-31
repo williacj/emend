@@ -105,15 +105,19 @@ export interface SaveRunner {
   cancelTrailing(): void;
 }
 
-export function createSaveRunner(
-  write: (content: string) => Promise<void | boolean>,
+export function createSaveRunner<S = undefined>(
+  write: (content: string, snapshot?: S) => Promise<void | boolean>,
+  /** Read as each request arrives, so whatever it returns stays paired with that content. */
+  snapshot?: () => S,
 ): SaveRunner {
   let inFlight = false;
-  let trailing: { content: string; waiters: ((success: boolean) => void)[] } | null = null;
+  let trailing:
+    | { content: string; held?: S; waiters: ((success: boolean) => void)[] }
+    | null = null;
 
-  const run = (content: string, waiters: ((success: boolean) => void)[]) => {
+  const run = (content: string, held: S | undefined, waiters: ((success: boolean) => void)[]) => {
     inFlight = true;
-    Promise.resolve(write(content))
+    Promise.resolve(held === undefined ? write(content) : write(content, held))
       .then(
         (outcome) => outcome !== false,
         () => false,
@@ -124,23 +128,25 @@ export function createSaveRunner(
         if (trailing !== null) {
           const next = trailing;
           trailing = null;
-          run(next.content, next.waiters);
+          run(next.content, next.held, next.waiters);
         }
       });
   };
 
   const runner = ((content: string) =>
     new Promise<boolean>((resolve) => {
+      const held = snapshot?.();
       if (inFlight) {
         if (trailing) {
           trailing.content = content;
+          trailing.held = held;
           trailing.waiters.push(resolve);
         } else {
-          trailing = { content, waiters: [resolve] };
+          trailing = { content, held, waiters: [resolve] };
         }
         return;
       }
-      run(content, [resolve]);
+      run(content, held, [resolve]);
     })) as SaveRunner;
   runner.cancelTrailing = () => {
     if (trailing === null) return;

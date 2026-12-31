@@ -119,6 +119,7 @@ export async function saveDocument(
   content: string,
   normalizeLineEndings: boolean,
   baseRevision: string | null,
+  changeDecisions?: ChangeDecisions,
 ): Promise<string> {
   return callBackend<string>("save_document", {
     root,
@@ -126,8 +127,13 @@ export async function saveDocument(
     content,
     normalizeLineEndings,
     baseRevision,
+    ...(changeDecisions && { changeDecisions }),
   });
 }
+
+/** What a buffer holds for each recorded tracked change: the author's decision, or `null` while it
+ * is undecided there. Mirrors the backend's `BufferDecisions`; a save records it (FR-AGENT-9). */
+export type ChangeDecisions = Record<string, "accept" | "reject" | null>;
 
 /**
  * Writes `content` to `toPath` and carries the document's history (comments, change records, D21
@@ -146,6 +152,7 @@ export async function saveDocumentAs(
   toPath: string,
   content: string,
   normalizeLineEndings: boolean,
+  changeDecisions?: ChangeDecisions,
 ): Promise<string> {
   return callBackend<string>("save_document_as", {
     root,
@@ -153,6 +160,7 @@ export async function saveDocumentAs(
     toPath,
     content,
     normalizeLineEndings,
+    ...(changeDecisions && { changeDecisions }),
   });
 }
 

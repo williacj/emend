@@ -36,6 +36,7 @@ import {
   recreateMissingDocumentCapability,
   saveDocument,
   saveDocumentAs,
+  type ChangeDecisions,
   type DocumentPayload,
 } from "./ipc";
 import { focusAnchorInEditor, revealCommentThreadInEditor } from "./focusAnchor";
@@ -281,7 +282,7 @@ export interface EditorShellProps {
 /** Imperative surface the tab layer (`editor/TabbedEditor.tsx`) needs beyond props/callbacks. */
 export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
   "captureDictationTarget" | "retireDictationTarget" | "beginDictation" |
-  "showDictationPartial" | "clearDictation" | "commitDictationFinal"> {
+  "showDictationPartial" | "clearDictation" | "commitDictationFinal" | "changeDecisions"> {
   /**
    * The mounted doc's exact current text (TD-2 — no serializer, this is `state.doc` verbatim).
    * `undefined` until the view has actually mounted (the `open_document` load is async — the
@@ -798,6 +799,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         viewRef.current.dispatch(spec);
         return decided;
       },
+      changeDecisions: () => surfaceRef.current?.changeDecisions(),
       pendingChanges: (ids) => viewRef.current
         ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
         : [],
@@ -1064,7 +1066,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // on the shared atomic-write temp file. The runner serializes them and lets the latest content
     // win; each caller's own promise resolves once the write that actually carries its content
     // lands (see `createSaveRunner`).
-    const runSave = createSaveRunner(async (content) => {
+    const runSave = createSaveRunner<ChangeDecisions | undefined>(async (content, decisions) => {
       // This callback is the issuance boundary, including for a coalesced trailing request. Entry
       // guards improve responsiveness; this recheck is what makes not-yet-issued work revocable.
       if (retiredForMoveRef.current || missingRef.current || externalChangeRef.current) return false;
@@ -1087,6 +1089,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           content,
           normalizeLineEndingsRef.current,
           baseRevision,
+          ...(decisions ? [decisions] as const : []),
         );
         // Whatever else changed while this write was in flight, its atomic completion is the newest
         // disk state Emend itself has observed. Keep this disk-only baseline current so a poll
@@ -1146,7 +1149,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         // rejection only to keep the serialization chain usable for later authorized work.
         throw error;
       }
-    });
+    }, () => surfaceRef.current?.changeDecisions());
     runSaveRef.current = runSave;
 
     const triggerSave = (): void => {
@@ -1678,8 +1681,16 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // through), and the view is re-checked because an unmount could have landed in that window.
     if (!viewRef.current) return false;
     const content = serializeDocumentState(viewRef.current.state);
+    const decisions = surfaceRef.current?.changeDecisions();
     try {
-      await saveDocumentAs(root, path, destination, content, normalizeLineEndingsRef.current);
+      await saveDocumentAs(
+        root,
+        path,
+        destination,
+        content,
+        normalizeLineEndingsRef.current,
+        ...(decisions ? [decisions] as const : []),
+      );
     } catch (error: unknown) {
       onErrorRef.current?.(error);
       return false;
@@ -1775,6 +1786,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // unresolved (a real divergence — different bytes — still raises normally; see the `diverged`
     // predicate below, which no longer special-cases the recovery phase at all).
     dismissedDiskContentRef.current = diskContent;
+    surfaceRef.current?.discardDecisions();
     schedulerRef.current?.cancel();
     runSaveRef.current?.cancelTrailing();
     divergenceUndecidedRef.current = false;

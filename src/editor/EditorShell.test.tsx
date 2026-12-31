@@ -690,6 +690,53 @@ describe("editor/EditorShell — ref.decideChanges(): the ids-in seam for a call
     ]);
   });
 
+  it("sends each save what the buffer holds for a change: decided, undone and redone (FR-AGENT-9)", async () => {
+    const content = "Hello {++brave ++}world\n";
+    openDocumentMock.mockResolvedValueOnce({ content, revision: "blake3:abc" });
+    parseChangesMock.mockResolvedValueOnce([
+      { id: "chg-7", full: { from: 6, to: 18 }, kind: "insertion", text: { from: 9, to: 15 } },
+    ]);
+    const ref = createRef<EditorShellHandle>();
+    const { container } = render(<EditorShell ref={ref} root="/project" path="a.md" />);
+    await waitFor(() => expect(screen.getByText("1 of 1")).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    const decisionsSaved = async () => {
+      await act(async () => { await ref.current!.save(); });
+      return saveDocumentMock.mock.lastCall?.[5];
+    };
+
+    expect(await decisionsSaved()).toEqual({ "chg-7": null });
+    act(() => { ref.current?.decideChanges(["chg-7"], "accept"); });
+    expect(await decisionsSaved()).toEqual({ "chg-7": "accept" });
+    act(() => { undo(view); });
+    expect(await decisionsSaved()).toEqual({ "chg-7": null });
+    act(() => { redo(view); });
+    expect(await decisionsSaved()).toEqual({ "chg-7": "accept" });
+    act(() => { undo(view); });
+    act(() => { ref.current?.decideChanges(["chg-7"], "reject"); });
+    expect(await decisionsSaved()).toEqual({ "chg-7": "reject" });
+  });
+
+  it("sends no decision made over text a Reload threw away unsaved (FR-AGENT-9)", async () => {
+    const content = "Hello {++brave ++}world\n";
+    openDocumentMock.mockResolvedValueOnce({ content, revision: "blake3:abc" });
+    parseChangesMock.mockResolvedValueOnce([
+      { id: "chg-7", full: { from: 6, to: 18 }, kind: "insertion", text: { from: 9, to: 15 } },
+    ]);
+    parseChangesMock.mockResolvedValue([]);
+    const ref = createRef<EditorShellHandle>();
+    render(<EditorShell ref={ref} root="/project" path="a.md" />);
+    await waitFor(() => expect(screen.getByText("1 of 1")).toBeTruthy());
+
+    act(() => { ref.current?.decideChanges(["chg-7"], "accept"); });
+    // A delivery over the unsaved accept raises the changed-on-disk choice.
+    act(() => { ref.current?.applyDelivery(`${content}More.\n`, [], "blake3:def"); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Reload" })); });
+
+    await waitFor(() => expect(saveDocumentMock).toHaveBeenCalled());
+    expect(saveDocumentMock.mock.lastCall?.[5]).toBeUndefined();
+  });
+
   it("returns an empty array and changes nothing when none of the ids is a live change", async () => {
     const content = "Hello world\n";
     openDocumentMock.mockResolvedValueOnce({ content, revision: "blake3:abc" });
