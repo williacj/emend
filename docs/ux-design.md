@@ -547,9 +547,9 @@ When something goes wrong, the user may need to send Emend's log files to whoeve
 
 **What the user is told first.** This sentence always shows with the button, so the user can read it before they reach the files:
 
-`Log files record what Emend has done on this computer. They may include private details, such as the names of your files and projects. Check them before you send them to anyone.`
+`Log files record what Emend has done on this computer, such as when an agent run started or failed. Check them before you send them to anyone.`
 
-The sentence never says that the files are safe to share, or that they leave something out. `docs/tech-design.md`'s logging decision (williacj/emend#340) owns what the files hold. If it admits document text, prompts or agent replies, this sentence must name them.
+The sentence never says that the files are safe to share, or that they leave something out. `docs/tech-design.md` TD-34 owns what the files hold. It keeps out document text, prompts, agent replies and the user's file and folder names, so the sentence does not warn about them (the owner, 2026-12-31). If TD-34 ever admits one of these, this sentence must name it.
 
 **What using it does.**
 
