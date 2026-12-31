@@ -1,0 +1,392 @@
+// ABOUTME: D22 as the author meets it: a project holding version 1 folders is opened, then its
+// ABOUTME: comments are loaded and its documents saved through the commands the app calls.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+use tempfile::TempDir;
+
+use emend_lib::agent::project::{ProjectObservers, SharedOpenProject};
+use emend_lib::commands::comments::{load_comment_threads_on, ReconciledDocs, ThreadWire};
+use emend_lib::commands::document::save_document_on;
+use emend_lib::commands::project::{new_session, open_project_on};
+use emend_lib::store::service::SidecarStore;
+
+fn write(root: &Path, relative: &str, contents: &str) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+/// A v1 root comment whose offsets are UTF-16 code units into `document`, as v1 stored them.
+fn comment(id: &str, document: &str, quote: &str, resolved: bool) -> serde_json::Value {
+    let start = document
+        .find(quote)
+        .map_or(0, |at| document[..at].encode_utf16().count());
+    serde_json::json!({
+        "id": id,
+        "range": {
+            "start_offset": start,
+            "end_offset": start + quote.encode_utf16().count(),
+            "text_snapshot": quote,
+        },
+        "author": "user",
+        "content": format!("note {id}"),
+        "created_at": "2025-01-01T00:00:00Z",
+        "resolved": resolved,
+        "parent_id": null,
+    })
+}
+
+fn reply(id: &str, parent: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "range": null,
+        "author": "assistant",
+        "content": format!("reply {id}"),
+        "created_at": "2025-01-01T00:01:00Z",
+        "resolved": false,
+        "parent_id": parent,
+    })
+}
+
+fn write_comments(root: &Path, file: &str, rows: &[serde_json::Value]) {
+    write(
+        root,
+        &format!(".comments/{file}"),
+        &serde_json::to_string(rows).unwrap(),
+    );
+}
+
+fn change(id: &str, kind: &str, start: usize) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "type": kind, "startOffset": start, "author": "user",
+        "authorType": "human", "timestamp": "2025-01-01T00:00:00Z",
+    })
+}
+
+fn write_changes(root: &Path, file: &str, rows: &[serde_json::Value]) {
+    write(
+        root,
+        &format!(".track-changes/{file}"),
+        &serde_json::json!({ "trackingEnabled": true, "changes": rows }).to_string(),
+    );
+}
+
+fn open(root: &Path) -> (SharedOpenProject, String) {
+    let session = new_session();
+    let root = root.to_string_lossy().into_owned();
+    open_project_on(&session, root.clone(), ProjectObservers::default()).unwrap();
+    (session, root)
+}
+
+fn threads(root: &str, path: &str) -> BTreeMap<String, ThreadWire> {
+    load_comment_threads_on(
+        root,
+        path,
+        &HashSet::new(),
+        &ReconciledDocs::default(),
+        || 0,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|thread| (thread.id.clone(), thread))
+    .collect()
+}
+
+fn quoted<'a>(document: &'a str, thread: &ThreadWire) -> &'a str {
+    let anchor = thread.anchor.as_ref().unwrap();
+    &document[anchor.offset..anchor.offset + anchor.length]
+}
+
+/// Every file under `dir`, by relative path, with its bytes.
+fn files_under(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().to_string_lossy();
+                files.insert(name.replace('\\', "/"), fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn opening_a_v1_project_shows_its_comments_replies_and_resolutions() {
+    let dir = TempDir::new().unwrap();
+    let document = "The quick brown fox jumps over the lazy dog.\n";
+    write(dir.path(), "chapters/01.md", document);
+    write_comments(
+        dir.path(),
+        "chapters__01.md.json",
+        &[
+            comment("open", document, "quick brown", false),
+            reply("answer", "open"),
+            comment("done", document, "lazy dog", true),
+        ],
+    );
+
+    let (_session, root) = open(dir.path());
+    let threads = threads(&root, "chapters/01.md");
+
+    assert_eq!(threads["open"].body, "note open");
+    assert_eq!(threads["open"].replies.len(), 1);
+    assert_eq!(threads["open"].replies[0].body, "reply answer");
+    assert!(!threads["open"].resolved);
+    assert!(!threads["open"].orphaned);
+    assert_eq!(quoted(document, &threads["open"]), "quick brown");
+    assert!(threads["done"].resolved);
+    assert_eq!(quoted(document, &threads["done"]), "lazy dog");
+}
+
+#[test]
+fn a_v1_comment_stays_on_the_occurrence_its_utf16_offsets_name() {
+    for document in [
+        "é — “quoted” home,\nthen home, again.\n",
+        "é — “quoted” home,\r\nthen home, again.\r\n",
+        "\u{feff}é — “quoted” home,\nthen home, again.\n",
+    ] {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "notes.md", document);
+        // v1's editor counted over LF text without the byte-order mark.
+        let shown = document
+            .trim_start_matches('\u{feff}')
+            .replace("\r\n", "\n");
+        let start = shown[..shown.rfind("home").unwrap()].encode_utf16().count();
+        let mut second = comment("second", "", "home", false);
+        second["range"]["start_offset"] = start.into();
+        second["range"]["end_offset"] = (start + 4).into();
+        write_comments(dir.path(), "notes.md.json", &[second]);
+
+        let (_session, root) = open(dir.path());
+        let thread = &threads(&root, "notes.md")["second"];
+
+        assert!(!thread.orphaned, "{document:?}");
+        assert_eq!(
+            thread.anchor.as_ref().unwrap().offset,
+            document.rfind("home").unwrap(),
+            "{document:?}"
+        );
+    }
+}
+
+#[test]
+fn a_v1_quote_beside_punctuation_is_attached_after_text_was_added_before_it() {
+    let dir = TempDir::new().unwrap();
+    let document = "A new first line.\nWe went home, then slept.\n";
+    write(dir.path(), "notes.md", document);
+    write_comments(
+        dir.path(),
+        "notes.md.json",
+        &[comment("c1", "We went home, then slept.\n", "home", false)],
+    );
+
+    let (_session, root) = open(dir.path());
+    let thread = &threads(&root, "notes.md")["c1"];
+
+    assert!(!thread.orphaned);
+    assert_eq!(quoted(document, thread), "home");
+}
+
+#[test]
+fn a_v1_comment_whose_quote_is_gone_is_shown_orphaned_with_its_quote() {
+    let quote = "quick brown fox jumps over the very lazy dog today.";
+    let dir = TempDir::new().unwrap();
+    // Close enough for D17's fuzzy match, which must not stand in for the quote.
+    write(
+        dir.path(),
+        "notes.md",
+        "The quick brown fox jumps over the very lazy cat today.\n",
+    );
+    write_comments(
+        dir.path(),
+        "notes.md.json",
+        &[comment("c1", quote, quote, false)],
+    );
+
+    let (_session, root) = open(dir.path());
+    let thread = &threads(&root, "notes.md")["c1"];
+
+    assert!(thread.orphaned);
+    assert_eq!(thread.anchor.as_ref().unwrap().text_snapshot, quote);
+}
+
+#[test]
+fn opening_a_v1_project_records_each_change_still_marked_in_its_document() {
+    let marked = "Café — {++new++} and {--old--} and {~~a~>b~~}.\n";
+    let at = |marker: &str| {
+        marked[..marked.find(marker).unwrap()]
+            .encode_utf16()
+            .count()
+    };
+    // As recorded, and as left by text typed above the markers since v1 recorded them.
+    for document in [marked.to_string(), format!("A line added later.\n{marked}")] {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "notes.md", &document);
+        write_changes(
+            dir.path(),
+            "notes.md.json",
+            &[
+                change("ins", "insertion", at("{++")),
+                change("del", "deletion", at("{--")),
+                change("sub", "substitution", at("{~~")),
+            ],
+        );
+
+        open(dir.path());
+
+        let store = SidecarStore::new(dir.path());
+        let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
+        let records = store.fold_changes(id).unwrap().changes;
+        for (change_id, marker) in [
+            ("ins", "{++new++}"),
+            ("del", "{--old--}"),
+            ("sub", "{~~a~>b~~}"),
+        ] {
+            let anchor = &records[change_id].anchor;
+            assert_eq!(anchor.text_snapshot, marker, "{document:?}");
+            assert_eq!(anchor.offset, document.find(marker).unwrap());
+        }
+        assert!(dir.path().join(".emend/changes").is_dir());
+    }
+}
+
+#[test]
+fn reopening_a_v1_project_leaves_its_comment_logs_and_documents_byte_identical() {
+    let dir = TempDir::new().unwrap();
+    let document = "\u{feff}---\r\ntitle: x\r\n---\r\n\r\nSome {++new++} text";
+    write(dir.path(), "notes.md", document);
+    write_comments(
+        dir.path(),
+        "notes.md.json",
+        &[comment("c1", document, "text", true), reply("r1", "c1")],
+    );
+    write_changes(
+        dir.path(),
+        "notes.md.json",
+        &[change("ins", "insertion", 25)],
+    );
+
+    let (session, root) = open(dir.path());
+    threads(&root, "notes.md");
+    let logs = files_under(&dir.path().join(".emend/comments"));
+    assert!(!logs.is_empty());
+    drop(session);
+    let (_session, root) = open(dir.path());
+    threads(&root, "notes.md");
+
+    assert_eq!(files_under(&dir.path().join(".emend/comments")), logs);
+    assert_eq!(
+        fs::read(dir.path().join("notes.md")).unwrap(),
+        document.as_bytes()
+    );
+}
+
+#[test]
+fn opening_a_project_without_v1_folders_creates_nothing_for_the_import() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "notes.md", "text\n");
+
+    open(dir.path());
+
+    assert_eq!(
+        files_under(dir.path()).into_keys().collect::<Vec<_>>(),
+        ["notes.md"]
+    );
+    assert!(!dir.path().join(".emend").exists());
+}
+
+#[test]
+fn a_damaged_v1_file_does_not_hide_the_comments_of_the_others() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "notes.md", "text\n");
+    write(dir.path(), ".comments/broken.md.json", "[{\"id\":");
+    write_comments(
+        dir.path(),
+        "notes.md.json",
+        &[comment("c1", "text\n", "text", false)],
+    );
+
+    let (_session, root) = open(dir.path());
+
+    assert_eq!(threads(&root, "notes.md")["c1"].body, "note c1");
+}
+
+#[test]
+fn a_v1_import_that_fails_as_a_whole_leaves_the_project_open_and_writable() {
+    for failure in ["unreadable v1 folder", "damaged document map"] {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "notes.md", "text\n");
+        if failure == "unreadable v1 folder" {
+            write(dir.path(), ".comments", "not a folder");
+        } else {
+            write(dir.path(), ".emend/docs.json", "{not json");
+            write_comments(
+                dir.path(),
+                "notes.md.json",
+                &[comment("c1", "text\n", "text", false)],
+            );
+        }
+
+        let (session, root) = open(dir.path());
+        save_document_on(
+            &session,
+            root,
+            "notes.md".to_string(),
+            "edited\n".to_string(),
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+            "edited\n",
+            "{failure}"
+        );
+    }
+}
+
+#[test]
+fn a_v1_import_the_store_could_not_write_is_finished_by_a_later_open() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "notes.md", "text\n");
+    write(dir.path(), ".emend/docs.json", "{not json");
+    write_comments(
+        dir.path(),
+        "notes.md.json",
+        &[comment("c1", "text\n", "text", false)],
+    );
+    drop(open(dir.path()));
+
+    fs::remove_file(dir.path().join(".emend/docs.json")).unwrap();
+    let (_session, root) = open(dir.path());
+
+    assert_eq!(threads(&root, "notes.md")["c1"].body, "note c1");
+}
+
+#[test]
+fn a_v1_author_name_cannot_place_a_comment_log_outside_its_folder() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "notes.md", "text\n");
+    let authors = ["../../../escaped", "a/b", ""];
+    let rows = authors.map(|author| {
+        let mut row = comment(&format!("by {author}"), "text\n", "text", false);
+        row["author"] = author.into();
+        row
+    });
+    write_comments(dir.path(), "notes.md.json", &rows);
+
+    let (_session, root) = open(dir.path());
+
+    let threads = threads(&root, "notes.md");
+    assert_eq!(threads.len(), 3);
+    assert_eq!(threads["by ../../../escaped"].author, "../../../escaped");
+    assert!(!dir.path().join("escaped.jsonl").exists());
+}

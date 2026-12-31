@@ -55,6 +55,7 @@ use crate::project_files::{
     AutomaticRefresh, ProjectFiles, ProjectFilesObserver, ProjectPathRekeyer,
 };
 use crate::store::atomic;
+use crate::store::import_v1;
 use crate::store::lock::ProjectLockGuard;
 use crate::store::service::SidecarStore;
 use crate::store::transcript;
@@ -264,6 +265,9 @@ impl OpenProject {
         observers: ProjectObservers,
     ) -> io::Result<OpenProject> {
         let root = canonical_root(root.as_ref());
+        // Before anything watches or serves the project, so its first reader finds what version 1
+        // left (D22).
+        import_v1::upgrade_on_open(&root, io::stderr());
         let provider_session_file = app_local_data_dir
             .as_deref()
             .map(|dir| transcript::provider_session_file(dir, &root));

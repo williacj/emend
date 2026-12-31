@@ -146,8 +146,13 @@ rename or move updates only that map.
   (`"<algorithm>:<hex>"`, TD-6) naming the exact document text the anchor's
   `offset`/`length` were measured against. One exception: a comment the D22
   importer could not place keeps its v1 quote and offsets under a token that
-  names no document revision, with empty context, so a reader searches for the
-  quote and never trusts the offsets (D17).
+  names no document revision, with empty context, so a reader never trusts the
+  offsets and places it only where the quote occurs exactly once, never on
+  similar text (D17).
+- **A comment log's file name is its author with unsafe characters replaced.**
+  Control characters and `/ \ : * ? " < > |` become `_` in `<author>.jsonl`, and
+  an empty author is written to `_.jsonl`. The events keep the author as
+  written, and a reader folds every log whatever its name.
 
 ## Validation helper
 
