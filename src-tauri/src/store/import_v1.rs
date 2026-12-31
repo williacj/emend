@@ -152,11 +152,19 @@ pub struct V1ChangeEntry {
     pub id: String,
     #[serde(rename = "type")]
     pub change_type: V1ChangeType,
+    #[serde(deserialize_with = "change_offset")]
     pub start_offset: usize,
     pub author: String,
     pub timestamp: String,
     #[serde(default)]
     pub group_id: Option<String>,
+}
+
+/// Reads a change's offset, refusing one past any document's end: it marks the file as damaged,
+/// and the pairing arithmetic ([`likeliest_pairs`]) has no room for it. A comment's offsets need
+/// no limit, because its quote places it.
+fn change_offset<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    u32::deserialize(deserializer).map(|offset| offset as usize)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1907,12 +1915,22 @@ mod run_v1_upgrade_tests {
             &v1_comment("c1", "hi"),
         );
         write_file(dir.path(), ".track-changes/torn.md.json", "{");
+        write_file(dir.path(), "far.md", "{++new++}");
+        write_file(
+            dir.path(),
+            ".track-changes/far.md.json",
+            &v1_track_changes("ch1", 1 << 63),
+        );
         let mut diagnostics = Vec::new();
 
         upgrade_on_open(dir.path(), &mut diagnostics);
 
         let printed = String::from_utf8(diagnostics).unwrap();
-        for file in [".comments/broken.md.json", ".track-changes/torn.md.json"] {
+        for file in [
+            ".comments/broken.md.json",
+            ".track-changes/torn.md.json",
+            ".track-changes/far.md.json",
+        ] {
             let path: PathBuf = dir.path().join(file).components().collect();
             assert!(printed.contains(&path.display().to_string()), "{printed}");
         }

@@ -324,26 +324,57 @@ fn opening_a_project_without_v1_folders_creates_nothing_for_the_import() {
 #[test]
 fn a_damaged_v1_file_does_not_hide_the_comments_of_the_others() {
     let dir = TempDir::new().unwrap();
-    write(dir.path(), "notes.md", "text\n");
+    write(dir.path(), "notes.md", "{++new++} text\n");
     write(dir.path(), ".comments/broken.md.json", "[{\"id\":");
+    // Offsets no document has: a change is placed by its offset alone, a comment by its quote.
+    write(dir.path(), "damaged.md", "{++new++}\n");
+    write_changes(
+        dir.path(),
+        "damaged.md.json",
+        &[change("lost", "insertion", 1 << 63)],
+    );
+    let mut far = comment("c2", "", "text", false);
+    far["range"]["start_offset"] = u64::MAX.into();
+    far["range"]["end_offset"] = u64::MAX.into();
     write_comments(
         dir.path(),
         "notes.md.json",
-        &[comment("c1", "text\n", "text", false)],
+        &[comment("c1", "{++new++} text\n", "text", false), far],
+    );
+    write_changes(
+        dir.path(),
+        "notes.md.json",
+        &[change("ins", "insertion", 0)],
     );
 
     let (_session, root) = open(dir.path());
 
-    assert_eq!(threads(&root, "notes.md")["c1"].body, "note c1");
+    let threads = threads(&root, "notes.md");
+    assert_eq!(threads["c1"].body, "note c1");
+    assert_eq!(threads["c2"].body, "note c2");
+    assert!(!threads["c2"].orphaned);
+    let store = SidecarStore::new(dir.path());
+    let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
+    assert!(store.fold_changes(id).unwrap().changes.contains_key("ins"));
 }
 
 #[test]
 fn a_v1_import_that_fails_as_a_whole_leaves_the_project_open_and_writable() {
-    for failure in ["unreadable v1 folder", "damaged document map"] {
+    for failure in [
+        "unreadable v1 folder",
+        "damaged document map",
+        "damaged change offset",
+    ] {
         let dir = TempDir::new().unwrap();
-        write(dir.path(), "notes.md", "text\n");
+        write(dir.path(), "notes.md", "{++new++}\n");
         if failure == "unreadable v1 folder" {
             write(dir.path(), ".comments", "not a folder");
+        } else if failure == "damaged change offset" {
+            write_changes(
+                dir.path(),
+                "notes.md.json",
+                &[change("lost", "insertion", 1 << 63)],
+            );
         } else {
             write(dir.path(), ".emend/docs.json", "{not json");
             write_comments(
