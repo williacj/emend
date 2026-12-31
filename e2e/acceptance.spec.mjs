@@ -3365,6 +3365,16 @@ test.describe("P2a-6 tabs, session restore, dirty-close guard", () => {
     // The dirty edit was never saved — the file on disk is still exactly what it started as.
     expect(project.readSaved(secondPath)).toBe("# Second doc\n");
 
+    // Session saves queue behind one another, and a reload drops any not yet sent: wait for the
+    // one the last tab switch made, which carries the whole edit.
+    await expect.poll(() => {
+      const session = JSON.parse(readFileSync(join(project.root, ".emend", "tab-session.json"), "utf8"));
+      return {
+        active: session.active_path,
+        unsaved: session.tabs.find((tab) => tab.path === secondPath)?.unsaved_content,
+      };
+    }).toEqual({ active: secondPath, unsaved: expect.stringContaining(unsavedAddition) });
+
     // "Closing the project and reopening it" — a full reload discards every in-memory React
     // state, so restoring the tab set here can only come from the persisted `store::tab_session`
     // snapshot on disk, never leftover app state.
