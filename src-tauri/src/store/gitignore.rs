@@ -1,11 +1,11 @@
-// ABOUTME: Shared `.emend/.gitignore` maintenance (TD-12) for every machine-local runtime
-// ABOUTME: sidecar — appends an exclusion pattern once, never touches or reorders existing entries.
+// ABOUTME: Shared `.emend/.gitignore` maintenance (TD-12) for every machine-local runtime sidecar:
+// ABOUTME: keeps an exclusion rule in force by appending only, and asks what a version ignores.
 
 //! TD-12: TD-4 commits all of `.emend/` by default, but per-machine runtime state is meaningless
 //! off-machine and must never travel through checkpoint commits or review sync. The recorded
 //! exclusion mechanism is a **committed** `.emend/.gitignore` that each runtime sidecar's own
-//! module maintains on first write; this module is the one shared implementation, so a caller never
-//! reimplements the same idempotent append.
+//! module maintains; this module is the one shared implementation, so a caller never reimplements
+//! the same idempotent append.
 //!
 //! **The excluded list is exactly `tab-session.json`, and `store::tab_session` is the one
 //! production caller** (TD-12 amended, 2026-08-14). TD-20 moved the ownership registry — formerly
@@ -15,35 +15,158 @@
 //! file in its own decision-log line**, so a new caller is a recorded decision, never a quiet
 //! second `ensure_pattern` call.
 
-use std::fs;
-use std::io;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
-/// Ensures `emend_dir`'s `.gitignore` contains `pattern` on its own line, preceded by `comment`
-/// the first time it's added. Idempotent and non-destructive: appends nothing — and does not
-/// rewrite the file at all — once `pattern` is already present; existing entries (including ones
-/// this function didn't write) are always preserved. `emend_dir` is the project's `.emend/`
-/// directory itself (not the project root), and is created if missing.
+use git2::Repository;
+
+/// Ensures a `pattern` line in `emend_dir`'s `.gitignore` is in force, appending `comment` and that
+/// line where the rule is missing or a later line cancels it (TD-12 amended #265). Only ever
+/// appends, so every existing byte stays where it is, and writes nothing while the rule is in
+/// force. `pattern` is a plain file name in `emend_dir`, which is the project's `.emend/` directory
+/// itself (not the project root) and is created if missing. An error means the rule is not in force.
 pub fn ensure_pattern(emend_dir: &Path, pattern: &str, comment: &str) -> io::Result<()> {
     fs::create_dir_all(emend_dir)?;
     let path = emend_dir.join(".gitignore");
-    let existing = match fs::read_to_string(&path) {
+    // Git does not read a `.gitignore` that is a symbolic link, so no rule in one is in force.
+    if fs::symlink_metadata(&path).is_ok_and(|found| found.is_symlink()) {
+        return Err(io::Error::other(
+            ".emend/.gitignore is a symbolic link, which Git does not read",
+        ));
+    }
+    let existing = match fs::read(&path) {
         Ok(content) => content,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
-    if existing.lines().any(|line| line.trim() == pattern) {
+    if is_in_force(emend_dir, &existing, pattern)? {
         return Ok(());
     }
-    let mut updated = existing;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
+    let separator = if existing.is_empty() || existing.ends_with(b"\n") {
+        ""
+    } else {
+        "\n"
+    };
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)?
+        .write_all(format!("{separator}{comment}\n{pattern}\n").as_bytes())
+}
+
+/// Whether `content` holds the `pattern` line and no later line cancels it. Git goes by the last
+/// line that matches a name, so only the lines after the rule can.
+fn is_in_force(emend_dir: &Path, content: &[u8], pattern: &str) -> io::Result<bool> {
+    let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
+    let lines: Vec<&[u8]> = content.split(|&byte| byte == b'\n').map(trim_end).collect();
+    let Some(rule) = lines.iter().rposition(|line| *line == pattern.as_bytes()) else {
+        return Ok(false);
+    };
+    let later = &lines[rule + 1..];
+    if !later.iter().any(|line| line.starts_with(b"!")) {
+        return Ok(true);
     }
-    updated.push_str(comment);
-    updated.push('\n');
-    updated.push_str(pattern);
-    updated.push('\n');
-    fs::write(&path, updated)
+    // Each line is asked alone and without its `!`, so that the answer is only whether it matches.
+    let alone: Vec<Vec<u8>> = later
+        .iter()
+        .map(|line| line.strip_prefix(b"!").unwrap_or(line).to_vec())
+        .collect();
+    let scratch = tempfile::tempdir()?;
+    let probe = IgnoreProbe::load(scratch.path().join("probe"), &alone)?;
+    probe.fold_case_as(emend_dir)?;
+    for (version, line) in later.iter().enumerate().rev() {
+        if probe
+            .version_ignores(version, pattern)
+            .map_err(io::Error::other)?
+        {
+            return Ok(!line.starts_with(b"!"));
+        }
+    }
+    Ok(true)
+}
+
+/// A line without the carriage return and trailing spaces Git disregards.
+fn trim_end(line: &[u8]) -> &[u8] {
+    let mut line = line.strip_suffix(b"\r").unwrap_or(line);
+    while let Some(shorter) = line.strip_suffix(b" ") {
+        line = shorter;
+    }
+    line
+}
+
+/// Versions of `.emend/.gitignore` alone, asked through a scratch repository so that none of the
+/// author's other ignore rules answer for them. Each version has a folder of its own there, so that
+/// none can negate another's rule.
+pub(crate) struct IgnoreProbe {
+    directory: PathBuf,
+    repo: Repository,
+    versions: usize,
+}
+
+impl IgnoreProbe {
+    /// Creates `directory`, and removes it when the probe is dropped.
+    pub(crate) fn load(directory: PathBuf, versions: &[Vec<u8>]) -> io::Result<IgnoreProbe> {
+        let repo = Repository::init(&directory).map_err(io::Error::other)?;
+        let probe = IgnoreProbe {
+            directory,
+            repo,
+            versions: versions.len(),
+        };
+        probe
+            .repo
+            .config()
+            .and_then(|mut config| {
+                let absent = probe.directory.join("no-excludes");
+                config.set_str("core.excludesfile", &absent.to_string_lossy())
+            })
+            .map_err(io::Error::other)?;
+        let exclude = probe.repo.path().join("info").join("exclude");
+        if exclude.exists() {
+            fs::remove_file(exclude)?;
+        }
+        for (version, bytes) in versions.iter().enumerate() {
+            let folder = probe.directory.join(version.to_string());
+            fs::create_dir(&folder)?;
+            fs::write(folder.join(".gitignore"), bytes)?;
+        }
+        Ok(probe)
+    }
+
+    /// Matches names with the case folding of the repository `project_path` lies in, if any.
+    fn fold_case_as(&self, project_path: &Path) -> io::Result<()> {
+        let folds = Repository::discover(project_path)
+            .and_then(|project| project.config()?.get_bool("core.ignorecase"));
+        if let Ok(folds) = folds {
+            self.repo
+                .config()
+                .and_then(|mut config| config.set_bool("core.ignorecase", folds))
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    /// Whether any version ignores `sidecar`, a path inside `.emend/`.
+    pub(crate) fn ignores(&self, sidecar: &str) -> Result<bool, git2::Error> {
+        for version in 0..self.versions {
+            if self.version_ignores(version, sidecar)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn version_ignores(&self, version: usize, sidecar: &str) -> Result<bool, git2::Error> {
+        self.repo.is_path_ignored(format!("{version}/{sidecar}"))
+    }
+}
+
+impl Drop for IgnoreProbe {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.directory) {
+            eprintln!("Emend could not remove its ignore-rule probe: {error}");
+        }
+    }
 }
 
 #[cfg(test)]
