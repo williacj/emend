@@ -45,6 +45,7 @@ import {
 import { changesOf, type BufferChanges } from "./trackedChanges";
 import type { UnsavedAttribution } from "./sessionPersistence";
 import {
+  createDiskReadGuard,
   createExternalChangePoller,
   DEFAULT_EXTERNAL_CHANGE_POLL_MS,
   isExternallyChanged,
@@ -261,6 +262,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   const externalChangeRef = useRef<{ diskContent: string; diskRevision: string } | null>(null);
   const savedContentRef = useRef("");
   const diskContentRef = useRef("");
+  const diskReadsRef = useRef(createDiskReadGuard());
   // An adopted file has comments resolved against its disk text, so highlights are seeded from the
   // text and revision last saved or delivered, never from the list or the live buffer.
   const commentSourceRef = useRef(adoptedPath && adoptedBaseline
@@ -504,6 +506,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       // The write really landed even when a newer disk revision won the UI race. Record only that
       // disk observation here; the live buffer may be declared saved solely if its authorization
       // epoch still owns the document's unresolved external-change episode.
+      diskReadsRef.current.replaced(diskContentRef.current, written);
       diskContentRef.current = written;
       // This write replaced whatever was dismissed before it was issued.
       if (dismissedDiskContentRef.current === dismissedAtIssue) {
@@ -546,8 +549,8 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       if (missingRef.current || externalChangeRef.current) return;
       const generation = ++diskReadGenerationRef.current;
       try {
-        const disk = await openDocument(root, adoptedPath);
-        if (generation !== diskReadGenerationRef.current) return;
+        const { disk, replaced } = await diskReadsRef.current.read(() => openDocument(root, adoptedPath));
+        if (generation !== diskReadGenerationRef.current || replaced.has(disk.content)) return;
         // A clean surface waits for the agent's own write, as `EditorShell`'s poll does.
         const view = viewRef.current;
         if (

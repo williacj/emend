@@ -41,6 +41,7 @@ import {
 import { focusAnchorInEditor, revealCommentThreadInEditor } from "./focusAnchor";
 import { KEYMAP } from "./keymap";
 import {
+  createDiskReadGuard,
   createExternalChangePoller,
   DEFAULT_EXTERNAL_CHANGE_POLL_MS,
   isExternallyChanged,
@@ -663,6 +664,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   // file vanished can land after it comes back and settle the episode with pre-deletion bytes,
   // resuming writes over whatever now occupies the path — the same loss by a longer route (#1595).
   const diskReadGenerationRef = useRef(0);
+  const diskReadsRef = useRef(createDiskReadGuard());
   // Whether a divergence has been raised and not yet answered. `externalChange` is the same fact as
   // React state, but a save that waited out the pause resumes inside the read's own continuation,
   // one render too early to see it — so the ref is what that save consults (review round 1).
@@ -1107,6 +1109,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         // that is the known-publication case the next line records.
         if (ownPublication === publication) ownPublication = null;
         if (cancelled || missingRef.current) return false;
+        diskReadsRef.current.replaced(diskContentRef.current, written);
         diskContentRef.current = written;
         // This write replaced whatever was dismissed. One issued before the dismissal may have
         // reached the file first, so it says nothing about it.
@@ -1377,8 +1380,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           if (cancelled || !viewRef.current) return;
           const generation = ++diskReadGenerationRef.current;
           let disk: DocumentPayload;
+          let replaced: ReadonlySet<string>;
           try {
-            disk = await openDocument(root, path);
+            ({ disk, replaced } = await diskReadsRef.current.read(() => openDocument(root, path)));
           } catch (error: unknown) {
             // A transient read failure (e.g. the file briefly missing mid-external-write) is not
             // reported as an editor error — the next poll tries again. Any write pause stays on:
@@ -1403,6 +1407,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // reporting them would raise FR-ED-7 for content that is not there, and settling the
             // Missing episode with them would resume writes over bytes never read.
             if (cancelled || generation !== diskReadGenerationRef.current) return;
+            if (replaced.has(disk.content)) return;
             // A clean tab waits for the agent's own write to arrive as tracked changes (finding
             // M11). Neither baseline moves, so a save is refused until the tab has read the bytes.
             if (
@@ -1423,7 +1428,10 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // observing. Recognize that issued payload specifically, and move only the disk baseline:
             // captured C remains the choice until a genuinely different external D arrives.
             const isOwnPublication = disk.content === ownPublication?.content;
-            if (isOwnPublication) diskContentRef.current = disk.content;
+            if (isOwnPublication) {
+              diskReadsRef.current.replaced(diskContentRef.current, disk.content);
+              diskContentRef.current = disk.content;
+            }
             // A write can land without reporting its revision (Recreate), and the comment
             // highlights are only seeded at a known one.
             if (disk.content === diskContentRef.current && documentRevisionRef.current !== disk.revision) {

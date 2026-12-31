@@ -2071,6 +2071,58 @@ test.describe("P2a-2 walking skeleton", () => {
     await expect.poll(() => project.readSaved()).toBe(revised);
   });
 
+  // The disk poll can read the file before an autosave and answer after it. Those bytes are the
+  // ones the save replaced, not an outside edit, and must not stop later saves. The test holds one
+  // real read's answer until the save has been answered (test-plan §7b: transport cadence only).
+  test("a disk read answered after a later autosave does not stop the next save", async ({ page }) => {
+    await page.goto("/");
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+    await expect(editor).toContainText("Walking skeleton");
+
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    let answered;
+    const readTaken = new Promise((resolve) => { answered = resolve; });
+    let held = false;
+    await page.route("**/open_document", async (route) => {
+      if (held || route.request().method() !== "POST") return route.continue();
+      held = true;
+      const response = await route.fetch();
+      answered();
+      await released;
+      await route.fulfill({ response });
+    });
+    await readTaken;
+
+    // One page task and one frame, so an answer's handler and the render it causes have run.
+    const settle = () => page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
+    );
+    const finished = (command) => page.waitForEvent(
+      "requestfinished",
+      (request) => request.url().endsWith(command) && request.method() === "POST",
+    );
+
+    await editor.click();
+    await page.keyboard.press(`${mod}+a`);
+    const autosaved = finished("/save_document");
+    await page.keyboard.type("# Walking skeleton\n\n");
+    await autosaved;
+    await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\n");
+    await settle();
+
+    const lateAnswer = finished("/open_document");
+    release();
+    await lateAnswer;
+    await settle();
+
+    await page.keyboard.type("Saved after a late read.");
+    await page.keyboard.press(`${mod}+s`);
+
+    await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\nSaved after a late read.");
+  });
+
   test("file-backed rich text uses the bundled document-body typography (#2386)", async ({
     page,
   }) => {

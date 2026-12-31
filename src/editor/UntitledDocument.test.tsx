@@ -1139,6 +1139,26 @@ describe("editor/UntitledDocument", () => {
       expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed", true, "r2");
     });
 
+    it("takes a read answered after a later save as stale on the adopted surface", async () => {
+      const { ref, view, onSaveAdopted } = await adoptedDirty();
+      let answer!: (payload: { content: string; revision: string }) => void;
+      openDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      act(() => ref.current!.setAutosaveSettings({ enabled: false, interval_ms: 1000 }));
+      await act(() => vi.advanceTimersByTimeAsync(DEFAULT_EXTERNAL_CHANGE_POLL_MS));
+      await act(async () => {
+        await ref.current!.save();
+      });
+
+      await act(async () => answer({ content: "draft", revision: "r1" }));
+
+      expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " more" } }));
+      await act(async () => {
+        await ref.current!.save();
+      });
+      expect(onSaveAdopted).toHaveBeenLastCalledWith("draft typed more", true, "r3");
+    });
+
     it("turns a save the backend refuses into the banner and saves over it only on Keep mine", async () => {
       const { onSaveAdopted } = await adoptedDirty();
       openDocumentMock.mockResolvedValue({ content: REVISION, revision: "r2" });
