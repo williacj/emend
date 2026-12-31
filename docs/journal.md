@@ -870,6 +870,10 @@ Review found that a refused script grant correctly left the callback pending but
 
 - [2026-07-29] **A checked-in lint workflow is not a gate when that workflow is disabled, and an unpinned `stable` formatter makes restoring the gate a repo-wide surprise (#817).** The disabled hosted `ci.yml` still described rustfmt, clippy, and test-matrix enforcement, but the only live self-hosted workflow ran none of them; CLAUDE.md and `docs/test-matrix.md` therefore claimed automation that no PR exercised. Rust 1.97.0's rustfmt exposed drift across 28 Rust files, while clippy found three warnings under `--workspace --all-targets -- -D warnings`. The repair puts all three checks in the live Windows workflow, adds the traceability-owning docs to its path filter, and pins Rust 1.97.0 plus rustfmt/clippy in `rust-toolchain.toml`; the disabled workflow names the same version so re-enabling it cannot select a different formatter. General rule: audit enforcement at the active trigger-to-command edge, not by the presence of a workflow file, and make formatter upgrades explicit before treating format as a hard gate. Traces test-plan §4/§9; regression contract: `NI-live-quality-gates`.
 
+## 2026-12-30 — #361: what to read when a fixture folder removal stalls
+
+The cause is still unknown. The next stall prints `fixture cleanup evidence:` lines (`e2e/support/removalStallEvidence.mjs`); put them on a new card with the test output. The write-and-delete probe uses the same libuv threadpool as the removal, so a slow probe can mean a busy pool as well as a slow disk. The event-loop delay tells a blocked process from a blocked file system call.
+
 ## 2026-12-26 — #296: two suite failures under a cold Rust build
 
 Both were seen once, running `npm test` and `npm run test:e2e` beside a cold `cargo test --workspace`. Neither was reproduced afterwards, so both causes are inferred.
