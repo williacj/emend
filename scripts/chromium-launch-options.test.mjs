@@ -176,10 +176,21 @@ test(
   },
 );
 
-test("on macOS and Windows the e2e Chromium is given no environment of its own (#360)", () => {
+// The variables the config itself sets for the run, which the browser inherits with the rest.
+const RUN_VARIABLES = ["EMEND_E2E_TEST_DRIVER_PORT", "EMEND_E2E_TEST_DRIVER_URL", "EMEND_E2E_VITE_PORT"];
+
+test("on macOS and Windows the e2e Chromium inherits the runner's environment headed or not (#360)", () => {
   for (const platform of ["darwin", "win32"]) {
-    const { launchOptions } = loadConfig(platform, { startedWith: startedEnvironment() });
-    assert.equal("env" in launchOptions, false, platform);
+    for (const args of [[], ["--headed"]]) {
+      const label = `${platform} ${args.join(" ")}`;
+      const startedWith = startedEnvironment();
+      const { launchOptions, marked } = loadConfig(platform, { args, startedWith });
+      // With no `env` of its own, the browser inherits what the config load leaves in `process.env`.
+      assert.equal("env" in launchOptions, false, label);
+      for (const [name, value] of Object.entries(startedWith)) assert.equal(marked[name], value, `${label} ${name}`);
+      const added = Object.keys(marked).filter((name) => name.startsWith("EMEND_") && !(name in startedWith));
+      assert.deepEqual(added.sort(), RUN_VARIABLES, label);
+    }
   }
 });
 

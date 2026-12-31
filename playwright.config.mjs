@@ -42,9 +42,10 @@ const TEST_DRIVER_URL = `http://127.0.0.1:${TEST_DRIVER_PORT}`;
 process.env.EMEND_E2E_TEST_DRIVER_URL = TEST_DRIVER_URL;
 
 // #360: `--headed` is on the runner's command line and not on a worker's, so the runner's first load
-// of this config passes it on to the workers, which launch the browser.
+// of this config passes it on to the workers, which launch the browser. Linux alone: the browser
+// inherits this variable, and elsewhere its environment is not this card's to change.
 const HEADED_ENV = "EMEND_E2E_HEADED";
-if (process.argv.includes("--headed")) process.env[HEADED_ENV] = "1";
+if (process.platform === "linux" && process.argv.includes("--headed")) process.env[HEADED_ENV] = "1";
 
 // #1814: when set, the run also writes a JSON results document for the test-matrix execution
 // gate (test-plan §9). Playwright 1.61 has no env var for the JSON reporter's output path, and
