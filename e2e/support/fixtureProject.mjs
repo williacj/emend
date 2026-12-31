@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, write
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { reportRemovalStall, watchEventLoopDelay } from "./removalStallEvidence.mjs";
+import { observeRemoval, reportRemovalStall } from "./removalStallEvidence.mjs";
 import { closeProject } from "./testDriverClient.mjs";
 
 // Playwright bounds most tests at 30 seconds (`playwright.config.mjs`); a few (#1317) carry a
@@ -98,6 +98,7 @@ async function removeDirectory(root, budgetMs, evidenceMs) {
     `directory removal did not settle within ${budgetMs}ms after ${attempts} ` +
     `attempt${attempts === 1 ? "" : "s"}; ` +
     `last error ${lastCode}; remaining entries: ${describeEntries(root)}`;
+  const observation = observeRemoval(startedAt);
   const retried = async () => {
     for (;;) {
       attempts += 1;
@@ -115,10 +116,10 @@ async function removeDirectory(root, budgetMs, evidenceMs) {
     }
   };
 
-  const loopDelay = watchEventLoopDelay();
   let removal;
   try {
-    removal = retried();
+    // Closed as the removal settles, ahead of anything waiting on it.
+    removal = retried().finally(observation.end);
     // A removal the budget gave up on keeps running. If it goes on to finish, say how long it took,
     // however late: that tells a slow removal from one that never ends.
     removal.then(
@@ -144,15 +145,12 @@ async function removeDirectory(root, budgetMs, evidenceMs) {
         root,
         failure,
         removal,
-        startedAt,
         budgetMs,
         limitMs: evidenceMs,
-        loopDelay,
+        observation,
       });
     }
     throw error;
-  } finally {
-    loopDelay.stop();
   }
 }
 

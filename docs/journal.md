@@ -874,6 +874,8 @@ Review found that a refused script grant correctly left the callback pending but
 
 The cause is still unknown. The next stall prints `fixture cleanup evidence:` lines (`e2e/support/removalStallEvidence.mjs`); put them on a new card with the test output. The write-and-delete probe uses the same libuv threadpool as the removal, so a slow probe can mean a busy pool as well as a slow disk. The event-loop delay tells a blocked process from a blocked file system call.
 
+A removal past its limit keeps retrying for the evidence window too. The live-writer cell in `scripts/e2e-fixture-cleanup.test.mjs` sets a short `stallEvidence` for that reason: with the default, its writer used up `/tmp` and other suites failed with `ENOSPC`, while `df` showed free space once it stopped.
+
 ## 2026-12-26 — #296: two suite failures under a cold Rust build
 
 Both were seen once, running `npm test` and `npm run test:e2e` beside a cold `cargo test --workspace`. Neither was reproduced afterwards, so both causes are inferred.

@@ -204,8 +204,10 @@ test("a directory a live writer keeps refilling still settles inside the removal
     while (readdirSync(project.root).length < 2_000) await new Promise(setImmediate);
     const startedAt = Date.now();
 
+    // A short evidence limit: the removal goes on retrying through it, and the writer fills the
+    // temporary file system for as long as that lasts, to the cost of suites running beside this one.
     const error = await cleanupFailure(project, fakePage(), {
-      budgets: { removeDirectory: 500 },
+      budgets: { removeDirectory: 500, stallEvidence: 50 },
     });
     const elapsed = Date.now() - startedAt;
 
@@ -398,6 +400,55 @@ test("a removal past its limit states the longest event-loop delay during it", a
     const longest = Number.parseInt(evidence(project.root, LOOP_DELAY), 10);
     assert.ok(longest >= 250, `expected the 300ms hold to show, got ${longest}ms`);
   } finally {
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+/** Holds the event loop for `ms`, as slow diagnostic output would. */
+const holdLoop = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** The delay and the interval it was measured over, as the evidence about `root` states them. */
+function loopDelayEvidence(root) {
+  const stated = evidence(root, LOOP_DELAY);
+  const [, longest, over] = /^(\d+)ms over (\d+)ms$/.exec(stated);
+  return { longest: Number(longest), over: Number(over) };
+}
+
+test("a pause after the removal finishes changes neither its duration nor its event-loop delay", { timeout: 60_000 }, async () => {
+  const project = createFixtureProject("# fixture\n");
+  let completedAfter;
+  // The pause starts once the removal has finished and said so, before the evidence about it.
+  completionWaiters.set(project.root, (line) => {
+    completedAfter = Number(/completed after (\d+)ms/.exec(line)[1]);
+    holdLoop(300);
+  });
+  try {
+    await stallRemoval(project, { stallEvidence: 30_000 });
+
+    const duration = Number(/^finished (\d+)ms/.exec(evidence(project.root, AFTERWARDS))[1]);
+    const { longest, over } = loopDelayEvidence(project.root);
+    assert.ok(duration <= completedAfter, `finished by ${completedAfter}ms, reported ${duration}ms`);
+    assert.equal(over, duration);
+    assert.ok(longest <= over, `a ${longest}ms delay cannot come from a ${over}ms removal`);
+  } finally {
+    completionWaiters.delete(project.root);
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("a pause after the wait for the removal ends does not count towards its event-loop delay", async () => {
+  const project = createFixtureProject("# fixture\n");
+  const hold = mock.method(evidenceSink, "hold", (line) => {
+    evidenceLines.push(line);
+    if (line.includes(`${AFTERWARDS}: had not finished`)) holdLoop(300);
+  });
+  try {
+    await stallRemoval(project, { stallEvidence: 50 });
+
+    const waited = /^had not finished (\d+)ms/.exec(evidence(project.root, AFTERWARDS))[1];
+    assert.equal(loopDelayEvidence(project.root).over, Number(waited));
+  } finally {
+    hold.mock.restore();
     rmSync(project.root, { recursive: true, force: true });
   }
 });

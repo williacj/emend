@@ -9,10 +9,13 @@ const SAMPLE_INTERVAL_MS = 10;
 const describeError = (error) => error?.code ?? error?.message ?? String(error);
 
 /**
- * Samples how late the event loop runs a short timer. `longestMs()` includes the wait still in
- * progress, so a loop blocked up to the moment of asking is counted.
+ * Observes a removal begun at `startedAt`, sampling how late the event loop runs a short timer.
+ * The first call of `end()` closes the observation: it fixes how long it ran and the longest delay
+ * in it, counting the wait still in progress. Later calls answer the same, so nothing done after
+ * the removal, or after the wait for it, can change either figure.
  */
-export function watchEventLoopDelay() {
+export function observeRemoval(startedAt) {
+  let ended;
   let last = performance.now();
   let longest = 0;
   const sample = () => {
@@ -23,11 +26,14 @@ export function watchEventLoopDelay() {
   const timer = setInterval(sample, SAMPLE_INTERVAL_MS);
   timer.unref();
   return {
-    longestMs: () => {
-      sample();
-      return Math.round(longest);
+    end: () => {
+      if (!ended) {
+        sample();
+        clearInterval(timer);
+        ended = { elapsedMs: Date.now() - startedAt, longestDelayMs: Math.round(longest) };
+      }
+      return ended;
     },
-    stop: () => clearInterval(timer),
   };
 }
 
@@ -92,20 +98,18 @@ async function within(work, limitMs, fallback) {
  *   root: string,
  *   failure: string,
  *   removal: Promise<unknown>,
- *   startedAt: number,
  *   budgetMs: number,
  *   limitMs: number,
- *   loopDelay: { longestMs: () => number },
+ *   observation: ReturnType<typeof observeRemoval>,
  * }} stall
  */
 export async function reportRemovalStall({
   root,
   failure,
   removal,
-  startedAt,
   budgetMs,
   limitMs,
-  loopDelay,
+  observation,
 }) {
   const report = (line) => console.warn(`fixture cleanup evidence: ${line} [root ${root}]`);
   const attempt = async (name, collect) => {
@@ -119,7 +123,6 @@ export async function reportRemovalStall({
       }
     }
   };
-  const sinceStart = () => Date.now() - startedAt;
 
   await attempt("failure", () => `${failure}; collecting evidence for at most ${limitMs}ms`);
   await attempt("file system type", () =>
@@ -131,19 +134,19 @@ export async function reportRemovalStall({
     ),
     attempt("removal afterwards", () => {
       const ended = (how) =>
-        `${how} ${sinceStart()}ms after it started (time limit ${budgetMs}ms)`;
+        `${how} ${observation.end().elapsedMs}ms after it started (time limit ${budgetMs}ms)`;
       return within(
         removal.then(
           () => ended("finished"),
           (error) => ended(`failed with ${describeError(error)}`),
         ),
         limitMs,
-        () => `had not finished ${sinceStart()}ms after it started (time limit ${budgetMs}ms)`,
+        () => ended("had not finished"),
       );
     }),
   ]);
-  await attempt(
-    "longest event-loop delay during the removal",
-    () => `${loopDelay.longestMs()}ms over ${sinceStart()}ms`,
-  );
+  await attempt("longest event-loop delay during the removal", () => {
+    const { longestDelayMs, elapsedMs } = observation.end();
+    return `${longestDelayMs}ms over ${elapsedMs}ms`;
+  });
 }
