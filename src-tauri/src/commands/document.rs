@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -396,23 +396,18 @@ pub fn save_document_deciding_on(
     let delivered = atomic::hold_document_writes();
     let doc_id = sidecar_doc_id(&root, &path);
     let written = as_written(&content, normalize_line_endings).into_owned();
-    publish_recording_decisions(
-        Path::new(&root.clone()),
-        doc_id,
-        &written,
-        decisions,
-        || {
-            save_held_document_on(
-                &delivered,
-                session,
-                root,
-                path,
-                content,
-                normalize_line_endings,
-                base_revision,
-            )
-        },
-    )
+    let project = PathBuf::from(&root);
+    publish_recording_decisions(&project, doc_id, &written, decisions, || {
+        save_held_document_on(
+            &delivered,
+            session,
+            root,
+            path,
+            content,
+            normalize_line_endings,
+            base_revision,
+        )
+    })
 }
 
 /// [`save_document_over_on`] for a caller that already has TD-7's write-hold, which it shows by

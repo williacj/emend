@@ -3,6 +3,9 @@
 
 use emend_lib::agent::project::ProjectObservers;
 use emend_lib::agent::state::McpContext;
+use emend_lib::commands::adoption::{
+    land_adoption_deciding_on, prepare_adoption_on, AdoptionCoordinator,
+};
 use emend_lib::commands::document::{
     save_document_as_deciding_on, save_document_deciding_on, CommandError,
 };
@@ -176,6 +179,52 @@ fn a_refused_save_records_no_decision() {
     assert!(refused.is_err());
     assert_eq!(stored(&dir, DOC, &ids[0]), None);
     assert_eq!(stored(&dir, DOC, &ids[1]), None);
+}
+
+#[test]
+fn an_untitled_buffers_first_save_as_records_its_decisions() {
+    let (source, content, ids) = twins();
+    // The same records, held by an untitled buffer that has no file yet.
+    let records = {
+        let store = SidecarStore::new(source.path());
+        let id = store.doc_id_for_path(DOC).unwrap().unwrap();
+        store.fold_changes(id).unwrap().changes
+    };
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let app_data = TempDir::new().unwrap();
+    let coordinator = AdoptionCoordinator::new(app_data.path().to_path_buf());
+    let store = SidecarStore::new(dir.path());
+    let doc_id = store.mint_doc_id();
+    for record in records.values() {
+        store.append_change_record(doc_id, record).unwrap();
+    }
+    let saved = content.replacen(MARKER, "dog", 1);
+    prepare_adoption_on(
+        &coordinator,
+        root.clone(),
+        "a1".into(),
+        "old.md".into(),
+        DOC.into(),
+        doc_id.to_string(),
+        false,
+        saved.clone(),
+        "2026-12-30T00:00:00.000Z".into(),
+    )
+    .unwrap();
+
+    land_adoption_deciding_on(
+        &coordinator,
+        &new_session(),
+        root,
+        "a1".into(),
+        saved,
+        &buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)]),
+    )
+    .unwrap();
+
+    assert_eq!(pending_ids(&dir), [ids[1].clone()]);
+    assert_eq!(stored(&dir, DOC, &ids[0]), Some(Some(Outcome::Accepted)));
 }
 
 #[test]

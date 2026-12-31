@@ -832,6 +832,7 @@ impl SidecarStore {
         if records.is_empty() {
             return Ok(());
         }
+        let _write = lock_change_writes();
         let mut fold = self.fold_changes(id)?;
         fold.apply(records.iter().cloned());
         self.write_changes(id, &fold)
@@ -862,6 +863,7 @@ impl SidecarStore {
         id: Uuid,
         outcomes: &std::collections::BTreeMap<String, Option<Option<changes::Outcome>>>,
     ) -> Result<(), SidecarError> {
+        let _write = lock_change_writes();
         let mut fold = self.fold_changes(id)?;
         for (change_id, outcome) in outcomes {
             if let Some(record) = fold.changes.get_mut(change_id) {
@@ -886,6 +888,15 @@ impl SidecarStore {
     pub fn watch(&self) -> notify::Result<SidecarWatcher> {
         SidecarWatcher::watch(&self.emend_dir())
     }
+}
+
+/// Serializes each read-modify-write of a changes file: a delivery appending records and a save
+/// recording outcomes would otherwise drop one another's. Taken last, and held over no other lock.
+fn lock_change_writes() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGE_WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(windows)]

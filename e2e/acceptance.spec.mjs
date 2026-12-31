@@ -3711,6 +3711,41 @@ test.describe("P2a-5 redline decorations + accept/reject triage", () => {
     expect(saveResponse.ok()).toBe(true);
     expect(project.readSaved()).toBe(expectedSaved);
   });
+
+  test("a save records which of two identical changes the author accepted, and an undo clears it (FR-AGENT-9)", async ({
+    page,
+  }) => {
+    project = createFixtureProject("cat and cat\n");
+    const twice = [0, 8].map((offset) => ({ range: { offset, length: 3 }, replacement: "dog" }));
+    await proposeChanges(project.root, project.path, "cat and cat\n", twice, "twice");
+    const recordedOutcomes = () => {
+      const changes = join(project.root, ".emend", "changes");
+      const records = Object.values(JSON.parse(readFileSync(join(changes, readdirSync(changes)[0]), "utf8")));
+      return records.sort((a, b) => a.anchor.offset - b.anchor.offset).map((record) => record.outcome);
+    };
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDoc(page, project.root, project.path);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("1 of 2");
+    const editor = page.locator(".cm-content");
+    const save = async () => {
+      const saved = page.waitForResponse("**/save_document");
+      await page.keyboard.press(`${mod}+s`);
+      expect((await saved).ok()).toBe(true);
+    };
+
+    await editor.click();
+    await page.keyboard.press(`${mod}+Home`);
+    await page.keyboard.press(`${mod}+Enter`);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("1 of 1");
+    await save();
+    expect(recordedOutcomes()).toEqual(["accepted", null]);
+
+    await page.keyboard.press(`${mod}+z`);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("of 2");
+    await save();
+    expect(recordedOutcomes()).toEqual([null, null]);
+  });
 });
 
 test.describe("P2a-22 J8 zero-provider editor-only mode", () => {
