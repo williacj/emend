@@ -66,51 +66,87 @@ impl NameRules {
 /// The names Git already holds, which a file on disk keeps when it is the same file.
 struct HeldNames {
     rules: NameRules,
-    /// Each path and each folder above it, by identity, in every spelling held.
-    spellings: BTreeMap<String, BTreeSet<String>>,
+    /// Each held path, by identity, in every spelling held.
+    files: BTreeMap<String, BTreeSet<String>>,
+    /// Each folder above a held path, likewise.
+    folders: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl HeldNames {
     fn new<'a>(rules: NameRules, held: impl Iterator<Item = &'a str>) -> HeldNames {
-        let mut spellings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        let mut folders = BTreeMap::new();
+        let add = |into: &mut BTreeMap<String, BTreeSet<String>>, name: &str| {
+            let same = into.entry(rules.identity(name).into_owned());
+            same.or_default().insert(name.to_string());
+        };
         for path in held {
-            let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
-            for name in folders.chain([path]) {
-                let same = spellings.entry(rules.identity(name).into_owned());
-                same.or_default().insert(name.to_string());
+            add(&mut files, path);
+            for (end, _) in path.match_indices('/') {
+                add(&mut folders, &path[..end]);
             }
         }
-        HeldNames { rules, spellings }
+        HeldNames {
+            rules,
+            files,
+            folders,
+        }
     }
 
     /// The path Git records for the file that is at `on_disk`, or `None` where it holds more than
-    /// one spelling of the file or of a folder above it.
+    /// one spelling of the file's whole path.
     fn path_of(&self, on_disk: &str) -> Option<String> {
-        let mut path = String::new();
-        let mut names = on_disk.split('/').peekable();
-        while let Some(name) = names.next() {
-            let parent = path.len();
-            path.push_str(&self.rules.recorded(name));
-            if let Some(held) = self.spellings.get(self.rules.identity(&path).as_ref()) {
-                let [held] = held.iter().collect::<Vec<_>>()[..] else {
-                    return None;
-                };
-                // A folder keeps the case Git holds, as it does in Git. A document renamed only in
-                // case takes its new name.
-                let by_case = NameRules {
-                    ignores_case: false,
-                    ..self.rules
-                };
-                if names.peek().is_some() || by_case.same(&held[parent..], name) {
-                    path.clone_from(held);
-                }
-            }
-            if names.peek().is_some() {
-                path.push('/');
+        let recorded = self.recorded_path(on_disk);
+        let Some(held) = self.files.get(self.rules.identity(&recorded).as_ref()) else {
+            return Some(self.new_path(on_disk));
+        };
+        let mut spellings = held.iter();
+        let (Some(held), None) = (spellings.next(), spellings.next()) else {
+            return None;
+        };
+        // The folder keeps the spelling Git holds the file under. A document renamed only in case
+        // takes its new name.
+        let by_case = NameRules {
+            ignores_case: false,
+            ..self.rules
+        };
+        let (folder, held_name) = split_name(held);
+        let (_, name) = split_name(&recorded);
+        Some(if by_case.same(held_name, name) {
+            held.clone()
+        } else {
+            format!("{folder}{name}")
+        })
+    }
+
+    /// The path for a file Git does not hold. The deepest folder above it that Git holds is spelled
+    /// as on disk if Git holds that spelling, and otherwise as the held spelling that sorts first by
+    /// bytes. The names below it are as on disk.
+    fn new_path(&self, on_disk: &str) -> String {
+        for (end, _) in on_disk.rmatch_indices('/') {
+            let folder = self.recorded_path(&on_disk[..end]);
+            if let Some(held) = self.folders.get(self.rules.identity(&folder).as_ref()) {
+                let chosen = held.get(&folder).or_else(|| held.first());
+                let below = self.recorded_path(&on_disk[end..]);
+                return format!("{}{below}", chosen.unwrap_or(&folder));
             }
         }
-        Some(path)
+        self.recorded_path(on_disk)
     }
+
+    /// `path` with each of its names spelled as Git records a name it does not hold.
+    fn recorded_path(&self, path: &str) -> String {
+        let names: Vec<_> = path
+            .split('/')
+            .map(|name| self.rules.recorded(name))
+            .collect();
+        names.join("/")
+    }
+}
+
+/// `path` split before its last name, the folder keeping its trailing `/`.
+fn split_name(path: &str) -> (&str, &str) {
+    path.split_at(path.rfind('/').map_or(0, |slash| slash + 1))
 }
 
 /// The open project's place inside its checkout.
@@ -146,7 +182,7 @@ impl Walk {
     }
 
     /// The files by the path Git records for each, given every path Git `held`. `None` where two
-    /// spellings of one name leave that open.
+    /// spellings of one file's path leave that open.
     pub fn files_as_recorded<'a>(
         &self,
         held: impl Iterator<Item = &'a str>,
