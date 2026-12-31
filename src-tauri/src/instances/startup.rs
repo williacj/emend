@@ -395,11 +395,9 @@ mod tests {
                 .into_iter()
                 .map(|entry| entry.root)
                 .collect();
-            assert_eq!(
-                listed,
-                [project.path().canonicalize().unwrap()],
-                "routed: {routed}"
-            );
+            let canonical = project.path().canonicalize().unwrap();
+            let shown = recent_projects::without_verbatim_prefix(canonical.to_str().unwrap());
+            assert_eq!(listed, [PathBuf::from(shown)], "routed: {routed}");
         }
     }
 

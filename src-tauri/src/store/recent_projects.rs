@@ -120,7 +120,7 @@ pub fn remember(app_local_data_dir: &Path, canonical_root: &Path, opened_at_ms: 
 
 /// Windows canonicalization returns a `\\?\` spelling the author never chose and should not be
 /// shown.
-fn without_verbatim_prefix(root: &str) -> String {
+pub(crate) fn without_verbatim_prefix(root: &str) -> String {
     if let Some(share) = root.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{share}")
     } else {

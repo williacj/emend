@@ -1056,10 +1056,11 @@ mod tests {
             router.route(project.path()),
             ProjectRouteOutcome::AdoptedHere { .. }
         ));
+        let canonical = project.path().canonicalize().unwrap();
         assert_eq!(
             recent_projects::load(app_data.path()).unwrap(),
             [recent_projects::Entry {
-                root: project.path().canonicalize().unwrap(),
+                root: recent_projects::without_verbatim_prefix(canonical.to_str().unwrap()).into(),
                 opened_at_ms: 1_000,
             }]
         );
