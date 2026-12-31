@@ -34,6 +34,11 @@ fn repository(files: &[(&str, &str)]) -> (TempDir, PathBuf) {
         .unwrap()
         .set_bool("core.autocrlf", false)
         .unwrap();
+    // `git init` sets this on macOS and Windows, where the index would then fold two spellings.
+    repo.config()
+        .unwrap()
+        .set_bool("core.ignorecase", false)
+        .unwrap();
     let mut index = repo.index().unwrap();
     for (name, content) in files {
         fs::write(root.join(name), content).unwrap();
