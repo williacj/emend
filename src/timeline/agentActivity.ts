@@ -7,7 +7,12 @@ import { listen } from "@tauri-apps/api/event";
 import { callBackend, errorDetail } from "../backend";
 import { mintRunId } from "../comments/runId";
 import type { CommentThread } from "../comments/types";
-import { promptWithReferenceData, type TurnContext } from "./referenceData";
+import {
+  activeDocumentOutboundDisclosure,
+  promptWithReferenceData,
+  type OpenDocumentsSnapshot,
+  type TurnContext,
+} from "./referenceData";
 import type { AgentRunCardStatus } from "./types";
 
 /** Mirrors Rust `commands::agent::ACTIVITY_EVENT` — the one channel `TauriActivityEmitter` pushes
@@ -152,6 +157,16 @@ export function summarizeRunActivity(activity: ActivityLine[]): RunActivitySumma
 export interface StartRunResult {
   id: string;
   queuedPosition: number | null;
+}
+
+/** An admitted comment run as its starter reports it to the Timeline: the backend's
+ * acknowledgement, plus J13's line for the documents captured at submit. The line is absent when
+ * the active document carried no unsaved text. */
+export type AdmittedCommentRun = StartRunResult & { outboundContext?: string };
+
+export function admittedCommentRun(run: StartRunResult, submitted: OpenDocumentsSnapshot): AdmittedCommentRun {
+  const outboundContext = activeDocumentOutboundDisclosure(submitted);
+  return outboundContext ? { ...run, outboundContext } : run;
 }
 
 /** One atomic Address admission: the thread reservation and run queue acceptance share the
