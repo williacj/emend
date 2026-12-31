@@ -556,7 +556,11 @@ impl Transaction<'_> {
     }
 
     /// Whether `path` is a sidecar that `.emend/.gitignore` keeps out of the checkpoint.
-    fn leaves_out(&self, path: &str, rules: Option<&SidecarRules>) -> Result<bool, Stop> {
+    fn leaves_out(
+        &self,
+        path: &str,
+        rules: Option<&crate::store::gitignore::IgnoreProbe>,
+    ) -> Result<bool, Stop> {
         match (self.scope.sidecar_path(path), rules) {
             (Some(sidecar), Some(rules)) => Ok(rules.ignores(sidecar)?),
             _ => Ok(false),
