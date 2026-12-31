@@ -7,10 +7,11 @@
 // cells drive the real `createFixtureProject(...).cleanup()` composition through the production
 // `post()`/`fetch` seam and assert every stall fails inside its own budget carrying the step name.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { pbkdf2 } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, mock } from "node:test";
 
@@ -62,8 +63,12 @@ after(() => driver.close());
 // A stalled removal can finish, and report it, after the cell that stalled it has ended. Those
 // lines are held back from the run's output and handed to whichever cell asked for that root.
 const completionWaiters = new Map();
+// The evidence a stalled removal prints (#361), held back the same way for the cells to read.
+const evidenceLines = [];
+const evidenceSink = { hold: (line) => evidenceLines.push(line) };
 const warn = console.warn.bind(console);
 mock.method(console, "warn", (line) => {
+  if (line.startsWith("fixture cleanup evidence: ")) return evidenceSink.hold(line);
   if (!line.includes("directory removal completed")) return warn(line);
   for (const [root, resolve] of completionWaiters) if (line.includes(root)) resolve(line);
 });
@@ -199,8 +204,10 @@ test("a directory a live writer keeps refilling still settles inside the removal
     while (readdirSync(project.root).length < 2_000) await new Promise(setImmediate);
     const startedAt = Date.now();
 
+    // A short evidence limit: the removal goes on retrying through it, and the writer fills the
+    // temporary file system for as long as that lasts, to the cost of suites running beside this one.
     const error = await cleanupFailure(project, fakePage(), {
-      budgets: { removeDirectory: 500 },
+      budgets: { removeDirectory: 500, stallEvidence: 50 },
     });
     const elapsed = Date.now() - startedAt;
 
@@ -298,6 +305,220 @@ test("a removal that completes after its budget reports the root and how long it
   } finally {
     rmSync(project.root, { recursive: true, force: true });
   }
+});
+
+/** What the evidence about `root` says under `name`: the text between the label and the root. */
+function evidence(root, name) {
+  const prefix = `fixture cleanup evidence: ${name}: `;
+  const suffix = ` [root ${root}]`;
+  const line = evidenceLines.find((each) => each.startsWith(prefix) && each.endsWith(suffix));
+  assert.ok(line, `expected evidence named "${name}", got:\n${evidenceLines.join("\n")}`);
+  return line.slice(prefix.length, -suffix.length);
+}
+
+const PROBE = "small file write and delete beside the folder";
+const AFTERWARDS = "removal afterwards";
+const LOOP_DELAY = "longest event-loop delay during the removal";
+
+/** Fails a removal of `project` by holding its first filesystem call past a 25ms budget. */
+function stallRemoval(project, { stallEvidence, close = () => {} }) {
+  const page = fakePage({
+    close: async () => {
+      occupyThreadpool();
+      close();
+    },
+  });
+  return cleanupFailure(project, page, { budgets: { removeDirectory: 25, stallEvidence } });
+}
+
+test("a removal past its limit states the file system, the probe, and when the removal finished", { timeout: 60_000 }, async () => {
+  const project = createFixtureProject("# fixture\n");
+  try {
+    const error = await stallRemoval(project, { stallEvidence: 30_000 });
+
+    assert.ok(error, "a removal that finishes late still fails the teardown");
+    assert.match(error.message, /did not settle within 25ms.*remaining entries: notes\.md$/);
+    assert.ok(evidence(project.root, "failure").includes("remaining entries: notes.md"));
+    assert.match(evidence(project.root, "failure"), /collecting evidence for at most 30000ms$/);
+    assert.match(evidence(project.root, PROBE), /^took \d+ms$/);
+    const afterwards = /^finished (\d+)ms after it started \(time limit 25ms\)$/.exec(
+      evidence(project.root, AFTERWARDS),
+    );
+    assert.ok(afterwards && Number(afterwards[1]) >= 25, evidence(project.root, AFTERWARDS));
+    assert.match(evidence(project.root, LOOP_DELAY), /^\d+ms over \d+ms$/);
+    // The probe cleans up after itself.
+    assert.equal(existsSync(path.join(path.dirname(project.root), `.emend-stall-probe-${path.basename(project.root)}`)), false);
+    assert.equal(existsSync(project.root), false);
+  } finally {
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("a removal past its limit names the type of the file system holding the folder", async (t) => {
+  if (process.platform !== "linux") {
+    t.skip("the file system type is read on Linux only");
+    return;
+  }
+  const project = createFixtureProject("# fixture\n");
+  // The system's own answer for the same folder, asked while the folder is certainly there.
+  const expected = execFileSync("findmnt", ["-n", "-o", "FSTYPE", "-T", project.root], { encoding: "utf8" });
+  try {
+    await stallRemoval(project, { stallEvidence: 50 });
+
+    assert.equal(evidence(project.root, "file system type"), expected.trim().split("\n").at(-1));
+  } finally {
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("evidence that does not arrive within its limit is reported as unfinished", async () => {
+  const project = createFixtureProject("# fixture\n");
+  try {
+    const startedAt = Date.now();
+    const error = await stallRemoval(project, { stallEvidence: 50 });
+    const elapsed = Date.now() - startedAt;
+
+    assert.match(error.message, /did not settle within 25ms/);
+    assert.equal(evidence(project.root, PROBE), "did not finish within 50ms");
+    assert.match(evidence(project.root, AFTERWARDS), /^had not finished \d+ms after it started/);
+    // The threadpool is held far longer than this, so waiting on either would show here.
+    assert.ok(elapsed < 1_000, `expected the collection to stop at its limit, took ${elapsed}ms`);
+  } finally {
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("a removal past its limit states the longest event-loop delay during it", async () => {
+  const project = createFixtureProject("# fixture\n");
+  try {
+    // Queued from the page close, so it runs once the removal is under way, and holds the loop.
+    await stallRemoval(project, {
+      stallEvidence: 50,
+      close: () => setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)),
+    });
+
+    const longest = Number.parseInt(evidence(project.root, LOOP_DELAY), 10);
+    assert.ok(longest >= 250, `expected the 300ms hold to show, got ${longest}ms`);
+  } finally {
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+/** Holds the event loop for `ms`, as slow diagnostic output would. */
+const holdLoop = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** The delay and the interval it was measured over, as the evidence about `root` states them. */
+function loopDelayEvidence(root) {
+  const stated = evidence(root, LOOP_DELAY);
+  const [, longest, over] = /^(\d+)ms over (\d+)ms$/.exec(stated);
+  return { longest: Number(longest), over: Number(over) };
+}
+
+test("a pause after the removal finishes changes neither its duration nor its event-loop delay", { timeout: 60_000 }, async () => {
+  const project = createFixtureProject("# fixture\n");
+  let completedAfter;
+  // The pause starts once the removal has finished and said so, before the evidence about it.
+  completionWaiters.set(project.root, (line) => {
+    completedAfter = Number(/completed after (\d+)ms/.exec(line)[1]);
+    holdLoop(300);
+  });
+  try {
+    await stallRemoval(project, { stallEvidence: 30_000 });
+
+    const duration = Number(/^finished (\d+)ms/.exec(evidence(project.root, AFTERWARDS))[1]);
+    const { longest, over } = loopDelayEvidence(project.root);
+    assert.ok(duration <= completedAfter, `finished by ${completedAfter}ms, reported ${duration}ms`);
+    assert.equal(over, duration);
+    assert.ok(longest <= over, `a ${longest}ms delay cannot come from a ${over}ms removal`);
+  } finally {
+    completionWaiters.delete(project.root);
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("a pause after the wait for the removal ends does not count towards its event-loop delay", async () => {
+  const project = createFixtureProject("# fixture\n");
+  const hold = mock.method(evidenceSink, "hold", (line) => {
+    evidenceLines.push(line);
+    if (line.includes(`${AFTERWARDS}: had not finished`)) holdLoop(300);
+  });
+  try {
+    await stallRemoval(project, { stallEvidence: 50 });
+
+    const waited = /^had not finished (\d+)ms/.exec(evidence(project.root, AFTERWARDS))[1];
+    assert.equal(loopDelayEvidence(project.root).over, Number(waited));
+  } finally {
+    hold.mock.restore();
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("a probe and a removal that both fail leave the removal's own failure message", { timeout: 60_000 }, async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("directory permissions gate writes this way only for a non-root POSIX user");
+    return;
+  }
+  // A fixture inside a scratch temporary folder, which can then refuse the probe its write.
+  const scratch = mkdtempSync(path.join(tmpdir(), "emend-stall-"));
+  const tmpBefore = process.env.TMPDIR;
+  process.env.TMPDIR = scratch;
+  const project = createFixtureProject("# fixture\n");
+  if (tmpBefore === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = tmpBefore;
+  try {
+    const error = await stallRemoval(project, {
+      stallEvidence: 30_000,
+      close: () => chmodSync(scratch, 0o500),
+    });
+
+    assert.match(error.message, /did not settle within 25ms.*remaining entries: notes\.md$/);
+    assert.match(evidence(project.root, PROBE), /^failed after \d+ms \(EACCES\)$/);
+    assert.match(evidence(project.root, AFTERWARDS), /^failed with EACCES \d+ms after it started/);
+  } finally {
+    chmodSync(scratch, 0o700);
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("a failure while printing evidence does not replace the removal's own failure message", async () => {
+  const project = createFixtureProject("# fixture\n");
+  const refuse = () => {
+    throw new Error("evidence could not be written");
+  };
+  const hold = mock.method(evidenceSink, "hold", refuse);
+  // The removal settles while the evidence is still being collected, and saying so fails too.
+  let completionAttempted = false;
+  completionWaiters.set(project.root, () => {
+    completionAttempted = true;
+    refuse();
+  });
+  const unhandled = [];
+  const record = (reason) => unhandled.push(reason.message);
+  process.on("unhandledRejection", record);
+  try {
+    const error = await stallRemoval(project, { stallEvidence: 30_000 });
+    // Unhandled rejections are raised between event-loop turns.
+    await new Promise(setImmediate);
+
+    assert.ok(hold.mock.callCount() > 0, "expected the evidence to have been attempted");
+    assert.ok(completionAttempted, "expected the removal's completion to have been reported");
+    assert.deepEqual(unhandled, []);
+    assert.match(error.message, /did not settle within 25ms.*remaining entries: notes\.md$/);
+  } finally {
+    process.off("unhandledRejection", record);
+    completionWaiters.delete(project.root);
+    hold.mock.restore();
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("a removal that finishes in time prints no stall evidence", async () => {
+  const project = createFixtureProject("# fixture\n");
+
+  await project.cleanup(fakePage());
+
+  assert.equal(existsSync(project.root), false);
+  assert.deepEqual(evidenceLines.filter((line) => line.includes(project.root)), []);
 });
 
 // The app reports and compares canonical paths. A fixture root left as tmpdir() gave it differs on
