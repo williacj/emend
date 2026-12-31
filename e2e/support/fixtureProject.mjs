@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, write
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { observeRemoval, reportRemovalStall } from "./removalStallEvidence.mjs";
 import { closeProject } from "./testDriverClient.mjs";
 
 // Playwright bounds most tests at 30 seconds (`playwright.config.mjs`); a few (#1317) carry a
@@ -16,6 +17,8 @@ const CLEANUP_BUDGETS_MS = Object.freeze({
   closeProject: 8_000,
   pageClose: 5_000,
   removeDirectory: 5_000,
+  // Spent only after a removal has already failed, on finding out why (#361).
+  stallEvidence: 5_000,
 });
 /** A step that completes this slowly is the same evidence one turn before it becomes a failure. */
 const SLOW_STEP_MS = 1_000;
@@ -80,48 +83,74 @@ function describeEntries(root) {
  * own readdir and its rmdir (#1383) — retried across event-loop turns so the writer can finish. Any
  * other error is this teardown's own failure and reaches the caller unchanged. Both the retry loop
  * and a single `rm` call that never settles are bounded, so neither can spin unobserved (#1554).
+ *
+ * Past `budgetMs` the removal has failed. It is left running for up to `evidenceMs` more while the
+ * evidence of the stall is collected (#361), and fails whatever it then does.
  */
-async function removeDirectory(root, budgetMs) {
+async function removeDirectory(root, budgetMs, evidenceMs) {
   const startedAt = Date.now();
-  const deadline = startedAt + budgetMs;
+  const giveUpAt = startedAt + budgetMs + evidenceMs;
   let attempts = 0;
   let lastCode = "none";
+  let overdue = false;
+  let failure;
   const stalled = () =>
     `directory removal did not settle within ${budgetMs}ms after ${attempts} ` +
     `attempt${attempts === 1 ? "" : "s"}; ` +
     `last error ${lastCode}; remaining entries: ${describeEntries(root)}`;
-  for (;;) {
-    attempts += 1;
-    try {
-      // Each pass is bounded by what is left of the budget: `rm` retries this race internally too,
-      // so a pass can spin inside one call and never come back to the loop's own deadline check.
-      const pass = rm(root, { recursive: true, force: true });
-      let overdue = false;
-      // A pass the budget gave up on keeps running. If it goes on to finish, say how long the
-      // removal took: that tells a slow removal from one that never ends.
-      pass.then(
-        () => {
-          if (!overdue) return;
-          console.warn(
-            `fixture cleanup: directory removal completed after ${Date.now() - startedAt}ms, ` +
-              `past its ${budgetMs}ms budget [root ${root}]`,
-          );
-        },
-        // A late failure is not a completion; `bounded` already handles the rejection.
-        () => {},
-      );
-      await bounded(pass, Math.max(deadline - Date.now(), 0), () => {
-        overdue = true;
-        return stalled();
-      });
-      return;
-    } catch (error) {
-      // The stall report carries no `code`, so it leaves by this same door, unretried.
-      if (error?.code !== "ENOTEMPTY") throw error;
-      lastCode = error.code;
-      if (Date.now() >= deadline) throw new Error(stalled());
-      await new Promise((resolve) => setImmediate(resolve));
+  const observation = observeRemoval(startedAt);
+  const retried = async () => {
+    for (;;) {
+      attempts += 1;
+      try {
+        // `rm` retries this race internally too, so a pass can spin inside one call and never come
+        // back to this loop's own deadline check.
+        await rm(root, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        if (error?.code !== "ENOTEMPTY") throw error;
+        lastCode = error.code;
+        if (Date.now() >= giveUpAt) throw error;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
     }
+  };
+
+  let removal;
+  try {
+    // Closed as the removal settles, ahead of anything waiting on it.
+    removal = retried().finally(observation.end);
+    // A removal the budget gave up on keeps running. If it goes on to finish, say how long it took,
+    // however late: that tells a slow removal from one that never ends.
+    removal
+      .then(() => {
+        if (!overdue) return;
+        console.warn(
+          `fixture cleanup: directory removal completed after ${Date.now() - startedAt}ms, ` +
+            `past its ${budgetMs}ms budget [root ${root}]`,
+        );
+      })
+      // A late failure is not a completion, and `bounded` already handles it. A line that cannot
+      // be printed has nowhere else to go; neither may replace the removal's own failure.
+      .catch(() => {});
+    await bounded(removal, budgetMs, () => {
+      overdue = true;
+      // Taken at the limit, so it names what was left then rather than after the evidence.
+      failure = stalled();
+      return failure;
+    });
+  } catch (error) {
+    if (overdue) {
+      await reportRemovalStall({
+        root,
+        failure,
+        removal,
+        budgetMs,
+        limitMs: evidenceMs,
+        observation,
+      });
+    }
+    throw error;
   }
 }
 
@@ -204,7 +233,7 @@ export function createFixtureProject(initialContent) {
       const steps = [
         ["close_project", () => closeProject({ timeoutMs: limits.closeProject })],
         ["page.close", () => closePage(page, limits.pageClose)],
-        ["directory removal", () => removeDirectory(root, limits.removeDirectory)],
+        ["directory removal", () => removeDirectory(root, limits.removeDirectory, limits.stallEvidence)],
       ];
       for (const [name, run] of steps) await cleanupStep(completed, root, name, run);
     },
