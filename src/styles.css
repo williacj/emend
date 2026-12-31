@@ -20,6 +20,8 @@
   /* The softened focus ring (tokens.md, macOS 12a–12d); dark rings take the dark accent. */
   --color-accent-ring-soft: rgba(79, 70, 229, 0.72);
   --color-accent-contrast: #ffffff;
+  /* Links in the formatted view (tokens.md, "Accent family": link / hover-dark, dark accent ink). */
+  --color-editor-link: #4338ca;
   --color-comment-resolve-hover: #f0ede6;
   --color-app-titlebar-win-bg: #e8e4db;
   --color-app-titlebar-mac-bg: #edeae2;
@@ -412,6 +414,7 @@
   --color-accent-ink: #b7c0ff;
   --color-accent-ring-soft: #a5b0ff;
   --color-accent-contrast: #10131a;
+  --color-editor-link: #b7c0ff;
   --color-comment-resolve-hover: var(--color-surface);
   --color-app-titlebar-win-bg: var(--color-surface);
   --color-app-titlebar-mac-bg: var(--color-surface);
