@@ -15,6 +15,7 @@ const FILE: &str = ".gitattributes";
 const MACRO_PREFIX: &[u8] = b"[attr]";
 const FILTER: &[u8] = b"filter";
 const MAX_LINE: usize = 2048;
+const MAX_FILE: usize = 100 * 1024 * 1024;
 
 /// Git's blank characters.
 fn is_blank(byte: u8) -> bool {
@@ -40,12 +41,37 @@ enum Line {
 #[derive(Default)]
 struct Source(Vec<Line>);
 
+// Git reads a file on disk line by line and a blob as one C string, and what each makes of the
+// same bytes differs.
 impl Source {
-    fn parse(bytes: &[u8]) -> Source {
+    /// A file on disk.
+    fn from_file(bytes: &[u8]) -> Source {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let lines = bytes.split_inclusive(|&byte| byte == b'\n').map(|line| {
+            let line = line
+                .strip_suffix(b"\r\n")
+                .or_else(|| line.strip_suffix(b"\n"))
+                .unwrap_or(line);
+            // A NUL ends its line.
+            before_nul(line)
+        });
+        Source::from_lines(bytes.len(), lines)
+    }
+
+    /// A blob of the index or of a commit, which keeps its byte-order mark and each line's CR.
+    fn from_blob(bytes: &[u8]) -> Source {
+        // A NUL ends the whole blob.
+        let lines = before_nul(bytes).split(|&byte| byte == b'\n');
+        Source::from_lines(bytes.len(), lines)
+    }
+
+    fn from_lines<'a>(size: usize, lines: impl Iterator<Item = &'a [u8]>) -> Source {
+        // Git ignores a larger file whole.
+        if size >= MAX_FILE {
+            return Source::default();
+        }
         Source(
-            bytes
-                .split(|&byte| byte == b'\n')
+            lines
                 // Git ignores a longer line, and the limit bounds how deep a pattern recurses.
                 .filter(|line| line.len() < MAX_LINE)
                 .filter_map(parse_line)
@@ -54,10 +80,13 @@ impl Source {
     }
 }
 
+fn before_nul(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().position(|&byte| byte == 0);
+    &bytes[..end.unwrap_or(bytes.len())]
+}
+
 /// A line of an attributes file, or `None` where Git takes nothing from it.
 fn parse_line(line: &[u8]) -> Option<Line> {
-    // Git reads a line only up to a NUL.
-    let line = line.split(|&byte| byte == 0).next()?;
     let start = line.iter().position(|&byte| !is_blank(byte))?;
     let line = &line[start..];
     if line[0] == b'#' {
@@ -195,7 +224,7 @@ impl<'a> Attributes<'a> {
     ) -> Result<Attributes<'a>, CheckpointError> {
         let mut outside = Vec::new();
         for file in outside_files(repo, workdir)? {
-            outside.extend(read_attributes(&file)?.map(|bytes| Source::parse(&bytes)));
+            outside.extend(read_attributes(&file)?.map(|bytes| Source::from_file(&bytes)));
         }
         let info = read_attributes(&repo.commondir().join("info").join("attributes"))?;
         let mut committed = BTreeMap::new();
@@ -212,7 +241,7 @@ impl<'a> Attributes<'a> {
             repo,
             rules,
             outside,
-            info: Source::parse(&info.unwrap_or_default()),
+            info: Source::from_file(&info.unwrap_or_default()),
             committed,
             folders: HashMap::new(),
         })
@@ -259,16 +288,16 @@ impl<'a> Attributes<'a> {
             read_attributes(&on_disk)?
         };
         let working = match content {
-            Some(bytes) => bytes,
+            Some(bytes) => Source::from_file(&bytes),
             None => match self.index.get_path(Path::new(&file), 0) {
-                Some(entry) => self.repo.find_blob(entry.id)?.content().to_vec(),
-                None => Vec::new(),
+                Some(entry) => Source::from_blob(self.repo.find_blob(entry.id)?.content()),
+                None => Source::default(),
             },
         };
         let committed = self.committed.get(self.rules.identity(&file).as_ref());
         Ok([
-            Source::parse(&working),
-            Source::parse(committed.map_or(&[], Vec::as_slice)),
+            working,
+            committed.map_or_else(Source::default, |bytes| Source::from_blob(bytes)),
         ])
     }
 }

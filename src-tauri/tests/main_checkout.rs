@@ -1537,6 +1537,18 @@ fn line_ending_conversion_does_not_stop_a_commit() {
     }
 }
 
+/// Where a case's attributes files are when the checkpoint runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    Disk,
+    /// Staged and missing from disk.
+    Index,
+    /// Only the last commit holds them.
+    Commit,
+    /// Committed, and checked out unchanged.
+    Checkout,
+}
+
 /// Git's `check-attr` is the judge of which attribute files give a document a filter.
 #[test]
 fn a_checkpoint_reads_attributes_as_git_does() {
@@ -1544,6 +1556,10 @@ fn a_checkpoint_reads_attributes_as_git_does() {
     const NESTED: &str = "d/.gitattributes";
     const INFO: &str = ".git/info/attributes";
     const GLOBAL: &str = ".git/global-attributes";
+    const SIDECARS: &str = ".emend/changes/.gitattributes";
+    // Git takes a line of 2047 bytes and not one of 2048, and counts a CR only in a blob.
+    let longest = format!("{:<2047}\r\n", "*.md filter=x");
+    let long_after_nul = format!("*.md filter=x\0{}\n", "a".repeat(3000));
     let cases: &[(&[(&str, &str)], &str)] = &[
         (&[(ROOT, "*.md filter=x\n")], "d/b.md"),
         (&[(ROOT, "d/** filter=x\n")], "d/e/b.md"),
@@ -1623,37 +1639,84 @@ fn a_checkpoint_reads_attributes_as_git_does() {
             &[(GLOBAL, "*.md crypt\n"), (ROOT, "[attr]crypt filter=x\n")],
             "b.md",
         ),
+        // Git strips a byte-order mark from a file it reads on disk, and from no blob.
+        (
+            &[
+                (ROOT, "*.md filter=x\n"),
+                (NESTED, "\u{feff}*.md -filter\n"),
+            ],
+            "d/b.md",
+        ),
+        (
+            &[
+                (ROOT, "*.json filter=x\n"),
+                (SIDECARS, "\u{feff}*.json -filter\n"),
+            ],
+            ".emend/changes/a.json",
+        ),
+        // A NUL ends a line of a file on disk, and the whole of a blob.
+        (
+            &[(ROOT, "*.md filter=x\n"), (NESTED, "# \0\n*.md -filter\n")],
+            "d/b.md",
+        ),
+        (&[(ROOT, "# \0\n*.md filter=x\n")], "b.md"),
+        (&[(ROOT, &longest)], "b.md"),
+        (&[(ROOT, &long_after_nul)], "b.md"),
     ];
+    let mut differences = Vec::new();
     for (files, document) in cases {
         // Windows allows no quotation mark in a file name.
         if cfg!(windows) && document.contains('"') {
             continue;
         }
-        for committed in [false, true] {
-            // Git strips a byte-order mark from a file it reads on disk, and not from one it reads
-            // in a commit. The checkpoint strips both, as a checkout of that commit would.
-            if committed && files.iter().any(|(_, text)| text.starts_with('\u{feff}')) {
+        let in_tree: Vec<&str> = files
+            .iter()
+            .map(|(file, _)| *file)
+            .filter(|file| !file.starts_with(".git/"))
+            .collect();
+        for (held, deleted) in [Held::Disk, Held::Index, Held::Commit, Held::Checkout]
+            .into_iter()
+            .flat_map(|held| [(held, false), (held, true)])
+        {
+            // A sidecar attributes file that is staged, or removed from the index, defers as
+            // staged.
+            if matches!(held, Held::Index | Held::Commit)
+                && in_tree.iter().any(|file| file.starts_with(".emend/"))
+            {
                 continue;
             }
             // The case's document is the only file in scope, so the outcome answers for it alone.
             let repo = Repo::empty();
             repo.write("code.rs", "fn main() {}\n");
+            if deleted {
+                repo.write(document, "old\n");
+            }
             repo.commit_all("start");
             repo.git(&["config", "core.quotepath", "false"]);
             repo.git(&["config", "core.attributesfile", GLOBAL]);
             for (file, attributes) in *files {
                 repo.write(file, attributes);
             }
-            if committed {
-                // Only the last commit holds the checkout's files.
-                repo.git(&["add", "-A"]);
-                repo.git(&["commit", "--quiet", "--allow-empty", "-m", "attributes"]);
-                for (file, _) in files.iter().filter(|(file, _)| !file.starts_with(".git/")) {
-                    repo.git(&["rm", "--quiet", "--cached", file]);
-                    fs::remove_file(repo.file(file)).unwrap();
+            if held != Held::Disk && !in_tree.is_empty() {
+                repo.git(&[&["add", "--"], in_tree.as_slice()].concat());
+                if held != Held::Index {
+                    repo.git(&["commit", "--quiet", "-m", "attributes"]);
+                }
+                if held == Held::Commit {
+                    let unstage = ["rm", "--quiet", "--cached", "--"];
+                    repo.git(&[&unstage[..], in_tree.as_slice()].concat());
+                }
+                if held != Held::Checkout {
+                    for file in &in_tree {
+                        fs::remove_file(repo.file(file)).unwrap();
+                    }
                 }
             }
-            repo.write(document, "words\n");
+            if deleted {
+                fs::remove_file(repo.file(document)).unwrap();
+            } else {
+                repo.write(document, "words\n");
+            }
             let (refs, index) = (repo.refs(), repo.index_bytes());
 
             // What Git answers from the working tree, and from the last commit.
@@ -1670,21 +1733,39 @@ fn a_checkpoint_reads_attributes_as_git_does() {
                 .any(|value| !["set", "unset", "unspecified"].contains(&value.as_str()));
             let outcome = repo.checkpoint();
 
-            assert_eq!(
-                outcome == Checkpoint::Deferred(Deferral::ExternalFilter),
-                filtered,
-                "{files:?} {document:?} committed={committed}: Git says {values:?}, {outcome:?}"
-            );
-            if filtered {
-                assert_eq!(repo.refs(), refs, "{files:?} {document:?}");
-                assert_eq!(repo.index_bytes(), index, "{files:?} {document:?}");
-                assert!(
-                    !repo.holds_plain_text_of(document),
-                    "{files:?} {document:?}"
-                );
+            let case = format!("{held:?} deleted={deleted} {document:?} {files:?}");
+            if (outcome == Checkpoint::Deferred(Deferral::ExternalFilter)) != filtered {
+                let case: String = case.chars().take(160).collect();
+                differences.push(format!("{case}: Git says {values:?}, {outcome:?}"));
+            } else if filtered {
+                assert_eq!(repo.refs(), refs, "{case}");
+                assert_eq!(repo.index_bytes(), index, "{case}");
+                assert!(deleted || !repo.holds_plain_text_of(document), "{case}");
             }
         }
     }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn an_attributes_file_too_large_for_git_overrides_nothing() {
+    // Only the working tree names the filter, and `d/b.md` is the only document, so nothing else
+    // can answer for the override.
+    let repo = Repo::empty();
+    repo.write("code.rs", "fn main() {}\n");
+    repo.commit_all("start");
+    repo.write(".gitattributes", FILTERED_DOCUMENTS);
+    let mut huge = "*.md -filter\n".to_string();
+    huge.push_str(&"\n".repeat(100 * 1024 * 1024 - huge.len()));
+    repo.write("d/.gitattributes", &huge);
+    repo.write("d/b.md", "secret\n");
+    assert!(repo
+        .git(&["check-attr", "filter", "--", "d/b.md"])
+        .ends_with("d/b.md: filter: emend-undefined"));
+
+    assert_defers_untouched(&repo, Deferral::ExternalFilter);
+
+    assert!(!repo.holds_plain_text_of("d/b.md"));
 }
 
 /// A disk that ignores case has one file for `.GitAttributes` and `.gitattributes`.
