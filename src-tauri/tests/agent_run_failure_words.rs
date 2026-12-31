@@ -31,6 +31,10 @@ fn scenario(dir: &Path, name: &str, before: &[Value], result: Value) -> PathBuf 
         .chain([result])
         .map(|event| json!({ "emit": event }))
         .collect();
+    write_scenario(dir, name, &steps)
+}
+
+fn write_scenario(dir: &Path, name: &str, steps: &[Value]) -> PathBuf {
     let path = dir.join(format!("{name}.json"));
     std::fs::write(
         &path,
@@ -263,6 +267,29 @@ fn an_unrecognised_cause_is_quoted_as_it_came() {
     {
         let name = format!("words-unknown-{index}");
         assert_eq!(failure_for(&name, &[], error_result(text, status)), text);
+    }
+
+    // An error subtype carries its reasons in `errors` and has no `result`.
+    let listed = json!({
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": true,
+        "errors": ["An unfamiliar failure", "and its detail"],
+    });
+    for code in [0, 1] {
+        let name = format!("words-unknown-errors-{code}");
+        let dir = workdir(&name);
+        let steps = [
+            json!({ "emit": listed }),
+            json!({ "exit": { "code": code } }),
+        ];
+        let path = write_scenario(&dir, &name, &steps);
+
+        assert_eq!(
+            failure_of(&queue_playing(path), &dir),
+            "An unfamiliar failure and its detail",
+            "exit {code}"
+        );
     }
 }
 
