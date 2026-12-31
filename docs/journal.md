@@ -874,6 +874,10 @@ Review found that a refused script grant correctly left the callback pending but
 
 The #2538 browser journey landed its run card at 329.55px, not 12px, in 6 of 30 repeats. A clearance reveal in a feed shorter than the viewport scrolls into its own trailing inset. Tail-follow computes the maximum scroll without that inset (0), so it read the reader as at the tail, and when the comment card above grew it wrote `scrollTop = 0`. `VirtualList` now holds such a reveal until the reader scrolls. Whether the growth came before or after the reveal was the race. Logging `scrollTop` state, the DOM `scrollTop` and the row offsets on each commit showed it.
 
+## 2026-12-31 — #335: libgit2 does not read `.gitattributes` as Git does
+
+libgit2 1.9.7's `git_attr_get` misses a C-quoted pattern (`"my doc.md" filter=x`) and a macro used on a line before its `[attr]` definition. Git applies both. `gitops::main_checkout` therefore evaluates the `filter` attribute itself (`main_checkout/attributes.rs`), and `a_checkpoint_reads_attributes_as_git_does` holds it to `git check-attr`. Add a case there before trusting a new pattern form. Git strips a byte-order mark from a `.gitattributes` it reads on disk, and not from one it reads in a commit (`check-attr --source`).
+
 ## 2026-12-30 — #361: what to read when a fixture folder removal stalls
 
 The cause is still unknown. The next stall prints `fixture cleanup evidence:` lines (`e2e/support/removalStallEvidence.mjs`); put them on a new card with the test output. The write-and-delete probe uses the same libuv threadpool as the removal, so a slow probe can mean a busy pool as well as a slow disk. The event-loop delay tells a blocked process from a blocked file system call.

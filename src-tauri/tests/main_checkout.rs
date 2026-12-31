@@ -1349,3 +1349,293 @@ fn a_document_left_off_disk_by_a_sparse_checkout_is_not_given_a_second_spelling(
 
     repo.assert_defers_under(CASELESS, "", Deferral::PathCollision);
 }
+
+impl Repo {
+    /// Whether the object database holds the content `relative` has on disk, byte for byte.
+    fn holds_plain_text_of(&self, relative: &str) -> bool {
+        let id = self.git(&["hash-object", "--no-filters", relative]);
+        self.try_git(&["cat-file", "-e", &id])
+    }
+}
+
+/// A repository with a document and a sidecar committed, and `attributes` as its committed
+/// `.gitattributes`. No Git configuration defines the filters the attributes name.
+fn attributed(attributes: &str) -> Repo {
+    let repo = Repo::new();
+    repo.write(".emend/changes/a.json", "{}\n");
+    repo.write(".gitattributes", attributes);
+    repo.commit_all("attributes");
+    repo
+}
+
+const FILTERED_DOCUMENTS: &str = "*.md filter=emend-undefined diff=emend-undefined\n";
+
+#[test]
+fn a_filtered_document_gets_no_commit() {
+    let repo = attributed(FILTERED_DOCUMENTS);
+    repo.write("a.md", "secret\n");
+    let (refs, index) = (repo.refs(), repo.index_bytes());
+
+    let outcome = repo.checkpoint();
+
+    assert!(!matches!(outcome, Checkpoint::Committed(_)), "{outcome:?}");
+    assert_eq!(repo.refs(), refs);
+    assert_eq!(repo.index_bytes(), index);
+}
+
+#[test]
+fn a_filtered_project_defers_for_the_filter_and_stores_no_plain_text() {
+    let repo = attributed(FILTERED_DOCUMENTS);
+    let edited = ["a.md", "new.md", ".emend/changes/a.json"];
+    for path in edited {
+        repo.write(path, &format!("secret of {path}\n"));
+    }
+
+    assert_defers_untouched(&repo, Deferral::ExternalFilter);
+
+    for path in edited {
+        assert!(!repo.holds_plain_text_of(path), "{path}");
+    }
+}
+
+#[test]
+fn a_filtered_sidecar_defers() {
+    let repo = attributed(".emend/changes/*.json filter=emend-undefined\n");
+    repo.write("a.md", "two\n");
+    repo.write(".emend/changes/a.json", "{\"secret\":1}\n");
+
+    assert_defers_untouched(&repo, Deferral::ExternalFilter);
+
+    assert!(!repo.holds_plain_text_of("a.md"));
+    assert!(!repo.holds_plain_text_of(".emend/changes/a.json"));
+}
+
+#[test]
+fn a_filter_only_the_last_commit_names_defers() {
+    for working_copy in [Some("*.md -filter\n"), Some(""), None] {
+        let repo = attributed(FILTERED_DOCUMENTS);
+        match working_copy {
+            Some(attributes) => repo.write(".gitattributes", attributes),
+            None => {
+                repo.git(&["rm", "--quiet", "--cached", ".gitattributes"]);
+                fs::remove_file(repo.file(".gitattributes")).unwrap();
+            }
+        }
+        repo.write("a.md", "secret\n");
+
+        assert_defers_untouched(&repo, Deferral::ExternalFilter);
+    }
+}
+
+#[test]
+fn a_filter_only_the_working_copy_names_defers() {
+    let repo = attributed("*.md text\n");
+    repo.write(".gitattributes", FILTERED_DOCUMENTS);
+    repo.write("a.md", "secret\n");
+
+    assert_defers_untouched(&repo, Deferral::ExternalFilter);
+}
+
+#[test]
+fn a_staged_attributes_file_missing_from_disk_still_applies() {
+    let repo = attributed("*.md text\n");
+    repo.write(".gitattributes", FILTERED_DOCUMENTS);
+    repo.git(&["add", ".gitattributes"]);
+    fs::remove_file(repo.file(".gitattributes")).unwrap();
+    repo.write("a.md", "secret\n");
+
+    assert_defers_untouched(&repo, Deferral::ExternalFilter);
+}
+
+#[test]
+fn a_filtered_document_deleted_from_disk_defers() {
+    let repo = Repo::new();
+    repo.write("gone.md", "gone\n");
+    repo.write(".gitattributes", "gone.md filter=emend-undefined\n");
+    repo.commit_all("attributes");
+    fs::remove_file(repo.file("gone.md")).unwrap();
+    repo.write("a.md", "two\n");
+
+    assert_defers_untouched(&repo, Deferral::ExternalFilter);
+}
+
+#[test]
+fn a_filter_on_files_outside_the_scope_does_not_stop_a_commit() {
+    let repo = Repo::new();
+    repo.write(
+        ".gitattributes",
+        "*.png filter=lfs diff=lfs merge=lfs -text\n\
+         .emend/conversations/** filter=emend-undefined\n\
+         .emend/tab-session.json filter=emend-undefined\n\
+         private.md filter=emend-undefined\n",
+    );
+    repo.write(".gitignore", "private.md\n");
+    repo.write(".emend/.gitignore", "tab-session.json\n");
+    repo.write("image.png", "pixels\n");
+    repo.commit_all("attributes");
+    repo.write("image.png", "more pixels\n");
+    repo.write("private.md", "ignored\n");
+    repo.write(".emend/tab-session.json", "{}\n");
+    repo.write(".emend/conversations/c.json", "{}\n");
+    repo.write("a.md", "two\n");
+
+    assert_committed(repo.checkpoint());
+
+    assert_eq!(repo.changed_paths(), ["a.md"]);
+}
+
+#[test]
+fn line_ending_conversion_does_not_stop_a_commit() {
+    for attributes in ["*.md text eol=crlf\n", "* text=auto\n", "*.md text\n"] {
+        let repo = attributed(attributes);
+        repo.write("a.md", "two\r\n");
+
+        assert_committed(repo.checkpoint());
+
+        assert_eq!(repo.changed_paths(), ["a.md"], "{attributes:?}");
+        assert_eq!(repo.git(&["cat-file", "-s", "main:a.md"]), "4");
+    }
+}
+
+/// Git's `check-attr` is the judge of which attribute files give a document a filter.
+#[test]
+fn a_checkpoint_reads_attributes_as_git_does() {
+    const ROOT: &str = ".gitattributes";
+    const NESTED: &str = "d/.gitattributes";
+    const INFO: &str = ".git/info/attributes";
+    const GLOBAL: &str = ".git/global-attributes";
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (&[(ROOT, "*.md filter=x\n")], "d/b.md"),
+        (&[(ROOT, "d/** filter=x\n")], "d/e/b.md"),
+        (&[(ROOT, "**/b.md filter=x\n")], "b.md"),
+        (&[(ROOT, "d/**/b.md filter=x\n")], "d/b.md"),
+        (&[(ROOT, "d/*.md filter=x\n")], "d/e/b.md"),
+        (&[(ROOT, "d**b.md filter=x\n")], "d/b.md"),
+        (&[(ROOT, "d**/b.md filter=x\n")], "d/e/f/b.md"),
+        (&[(ROOT, "/b.md filter=x\n")], "d/b.md"),
+        (&[(ROOT, "d/ filter=x\n")], "d/b.md"),
+        (&[(ROOT, "\"my b.md\" filter=x\n")], "my b.md"),
+        (&[(ROOT, "\"my\\040b.md\" filter=x\n")], "my b.md"),
+        (&[(ROOT, "\"d/a \\\"b\\\".md\" filter=x\n")], "d/a \"b\".md"),
+        (&[(ROOT, "[ab].md filter=x\n")], "b.md"),
+        (&[(ROOT, "[!ab].md filter=x\n")], "b.md"),
+        (&[(ROOT, "[a-c]?.md filter=x\n")], "b1.md"),
+        (&[(ROOT, "[[:digit:]]*.md filter=x\n")], "1b.md"),
+        (&[(ROOT, "\\#b.md filter=x\n")], "#b.md"),
+        (&[(ROOT, "é*.md filter=x\n")], "éb.md"),
+        (&[(ROOT, "\u{feff}*.md filter=x\r\n")], "b.md"),
+        (&[(ROOT, "  # *.md filter=x\n")], "b.md"),
+        (&[(ROOT, "!b.md filter=x\n")], "b.md"),
+        (&[(ROOT, "*.md filter\n")], "b.md"),
+        (&[(ROOT, "*.md filter=\n")], "b.md"),
+        (&[(ROOT, "*.md filter=x\nb.md -filter\n")], "b.md"),
+        (&[(ROOT, "*.md filter=x\nb.md !filter\n")], "b.md"),
+        (&[(ROOT, "*.md -filter filter=x\n")], "b.md"),
+        (&[(ROOT, "*.md filter=x\nb.md -filter bad$name\n")], "b.md"),
+        (&[(ROOT, "*.md crypt\n[attr]crypt filter=x\n")], "b.md"),
+        (
+            &[(ROOT, "[attr]one filter=x\n[attr]two one\n*.md two\n")],
+            "b.md",
+        ),
+        (&[(ROOT, "[attr]crypt filter=x\n*.md -crypt\n")], "b.md"),
+        (
+            &[(ROOT, "[attr]crypt filter=x\n*.md crypt -filter\n")],
+            "b.md",
+        ),
+        (
+            &[(ROOT, "[attr]crypt filter=x\n"), (NESTED, "*.md crypt\n")],
+            "d/b.md",
+        ),
+        (&[(NESTED, "[attr]crypt filter=x\n*.md crypt\n")], "d/b.md"),
+        (
+            &[(ROOT, "*.md -filter\n"), (NESTED, "b.md filter=x\n")],
+            "d/b.md",
+        ),
+        (
+            &[(ROOT, "*.md filter=x\n"), (NESTED, "b.md -filter\n")],
+            "d/b.md",
+        ),
+        (&[(NESTED, "e/b.md filter=x\n")], "d/e/b.md"),
+        (&[(INFO, "*.md filter=x\n")], "b.md"),
+        (
+            &[(INFO, "*.md -filter\n"), (ROOT, "*.md filter=x\n")],
+            "b.md",
+        ),
+        (
+            &[(INFO, "[attr]crypt filter=x\n"), (ROOT, "*.md crypt\n")],
+            "b.md",
+        ),
+        (&[(GLOBAL, "*.md filter=x\n")], "b.md"),
+        (
+            &[(GLOBAL, "*.md filter=x\n"), (ROOT, "*.md -filter\n")],
+            "b.md",
+        ),
+        (
+            &[(GLOBAL, "*.md crypt\n"), (ROOT, "[attr]crypt filter=x\n")],
+            "b.md",
+        ),
+    ];
+    for (files, document) in cases {
+        // Windows allows no quotation mark in a file name.
+        if cfg!(windows) && document.contains('"') {
+            continue;
+        }
+        for committed in [false, true] {
+            // Git strips a byte-order mark from a file it reads on disk, and not from one it reads
+            // in a commit. The checkpoint strips both, as a checkout of that commit would.
+            if committed && files.iter().any(|(_, text)| text.starts_with('\u{feff}')) {
+                continue;
+            }
+            // The case's document is the only file in scope, so the outcome answers for it alone.
+            let repo = Repo::empty();
+            repo.write("code.rs", "fn main() {}\n");
+            repo.commit_all("start");
+            repo.git(&["config", "core.quotepath", "false"]);
+            repo.git(&["config", "core.attributesfile", GLOBAL]);
+            for (file, attributes) in *files {
+                repo.write(file, attributes);
+            }
+            if committed {
+                // Only the last commit holds the checkout's files.
+                repo.git(&["add", "-A"]);
+                repo.git(&["commit", "--quiet", "--allow-empty", "-m", "attributes"]);
+                for (file, _) in files.iter().filter(|(file, _)| !file.starts_with(".git/")) {
+                    repo.git(&["rm", "--quiet", "--cached", file]);
+                    fs::remove_file(repo.file(file)).unwrap();
+                }
+            }
+            repo.write(document, "words\n");
+
+            // What Git answers from the working tree, and from the last commit.
+            let values = [None, Some("--source=main")].map(|source| {
+                let mut args = vec!["check-attr", "-z"];
+                args.extend(source);
+                args.extend(["filter", "--", document]);
+                let answer = repo.git(&args);
+                let value = answer.trim_end_matches('\0').rsplit('\0').next();
+                value.unwrap().to_string()
+            });
+            let filtered = values
+                .iter()
+                .any(|value| !["set", "unset", "unspecified"].contains(&value.as_str()));
+            let outcome = repo.checkpoint();
+
+            assert_eq!(
+                outcome == Checkpoint::Deferred(Deferral::ExternalFilter),
+                filtered,
+                "{files:?} {document:?} committed={committed}: Git says {values:?}, {outcome:?}"
+            );
+        }
+    }
+}
+
+/// A disk that ignores case has one file for `.GitAttributes` and `.gitattributes`.
+#[test]
+fn a_committed_attributes_file_applies_in_any_case_where_the_disk_ignores_case() {
+    let repo = Repo::with_literal_names();
+    repo.stage_only(".GitAttributes", "*.md filter=emend-undefined\n");
+    repo.git(&["commit", "--quiet", "-m", "attributes"]);
+    repo.write("a.md", "secret\n");
+
+    repo.assert_defers_under(CASELESS, "", Deferral::ExternalFilter);
+}
