@@ -220,39 +220,48 @@ fn a_v1_comment_whose_quote_is_gone_is_shown_orphaned_with_its_quote() {
 
 #[test]
 fn opening_a_v1_project_records_each_change_still_marked_in_its_document() {
-    let marked = "Café — {++new++} and {--old--} and {~~a~>b~~}.\n";
+    let marked = "Café — {++new++} {++more++} and {--old--} and {~~a~>b~~}.\n";
     let at = |marker: &str| {
         marked[..marked.find(marker).unwrap()]
             .encode_utf16()
             .count()
     };
-    // As recorded, and as left by text typed above the markers since v1 recorded them.
-    for document in [marked.to_string(), format!("A line added later.\n{marked}")] {
+    let changes = [
+        ("ins", "insertion", "{++new++}", "ann"),
+        ("ins2", "insertion", "{++more++}", "bo"),
+        ("del", "deletion", "{--old--}", "cy"),
+        ("sub", "substitution", "{~~a~>b~~}", "dee"),
+    ];
+    // Text typed above the markers since v1 recorded them: none, exactly as much as lies between
+    // the two insertions (so one's stored offset names the other's marker), and a whole line.
+    let gap = at("{++more") - at("{++new");
+    for added in [
+        String::new(),
+        "x".repeat(gap),
+        "A line added later.\n".into(),
+    ] {
+        let document = format!("{added}{marked}");
         let dir = TempDir::new().unwrap();
         write(dir.path(), "notes.md", &document);
-        write_changes(
-            dir.path(),
-            "notes.md.json",
-            &[
-                change("ins", "insertion", at("{++")),
-                change("del", "deletion", at("{--")),
-                change("sub", "substitution", at("{~~")),
-            ],
-        );
+        let rows = changes.map(|(id, kind, marker, author)| {
+            let mut row = change(id, kind, at(marker));
+            row["author"] = author.into();
+            row["groupId"] = format!("group {id}").into();
+            row
+        });
+        write_changes(dir.path(), "notes.md.json", &rows);
 
         open(dir.path());
 
         let store = SidecarStore::new(dir.path());
         let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
         let records = store.fold_changes(id).unwrap().changes;
-        for (change_id, marker) in [
-            ("ins", "{++new++}"),
-            ("del", "{--old--}"),
-            ("sub", "{~~a~>b~~}"),
-        ] {
-            let anchor = &records[change_id].anchor;
-            assert_eq!(anchor.text_snapshot, marker, "{document:?}");
-            assert_eq!(anchor.offset, document.find(marker).unwrap());
+        for (change_id, _, marker, author) in changes {
+            let record = &records[change_id];
+            assert_eq!(record.anchor.text_snapshot, marker, "{document:?}");
+            assert_eq!(record.anchor.offset, document.find(marker).unwrap());
+            assert_eq!(record.author, author, "{document:?}");
+            assert_eq!(record.group, Some(format!("group {change_id}")));
         }
         assert!(dir.path().join(".emend/changes").is_dir());
     }

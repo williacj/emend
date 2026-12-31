@@ -75,10 +75,11 @@
 //! Track-changes anchors have no stored snapshot at all in v1 (only
 //! `start_offset` — "the actual change content lives in the markdown as
 //! CriticMarkup; this stores attribution … only"), so resolution instead looks for
-//! a live CriticMarkup marker of the change's kind starting at that offset. Text
-//! edited above a marker moves it, so changes and markers of one kind that are left
-//! over are paired in document order when there are equally many of each; otherwise
-//! those changes are orphans.
+//! a live CriticMarkup marker of the change's kind. Text edited above a marker moves
+//! it, and may move another marker onto its stored offset, but does not reorder
+//! markers. So where there are equally many changes and markers of one kind they are
+//! paired in document order. Otherwise a change takes the marker at its offset only
+//! while every change recorded before it is still at its own; the rest are orphans.
 //!
 //! # Mixed-vintage v1 input
 //!
@@ -360,43 +361,51 @@ fn match_change_markers<'a>(
     markers: &'a [textops::Markup],
 ) -> Vec<Option<&'a textops::Markup>> {
     let mut matched: Vec<Option<&textops::Markup>> = vec![None; changes.len()];
-    let mut taken = vec![false; markers.len()];
-
-    for (change, slot) in changes.iter().zip(&mut matched) {
-        let found = v1_offset_starts(text, change.start_offset)
-            .into_iter()
-            .find_map(|start| {
-                markers.iter().enumerate().find(|(index, marker)| {
-                    !taken[*index]
-                        && marker.full.start == start
-                        && marker_change_type(marker) == change.change_type
-                })
-            });
-        if let Some((index, marker)) = found {
-            taken[index] = true;
-            *slot = Some(marker);
-        }
-    }
+    let mut by_offset: Vec<usize> = (0..changes.len()).collect();
+    by_offset.sort_by_key(|&at| changes[at].start_offset);
 
     for kind in [
         V1ChangeType::Insertion,
         V1ChangeType::Deletion,
         V1ChangeType::Substitution,
     ] {
-        let mut left: Vec<usize> = (0..changes.len())
-            .filter(|&at| matched[at].is_none() && changes[at].change_type == kind)
-            .collect();
-        left.sort_by_key(|&at| changes[at].start_offset);
-        let free: Vec<&textops::Markup> = markers
+        let recorded: Vec<usize> = by_offset
             .iter()
-            .zip(&taken)
-            .filter(|(marker, taken)| !**taken && marker_change_type(marker) == kind)
-            .map(|(marker, _)| marker)
+            .copied()
+            .filter(|&at| changes[at].change_type == kind)
             .collect();
-        if left.len() == free.len() {
-            for (at, marker) in left.into_iter().zip(free) {
+        let live: Vec<&textops::Markup> = markers
+            .iter()
+            .filter(|marker| marker_change_type(marker) == kind)
+            .collect();
+        if recorded.len() == live.len() {
+            for (at, marker) in recorded.into_iter().zip(live) {
                 matched[at] = Some(marker);
             }
+        }
+    }
+
+    // The other kinds have only their offsets to go by. An edit moves what follows it, so offsets
+    // are believed up to the first change that is no longer where it was recorded.
+    for at in by_offset {
+        let change = &changes[at];
+        let there = v1_offset_starts(text, change.start_offset)
+            .into_iter()
+            .find_map(|start| {
+                markers.iter().find(|marker| {
+                    marker.full.start == start && marker_change_type(marker) == change.change_type
+                })
+            });
+        let Some(there) = there else {
+            break;
+        };
+        let holder = matched
+            .iter()
+            .position(|slot| slot.is_some_and(|marker| marker.full.start == there.full.start));
+        match holder {
+            Some(holder) if holder == at => {}
+            None if matched[at].is_none() => matched[at] = Some(there),
+            _ => break,
         }
     }
 
@@ -1061,6 +1070,31 @@ mod change_anchor_resolution_tests {
     #[test]
     fn more_markers_than_changes_away_from_the_offset_are_never_guessed_between() {
         assert_eq!(matched_text("{++one++} and {++two++}", 3), None);
+    }
+
+    #[test]
+    fn with_unequal_counts_an_offset_is_trusted_only_while_nothing_before_it_has_moved() {
+        let changes = [insertion_at(0), insertion_at(10)];
+        let matched = |doc_text: &str| {
+            let markers = textops::parse(doc_text);
+            match_change_markers(&changes, doc_text, &markers)
+                .into_iter()
+                .map(|marker| marker.map(|marker| doc_text[marker.full.clone()].to_string()))
+                .collect::<Vec<_>>()
+        };
+        let one = Some("{++one++}".to_string());
+        let two = Some("{++two++}".to_string());
+
+        assert_eq!(
+            matched("{++one++} {++two++} {++three++}"),
+            [one.clone(), two]
+        );
+        assert_eq!(matched("{++one++} x {++two++} {++three++}"), [one, None]);
+        // Ten characters typed above: the second change's offset now names the first's marker.
+        assert_eq!(
+            matched("xxxxxxxxxx{++one++} {++two++} {++three++}"),
+            [None, None]
+        );
     }
 
     #[test]
