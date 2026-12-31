@@ -31,7 +31,7 @@ describe("WelcomeScreen", () => {
     listRecentProjects.mockReset().mockResolvedValue([]);
   });
 
-  it("shows the Open a folder action, the empty Recent line and the Writing partners panel", async () => {
+  it("shows the Open a folder action — the empty Recent line — and the Writing partners panel", async () => {
     render(<WelcomeScreen onOpenFolder={() => {}} />);
 
     expect(screen.getByRole("button", { name: "Open a folder…" })).toBeInTheDocument();
@@ -42,7 +42,7 @@ describe("WelcomeScreen", () => {
     expect(screen.getByRole("heading", { name: "Writing partners" })).toBeInTheDocument();
   });
 
-  it("lists each recent project by folder name, location and last-opened date, in order", async () => {
+  it("lists each recent project in order with its folder name and location and date", async () => {
     listRecentProjects.mockResolvedValue([
       { root: "/home/sam/work/product-comms", location: "~/work/product-comms", openedAtMs: NOW },
       entry("C:\\writing\\sermon-notes", at(2026, 12, 30, 23)),
@@ -75,7 +75,7 @@ describe("WelcomeScreen", () => {
     ]);
   });
 
-  it("moves focus between Recent rows with Up and Down, stopping at each end", async () => {
+  it("moves focus between Recent rows with Up and Down and stops at each end", async () => {
     listRecentProjects.mockResolvedValue([entry("/w/a"), entry("/w/b"), entry("/w/c")]);
     render(<WelcomeScreen onOpenFolder={() => {}} now={() => NOW} />);
     const [first, second, third] = await recentRows();

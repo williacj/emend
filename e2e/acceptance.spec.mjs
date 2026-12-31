@@ -769,7 +769,8 @@ test.describe("J8 welcome Recent list", () => {
     await page.keyboard.press("Enter");
 
     await expect(open).toBeHidden();
-    await expect.poll(() => post("current_project", {})).toBe(older.root);
+    // Windows names an open project by its `\\?\` spelling.
+    await expect.poll(() => post("current_project", {})).toContain(older.root);
   });
 });
 
