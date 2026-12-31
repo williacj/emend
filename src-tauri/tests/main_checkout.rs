@@ -1312,6 +1312,136 @@ fn a_name_git_holds_in_two_spellings_defers() {
     }
 }
 
+/// A checkout that records `core.ignorecase`, where Git holds each path in `held`, spelled as
+/// given, and the disk has a file at each path in `on_disk`.
+fn two_spellings(held: &[&str], on_disk: &[&str]) -> Repo {
+    let repo = Repo::with_literal_names();
+    repo.git(&["config", "core.ignorecase", "false"]);
+    for path in held {
+        repo.stage_only(path, "held\n");
+    }
+    repo.git(&["commit", "--quiet", "-m", "two spellings"]);
+    repo.git(&["config", "core.ignorecase", "true"]);
+    for path in on_disk {
+        repo.write(path, "held\n");
+    }
+    repo
+}
+
+impl Repo {
+    /// The entry the last commit on `main` holds at exactly `path`, empty if none.
+    fn entry(&self, path: &str) -> String {
+        self.git(&["--literal-pathspecs", "ls-tree", "-r", "main", "--", path])
+    }
+}
+
+fn statuses(changes: &[(&str, &str)]) -> BTreeMap<String, String> {
+    changes
+        .iter()
+        .map(|(path, status)| (path.to_string(), status.to_string()))
+        .collect()
+}
+
+#[test]
+fn an_edit_keeps_the_folder_spelling_git_holds_the_file_under() {
+    for folder in ["docs", "Docs"] {
+        let [image, document] = ["pic.png", "a.md"].map(|name| format!("{folder}/{name}"));
+        let repo = two_spellings(&["Docs/pic.png", "docs/a.md"], &[&image, &document]);
+        let picture = repo.entry("Docs/pic.png");
+        repo.write(&document, "edited\n");
+
+        assert_committed(repo.checkpoint());
+
+        assert_eq!(repo.changed(), statuses(&[("docs/a.md", "M")]), "{folder}");
+        assert_eq!(repo.git(&["show", "main:docs/a.md"]), "edited");
+        assert!(!picture.is_empty());
+        assert_eq!(repo.entry("Docs/pic.png"), picture);
+    }
+}
+
+#[test]
+fn a_file_git_holds_in_two_spellings_commits_nothing() {
+    for folder in ["docs", "Docs"] {
+        let document = format!("{folder}/a.md");
+        let repo = two_spellings(&["Docs/a.md", "docs/a.md"], &[&document]);
+        repo.write(&document, "edited\n");
+
+        assert_defers_untouched(&repo, Deferral::AmbiguousSpelling);
+    }
+}
+
+#[test]
+fn a_new_document_takes_the_disks_folder_spelling_or_the_first_held_by_bytes() {
+    // By bytes `Docs` sorts ahead of `docs`.
+    for (folder, recorded) in [("docs", "docs"), ("Docs", "Docs"), ("DOCS", "Docs")] {
+        let image = format!("{folder}/pic.png");
+        let repo = two_spellings(&["Docs/pic.png", "docs/b.png"], &[&image]);
+        repo.write(&format!("{folder}/Deeper/New.md"), "new\n");
+
+        assert_committed(repo.checkpoint());
+
+        let expected = format!("{recorded}/Deeper/New.md");
+        assert_eq!(repo.changed(), statuses(&[(&expected, "A")]), "{folder}");
+    }
+}
+
+#[test]
+fn a_case_only_rename_keeps_the_folder_spelling_git_held_the_file_under() {
+    for (held, other) in [("docs", "Docs"), ("Docs", "docs")] {
+        let [old, new] = ["a.md", "A.md"].map(|name| format!("{held}/{name}"));
+        let image = format!("{other}/pic.png");
+        let repo = two_spellings(&[&old, &image], &[&format!("{other}/A.md")]);
+
+        assert_committed(repo.checkpoint());
+
+        let expected = statuses(&[(&old, "D"), (&new, "A")]);
+        assert_eq!(repo.changed(), expected, "{held}");
+    }
+}
+
+#[test]
+fn an_edit_in_a_folder_git_holds_in_two_compositions_is_recorded() {
+    let (composed, decomposed) = ("r\u{e9}s", "re\u{301}s");
+    for (held, other) in [(composed, decomposed), (decomposed, composed)] {
+        for on_disk in [composed, decomposed] {
+            let document = format!("{held}/a.md");
+            let repo = Repo::with_literal_names();
+            repo.stage_only(&document, "held\n");
+            repo.stage_only(&format!("{other}/pic.png"), "held\n");
+            repo.git(&["commit", "--quiet", "-m", "two folders"]);
+            repo.write(&format!("{on_disk}/a.md"), "edited\n");
+
+            assert_committed(repo.checkpoint_under(COMPOSING, ""));
+
+            assert_eq!(repo.changed(), statuses(&[(&document, "M")]), "{on_disk}");
+
+            // A new document takes the disk's spelling in the composed form, which is held.
+            repo.write(&format!("{on_disk}/new.md"), "new\n");
+
+            assert_committed(repo.checkpoint_under(COMPOSING, ""));
+
+            let new = format!("{composed}/new.md");
+            assert_eq!(repo.changed(), statuses(&[(&new, "A")]), "{on_disk}");
+        }
+    }
+}
+
+#[test]
+fn a_filter_in_either_spelling_of_a_committed_folder_defers() {
+    for (filtered, plain) in [("Docs", "docs"), ("docs", "Docs")] {
+        let repo = Repo::with_literal_names();
+        let rules = format!("{filtered}/.gitattributes");
+        repo.stage_only(&rules, "*.md filter=emend-undefined\n");
+        repo.stage_only(&format!("{plain}/.gitattributes"), "*.txt text\n");
+        repo.git(&["commit", "--quiet", "-m", "attributes"]);
+        repo.write("docs/a.md", "secret\n");
+
+        repo.assert_defers_under(CASELESS, "", Deferral::ExternalFilter);
+
+        assert!(!repo.holds_plain_text_of("docs/a.md"), "{filtered}");
+    }
+}
+
 #[test]
 fn folders_that_differ_in_case_are_two_folders_where_case_counts() {
     let repo = Repo::with_literal_names();

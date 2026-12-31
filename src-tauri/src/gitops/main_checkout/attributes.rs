@@ -220,10 +220,18 @@ pub(super) struct Attributes<'a> {
     outside: Vec<Source>,
     /// `info/attributes`, which ranks above them all.
     info: Source,
-    /// The commit's `.gitattributes` files, by the identity of their path.
-    committed: BTreeMap<String, Vec<u8>>,
-    /// The working tree's and the commit's `.gitattributes` of each folder read so far.
-    folders: HashMap<String, [Source; 2]>,
+    /// The commit's `.gitattributes` files, by the identity of their path. A commit can hold two
+    /// spellings of one.
+    committed: BTreeMap<String, Vec<Vec<u8>>>,
+    /// The `.gitattributes` of each folder read so far.
+    folders: HashMap<String, FolderSources>,
+}
+
+/// One folder's `.gitattributes`, as the working tree has it and as the commit does.
+struct FolderSources {
+    working: Source,
+    /// Never empty.
+    committed: Vec<Source>,
 }
 
 impl<'a> Attributes<'a> {
@@ -239,12 +247,13 @@ impl<'a> Attributes<'a> {
             outside.extend(read_attributes(&file)?.and_then(|bytes| Source::from_file(&bytes)));
         }
         let info = read_attributes(&repo.commondir().join("info").join("attributes"))?;
-        let mut committed = BTreeMap::new();
+        let mut committed: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
         for (path, blob) in commit {
             let identity = rules.identity(path);
             if identity.rsplit('/').next() == Some(FILE) {
                 let content = repo.find_blob(blob.id)?.content().to_vec();
-                committed.insert(identity.into_owned(), content);
+                let same = committed.entry(identity.into_owned());
+                same.or_default().push(content);
             }
         }
         Ok(Attributes {
@@ -274,20 +283,37 @@ impl<'a> Attributes<'a> {
                 self.folders.insert((*folder).to_string(), sources);
             }
         }
-        Ok((0..2).any(|view| {
+        // Each way of taking one of the commit's files per folder, then the working tree's.
+        let mut views: Vec<Vec<&Source>> = vec![Vec::new()];
+        for folder in &folders {
+            let committed = &self.folders[*folder].committed;
+            views = views
+                .iter()
+                .flat_map(|view| {
+                    committed.iter().map(move |source| {
+                        let mut view = view.clone();
+                        view.push(source);
+                        view
+                    })
+                })
+                .collect();
+        }
+        let working = folders.iter().map(|folder| &self.folders[*folder].working);
+        views.push(working.collect());
+        Ok(views.into_iter().any(|view| {
             // Lowest rank first, each with the part of `path` its patterns are matched against.
             let mut sources: Vec<(&Source, &str)> =
                 self.outside.iter().map(|source| (source, path)).collect();
-            sources.extend(folders.iter().map(|folder| {
+            sources.extend(folders.iter().zip(view).map(|(folder, source)| {
                 let below = path[folder.len()..].trim_start_matches('/');
-                (&self.folders[*folder][view], below)
+                (source, below)
             }));
             sources.push((&self.info, path));
             gives_filter_a_value(&sources, path, self.rules.ignores_case)
         }))
     }
 
-    fn read_folder(&self, folder: &str) -> Result<[Source; 2], CheckpointError> {
+    fn read_folder(&self, folder: &str) -> Result<FolderSources, CheckpointError> {
         let file = match folder {
             "" => FILE.to_string(),
             folder => format!("{folder}/{FILE}"),
@@ -308,11 +334,11 @@ impl<'a> Attributes<'a> {
                 None => Source::default(),
             },
         };
-        let committed = self.committed.get(self.rules.identity(&file).as_ref());
-        Ok([
-            working,
-            committed.map_or_else(Source::default, |bytes| Source::from_blob(bytes)),
-        ])
+        let committed = match self.committed.get(self.rules.identity(&file).as_ref()) {
+            Some(files) => files.iter().map(|bytes| Source::from_blob(bytes)).collect(),
+            None => vec![Source::default()],
+        };
+        Ok(FolderSources { working, committed })
     }
 }
 
