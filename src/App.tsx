@@ -335,6 +335,7 @@ function AuthorWorkspace({
   // chrome. Only macOS consumes ordinary Saved here; pending/failure remain document-status facts.
   const [activeDocumentSaveState, setActiveDocumentSaveState] =
     useState<DocumentSaveState | null>(null);
+  const [standingDisclosure, setStandingDisclosure] = useState<string | null>(null);
   // J2's rail marks only the path the editor confirms active. A request is merely an attempt: if
   // opening races with deletion or permission loss, this value stays on the current document and
   // the shell status reports the failure instead of moving the rail marker optimistically.
@@ -938,6 +939,11 @@ function AuthorWorkspace({
     if (root) await openProjectRoot(root);
   }
 
+  async function handleOpenRecent(root: string) {
+    beginAppStatusRequest();
+    await openProjectRoot(root);
+  }
+
   // Optimistic seed for `hasOpenTabs` (P2b-6b): a new `request` — whether non-null (a tab is about
   // to open/focus) or null (a fresh project with nothing to restore) — is applied immediately so
   // the layout doesn't flash workshop-mode-without-a-placeholder for the one render between
@@ -1503,6 +1509,7 @@ function AuthorWorkspace({
         {statusRegion}
         <WelcomeScreen
           onOpenFolder={handleOpenFolder}
+          onOpenRecent={handleOpenRecent}
           onClaimStatusRegion={claimStatusRegion}
           providerStatuses={providerStatuses}
           platform={platform}
@@ -1654,6 +1661,7 @@ function AuthorWorkspace({
               onActiveUnsupportedRecoveryTitleChange={setActiveUnsupportedRecoveryTitle}
               onActiveCommentOwnerChange={setActiveCommentOwner}
               onActiveSaveStateChange={setActiveDocumentSaveState}
+              onStandingDisclosureChange={setStandingDisclosure}
               onConfirmedActivePathChange={setConfirmedActiveDocumentPath}
               commentThreads={commentThreads}
               onColumnThreadSelected={timelineCollapsed ? selectColumnThread : undefined}
@@ -1722,6 +1730,9 @@ function AuthorWorkspace({
             setPermissionAttentionRequest((current) => current?.project === project && current.nonce === nonce ? null : current);
           }}
           root={project}
+          onOpenDocument={(path) => {
+            if (activeDocumentPath !== path) handleRailOpen(path);
+          }}
           permissionProjectFocusRestore={
             permissionNavigationFocus.current && permissionNavigationFocus.current.project !== project
               ? { target: permissionNavigationFocus.current.target }
@@ -1735,6 +1746,7 @@ function AuthorWorkspace({
           }}
           operationTargets={activeDocumentPath ? [activeDocumentPath] : []}
           openDocuments={readOpenDocuments}
+          standingDisclosure={standingDisclosure}
           onCommentRunLink={recordCommentRunLink}
           onChangeSetDecide={handleChangeSetDecide}
           onDecideInDocument={handleDecideInDocument}

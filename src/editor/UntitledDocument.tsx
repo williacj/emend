@@ -42,7 +42,10 @@ import {
   type AutosaveScheduler,
   type SaveRunner,
 } from "./autosave";
+import { changesOf, type BufferChanges } from "./trackedChanges";
+import type { UnsavedAttribution } from "./sessionPersistence";
 import {
+  createDiskReadGuard,
   createExternalChangePoller,
   DEFAULT_EXTERNAL_CHANGE_POLL_MS,
   isExternallyChanged,
@@ -126,9 +129,16 @@ export interface UntitledDocumentProps {
     content: string,
     normalizeLineEndings: boolean,
     baseRevision: string | null,
+    changes?: BufferChanges,
   ) => Promise<string | boolean>;
   onAdoptedSaved?: (content: string, diskContent: string, revision: string) => void;
-  onSaveAsAdopted?: (content: string, normalizeLineEndings: boolean) => Promise<boolean>;
+  onSaveAsAdopted?: (
+    content: string,
+    normalizeLineEndings: boolean,
+    changes?: BufferChanges,
+  ) => Promise<boolean>;
+  /** Who made the changes pending in `content`, restored with it. */
+  initialAttribution?: UnsavedAttribution;
   autosaveIntervalMs?: number;
   /** App-global reveal preference, applied without remounting the pathless document (TD-26). */
   revealMarkupAtCursor?: boolean;
@@ -198,6 +208,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   onSaveAdopted,
   onAdoptedSaved,
   onSaveAsAdopted,
+  initialAttribution,
   autosaveIntervalMs,
   revealMarkupAtCursor = false,
   externalChangePollMs,
@@ -251,6 +262,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   const externalChangeRef = useRef<{ diskContent: string; diskRevision: string } | null>(null);
   const savedContentRef = useRef("");
   const diskContentRef = useRef("");
+  const diskReadsRef = useRef(createDiskReadGuard());
   // An adopted file has comments resolved against its disk text, so highlights are seeded from the
   // text and revision last saved or delivered, never from the list or the live buffer.
   const commentSourceRef = useRef(adoptedPath && adoptedBaseline
@@ -355,9 +367,12 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       return false;
     }
     autosaveSchedulerRef.current?.cancel();
+    const next = serializeDocumentState(viewRef.current.state);
+    const changes = changesOf(viewRef.current, next);
     return await onSaveAsAdoptedRef.current(
-      serializeDocumentState(viewRef.current.state),
+      next,
       normalizeLineEndingsRef.current,
+      ...(changes ? [changes] as const : []),
     );
   };
   const placeholder =
@@ -368,6 +383,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   useEffect(() => {
     surfaceRef.current?.mount({
       content,
+      restoredAttribution: initialAttribution,
       revealMarkupAtCursor,
       parseDocument: docId && root ? { root, docId } : null,
       parseGeneration: null,
@@ -454,7 +470,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
     deliveredRevisionRef.current = null;
     ownPublicationRef.current = null;
 
-    saveRunnerRef.current = createSaveRunner(async (nextContent) => {
+    saveRunnerRef.current = createSaveRunner<BufferChanges | undefined>(async (nextContent, changes) => {
       if (retiredForMoveRef.current || missingRef.current || externalChangeRef.current) return false;
       const issuedEpoch = saveAuthorizationEpochRef.current;
       const normalize = normalizeLineEndingsRef.current;
@@ -464,7 +480,12 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       const dismissedAtIssue = dismissedDiskContentRef.current;
       let saved: string | boolean = false;
       try {
-        saved = await onSaveAdoptedRef.current?.(nextContent, normalize, baseRevision) ?? false;
+        saved = await onSaveAdoptedRef.current?.(
+          nextContent,
+          normalize,
+          baseRevision,
+          ...(changes ? [changes] as const : []),
+        ) ?? false;
       } catch (error: unknown) {
         // Refused over an agent's revision: read it now, so the banner is up before this save's
         // waiters learn it failed.
@@ -485,6 +506,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       // The write really landed even when a newer disk revision won the UI race. Record only that
       // disk observation here; the live buffer may be declared saved solely if its authorization
       // epoch still owns the document's unresolved external-change episode.
+      diskReadsRef.current.replaced(diskContentRef.current, written);
       diskContentRef.current = written;
       // This write replaced whatever was dismissed before it was issued.
       if (dismissedDiskContentRef.current === dismissedAtIssue) {
@@ -504,7 +526,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       publishDirty(false);
       setLastSavedAt(Date.now());
       return true;
-    });
+    }, (next) => changesOf(viewRef.current, next));
     const configureAutosave = (settings: AutosaveSettings) => {
       autosaveSchedulerRef.current?.cancel();
       autosaveSettingsRef.current = settings;
@@ -527,8 +549,8 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       if (missingRef.current || externalChangeRef.current) return;
       const generation = ++diskReadGenerationRef.current;
       try {
-        const disk = await openDocument(root, adoptedPath);
-        if (generation !== diskReadGenerationRef.current) return;
+        const { disk, replaced } = await diskReadsRef.current.read(() => openDocument(root, adoptedPath));
+        if (generation !== diskReadGenerationRef.current || replaced.has(disk.content)) return;
         // A clean surface waits for the agent's own write, as `EditorShell`'s poll does.
         const view = viewRef.current;
         if (
@@ -570,6 +592,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
 
   useImperativeHandle(ref, () => ({
     getContent: () => viewRef.current ? serializeDocumentState(viewRef.current.state) : undefined,
+    getUnsavedAttribution: () => surfaceRef.current?.unsavedAttribution(),
     captureDictationTarget: () => surfaceRef.current?.captureDictationTarget() ?? false,
     retireDictationTarget: () => surfaceRef.current?.retireDictationTarget(),
     beginDictation: (generation) => surfaceRef.current?.beginDictation(generation) ?? false,

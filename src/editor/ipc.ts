@@ -6,7 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { callBackend } from "../backend";
 import type { Anchor } from "../comments/types";
 import type { ProjectFilesError, ProjectFilesSnapshot } from "../stores/project";
-import type { ParsedChange } from "./trackedChanges";
+import type { BufferChanges, ParsedChange } from "./trackedChanges";
 import {
   createPersistentWriterId,
   createSessionPersistence,
@@ -119,6 +119,7 @@ export async function saveDocument(
   content: string,
   normalizeLineEndings: boolean,
   baseRevision: string | null,
+  changes?: BufferChanges,
 ): Promise<string> {
   return callBackend<string>("save_document", {
     root,
@@ -126,6 +127,7 @@ export async function saveDocument(
     content,
     normalizeLineEndings,
     baseRevision,
+    ...(changes ? { changes } : {}),
   });
 }
 
@@ -146,6 +148,7 @@ export async function saveDocumentAs(
   toPath: string,
   content: string,
   normalizeLineEndings: boolean,
+  changes?: BufferChanges,
 ): Promise<string> {
   return callBackend<string>("save_document_as", {
     root,
@@ -153,6 +156,7 @@ export async function saveDocumentAs(
     toPath,
     content,
     normalizeLineEndings,
+    ...(changes ? { changes } : {}),
   });
 }
 

@@ -243,7 +243,8 @@ describe("timeline/ChangeSetCard", () => {
     expect(onFocusChange).toHaveBeenCalledWith("1");
     expect(screen.getByText("1 of 3")).toBeTruthy();
     expect(screen.getByLabelText("Added text").textContent).toBe("We");
-    expect(screen.getByText("tightened the hook")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Agent · insertion: review change" })).toBeTruthy();
+    expect(screen.getByRole("dialog").textContent).toContain('why: "tightened the hook"');
   });
 
   it("Accept & next advances the pass and decides the current change and moves progress/focus forward", () => {

@@ -2,7 +2,7 @@
 // ABOUTME: P2a-14, comment P2a-18, agent activity, review…) extends `TimelineCardBase` by adding a
 // ABOUTME: new `kind` variant here and a renderer for it, never by modifying the base card component.
 import type { Anchor, CommentThread } from "../comments/types";
-import type { ActivityLine, RunPhase } from "./agentActivity";
+import type { ActivityLine, LandedWork, RunPhase } from "./agentActivity";
 
 export interface TimelineCardBase {
   /** Stable identity for React keys and future selection/deep-linking; never reused. */
@@ -230,6 +230,8 @@ export interface AgentWorkingCard extends TimelineCardBase {
   phase: RunPhase | ClientRunPhase;
   activity: ActivityLine[];
   elapsedSecs: number;
+  /** [`RunStatus.landed`](./agentActivity); persisted with the terminal card. */
+  landed?: LandedWork[];
   /** J13 submit-time disclosure on a composer-less comment or batch run; persisted with its
    * terminal card. */
   outboundContext?: string;
@@ -242,6 +244,7 @@ export interface AgentRunCardStatus {
   phase: AgentWorkingCard["phase"];
   activity: ActivityLine[];
   elapsedSecs: number;
+  landed?: LandedWork[];
 }
 
 /**
@@ -461,6 +464,7 @@ export function createAgentWorkingCard(
     phase: status.phase,
     activity: status.activity,
     elapsedSecs: status.elapsedSecs,
+    landed: status.landed,
     timestamp: timestamp ?? new Date().toISOString(),
   };
 }

@@ -78,10 +78,16 @@ vi.mock("./timeline/ipc", () => ({
 
 const startRunMock = vi.fn();
 const startAddressRunMock = vi.fn();
+// Unset, the real activity listener runs; a test that pushes run statuses itself sets it.
+const listenToAgentActivityMock = vi.fn();
 vi.mock("./timeline/agentActivity", async (importActual) => {
   const actual = await importActual<typeof import("./timeline/agentActivity")>();
   return {
     ...actual,
+    listenToAgentActivity: (onStatus: Parameters<typeof actual.listenToAgentActivity>[0]) =>
+      listenToAgentActivityMock.getMockImplementation()
+        ? listenToAgentActivityMock(onStatus)
+        : actual.listenToAgentActivity(onStatus),
     startRun: (...args: unknown[]) => startRunMock(...args),
     startAddressRun: (...args: unknown[]) => startAddressRunMock(...args),
   };
@@ -172,6 +178,7 @@ const listenForProjectFilesRefreshesMock = vi.fn();
 // TD-18's backend-owned visibility qualifier (#1444) — ordinary paths are enumerable unless a
 // test deliberately models a tooling path the scanner hides before it can produce a row.
 const isProjectPathEnumerableMock = vi.fn(async (_path: string) => true);
+const listRecentProjectsMock = vi.fn();
 vi.mock("./stores/project", async (importActual) => {
   const actual = await importActual<typeof import("./stores/project")>();
   return {
@@ -182,6 +189,7 @@ vi.mock("./stores/project", async (importActual) => {
       handler: (notice: import("./stores/project").ProjectRoutingNotice) => void,
     ) => listenForProjectRoutingMock(handler),
     currentProject: () => currentProjectMock(),
+    listRecentProjects: () => listRecentProjectsMock(),
     isProjectPathEnumerable: (path: string) => isProjectPathEnumerableMock(path),
     listenForProjectFilesRefreshes: (...args: unknown[]) =>
       listenForProjectFilesRefreshesMock(...args),
@@ -373,6 +381,7 @@ function resetAppMocks() {
     captureAnchorMock.mockReset();
     resolveAnchorMock.mockReset();
     loadTranscriptMock.mockReset().mockResolvedValue([]);
+    listenToAgentActivityMock.mockReset();
     getPermissionStateMock.mockReset().mockResolvedValue({ projectId: null, runId: null, revision: 0, requests: [] });
     appendTranscriptEventMock.mockReset().mockResolvedValue(undefined);
     startRunMock.mockReset().mockResolvedValue({ id: "run-1", queuedPosition: null });
@@ -420,6 +429,7 @@ function resetAppMocks() {
       },
     });
     isProjectPathEnumerableMock.mockReset().mockResolvedValue(true);
+    listRecentProjectsMock.mockReset().mockResolvedValue([]);
     openExternalLinkMock.mockReset().mockResolvedValue(undefined);
     // Quiet default (zero providers) — individual tests override where the provider state matters.
     detectProvidersMock.mockResolvedValue([
@@ -1021,6 +1031,30 @@ describe("App", () => {
         "aria-current",
       );
     });
+  });
+
+  it("#333 Review what landed opens the document a stopped run created", async () => {
+    openDocumentMock.mockResolvedValue({ content: "hello\n", revision: "r0" });
+    let report: (status: unknown) => void = () => {};
+    listenToAgentActivityMock.mockImplementation(async (onStatus: (status: unknown) => void) => {
+      report = onStatus;
+      return () => {};
+    });
+    render(<App />);
+    await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+    await waitForActiveEditorView();
+    sizeContainer(document.body, 800);
+    act(() => report({
+      id: "run-333",
+      phase: { phase: "stopped", delivered: true },
+      activity: [],
+      elapsedSecs: 1,
+      landed: [{ kind: "document", path: "notes/second.md" }],
+    }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Review what landed" }));
+
+    await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "notes/second.md"));
   });
 
   describe("collapsed Timeline shell (#2535, UXR-Q13)", () => {
@@ -2233,6 +2267,65 @@ describe("App", () => {
       );
       expect(screen.getByRole("button", { name: "Open a folder…" })).toBeInTheDocument();
       expect(loadTabSessionMock).not.toHaveBeenCalledWith("/missing-project");
+    });
+
+    const recentEntry = {
+      root: "/sermon-notes",
+      location: "~/sermon-notes",
+      openedAtMs: 0,
+    };
+
+    it("choosing a Recent entry opens that project here without a folder picker", async () => {
+      listRecentProjectsMock.mockResolvedValue([recentEntry]);
+      render(<App />);
+
+      fireEvent.click(await screen.findByRole("button", { name: /sermon-notes/ }));
+
+      await waitFor(() => expect(routeProjectOpenMock).toHaveBeenCalledWith("/sermon-notes"));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Open a folder…" })).not.toBeInTheDocument(),
+      );
+      expect(pickProjectFolderMock).not.toHaveBeenCalled();
+    });
+
+    it("choosing a Recent entry another window holds stays on welcome with J9's status line", async () => {
+      listRecentProjectsMock.mockResolvedValue([recentEntry]);
+      const outcome = { status: "focused_other" as const, root: "/sermon-notes" };
+      routeProjectOpenMock.mockResolvedValueOnce(outcome);
+      render(<App />);
+      await waitFor(() => expect(projectRoutingEmit).not.toBeNull());
+
+      fireEvent.click(await screen.findByRole("button", { name: /sermon-notes/ }));
+      await waitFor(() => expect(routeProjectOpenMock).toHaveBeenCalledWith("/sermon-notes"));
+      act(() => projectRoutingEmit?.({ status: "finished", request_id: "request-1", outcome }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "sermon-notes is open in another window — brought it to the front.",
+      );
+      expect(screen.getByRole("button", { name: "Open a folder…" })).toBeInTheDocument();
+    });
+
+    it("choosing a Recent entry whose folder is gone shows J9's failure line and Try again", async () => {
+      listRecentProjectsMock.mockResolvedValue([recentEntry]);
+      const outcome = {
+        status: "failed" as const,
+        root: "/sermon-notes",
+        reason: "project_unavailable" as const,
+        failureRoute: "undetermined" as const,
+      };
+      routeProjectOpenMock.mockResolvedValueOnce(outcome);
+      render(<App />);
+      await waitFor(() => expect(projectRoutingEmit).not.toBeNull());
+
+      fireEvent.click(await screen.findByRole("button", { name: /sermon-notes/ }));
+      await waitFor(() => expect(routeProjectOpenMock).toHaveBeenCalledWith("/sermon-notes"));
+      act(() => projectRoutingEmit?.({ status: "finished", request_id: "request-1", outcome }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Emend couldn’t open sermon-notes. That folder isn’t available to Emend.",
+      );
+      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Open a folder…" })).toBeInTheDocument();
     });
 
     it("keeps a dismissed in-flight request hidden through queue updates and returns for its outcome", async () => {
@@ -4281,6 +4374,164 @@ describe("App", () => {
         sendMessage("proofread this");
 
         expect(within(sentCard("proofread this")).getByText(line)).toBeInTheDocument();
+      });
+    });
+
+    describe("J13's standing line in the Timeline message box (#324)", () => {
+      const WITHIN = "outline.md goes as edited, not as saved";
+      const OVER = "outline.md goes by name only — over Emend’s size limit; save it so the agent can read it";
+      const UNTITLED = "Untitled — recovered from notes/seed.md";
+      const BIG = "é".repeat(131_073);
+
+      const composer = () => document.querySelector<HTMLElement>(".message-composer")!;
+      const standingLine = () => composer().querySelector<HTMLElement>(".message-composer__standing-line");
+
+      function activeView(): EditorView {
+        const host = [...document.querySelectorAll<HTMLElement>(".cm-editor")]
+          .find((editor) => !editor.closest("[hidden]"))!;
+        return EditorView.findFromDOM(host)!;
+      }
+
+      async function type(insert: string) {
+        const view = activeView();
+        await act(async () => {
+          view.dispatch({ changes: { from: view.state.doc.length, insert }, userEvent: "input.type" });
+        });
+      }
+
+      async function openOutline() {
+        openDocumentMock.mockResolvedValue({ content: "# Outline\n", revision: "r0" });
+        saveDocumentMock.mockResolvedValue("r1");
+        render(<App />);
+        await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+        await waitForActiveEditorView();
+        window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
+      }
+
+      async function restore(tabs: { path: string; unsavedContent: string | null; recoveredFrom: string | null }[]) {
+        loadTabSessionMock.mockResolvedValue({ tabs, activePath: tabs[0]!.path });
+        openDocumentMock.mockResolvedValue({ content: "# Saved\n", revision: "r0" });
+        render(<App />);
+        window.__EMEND_E2E__?.openProjectFolder("/project");
+        await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(tabs.length));
+      }
+
+      it("appears as typing makes a saved document unsaved, above the input, and moves no focus", async () => {
+        await openOutline();
+        expect(standingLine()).toBeNull();
+        activeView().focus();
+        const focused = document.activeElement;
+
+        await type(" unsaved");
+
+        await waitFor(() => expect(standingLine()?.textContent).toBe(WITHIN));
+        expect(standingLine()!.nextElementSibling).toBe(composer().querySelector(".message-input"));
+        expect(standingLine()!.querySelector("button, a, input, select, textarea, [tabindex]")).toBeNull();
+        expect(document.activeElement).toBe(focused);
+      });
+
+      it("follows the size limit while the document stays unsaved, and agrees with what a send carries", async () => {
+        await openOutline();
+        await type(" unsaved");
+        await waitFor(() => expect(standingLine()?.textContent).toBe(WITHIN));
+
+        await type(BIG);
+        await waitFor(() => expect(standingLine()?.textContent).toBe(OVER));
+        sendMessage("tighten this");
+        await waitFor(() => expect(startRunMock).toHaveBeenCalledTimes(1));
+        expect(submittedContext().openDocuments.active).toMatchObject({ path: "notes/outline.md", dirty: true });
+        expect(new TextEncoder().encode(submittedContext().openDocuments.active!.content as string).byteLength)
+          .toBeGreaterThan(256 * 1024);
+
+        const view = activeView();
+        await act(async () => { view.dispatch({ changes: { from: 10, to: view.state.doc.length } }); });
+        await waitFor(() => expect(standingLine()).toBeNull());
+      });
+
+      async function makeUnsaved() {
+        await openOutline();
+        await type(" unsaved");
+        await waitFor(() => expect(standingLine()).not.toBeNull());
+      }
+
+      async function expectLineGoneOnceSaved() {
+        await waitFor(() => expect(saveDocumentMock).toHaveBeenCalled());
+        await waitFor(() => expect(standingLine()).toBeNull());
+        expect(composer().children).toHaveLength(1);
+      }
+
+      it("disappears, with no row left, on autosave", async () => {
+        await makeUnsaved();
+        await act(async () => { window.__EMEND_E2E__?.setAutosaveIntervalMs(1); });
+        await expectLineGoneOnceSaved();
+      });
+
+      it("disappears, with no row left, on a save by hand", async () => {
+        await makeUnsaved();
+        fireEvent.keyDown(activeView().contentDOM, { key: "s", code: "KeyS", ctrlKey: true });
+        await expectLineGoneOnceSaved();
+      });
+
+      it("describes the newly active tab, and shows nothing for a clean one beside an unsaved one", async () => {
+        await restore([
+          { path: "notes/outline.md", unsavedContent: null, recoveredFrom: null },
+          { path: "drafts/kenosis.md", unsavedContent: "UNSAVED", recoveredFrom: null },
+          { path: "untitled:1:notes/seed.md", unsavedContent: "SCRATCH", recoveredFrom: "notes/seed.md" },
+        ]);
+        await waitForActiveEditorView();
+        expect(standingLine()).toBeNull();
+
+        fireEvent.click(screen.getByRole("tab", { name: /kenosis\.md/ }));
+        await waitFor(() => expect(standingLine()?.textContent).toBe("kenosis.md goes as edited, not as saved"));
+        fireEvent.click(screen.getByRole("tab", { name: /recovered from/ }));
+        await waitFor(() => expect(standingLine()?.textContent).toBe(`“${UNTITLED}” goes in full — it has no file to read`));
+        fireEvent.click(screen.getByRole("tab", { name: /outline\.md/ }));
+        await waitFor(() => expect(standingLine()).toBeNull());
+      });
+
+      async function restoreUntitled(content: string) {
+        await restore([{ path: "untitled:1:notes/seed.md", unsavedContent: content, recoveredFrom: "notes/seed.md" }]);
+      }
+
+      it("names an untitled document within the size limit by its tab's label", async () => {
+        await restoreUntitled("SCRATCH");
+
+        await waitFor(() => expect(standingLine()?.textContent).toBe(`“${UNTITLED}” goes in full — it has no file to read`));
+      });
+
+      it("names an untitled document over the size limit by its tab's label", async () => {
+        await restoreUntitled(BIG);
+
+        await waitFor(() => expect(standingLine()?.textContent).toBe(
+          `“${UNTITLED}” goes by name only — over Emend’s size limit; Save As… so the agent can read it`,
+        ));
+      });
+
+      it("shows nothing with no document open", async () => {
+        render(<App />);
+        window.__EMEND_E2E__?.openProjectFolder("/fresh-project");
+        await waitFor(() => expect(screen.getByLabelText("Message")).toBeInTheDocument());
+
+        expect(standingLine()).toBeNull();
+        expect(composer().children).toHaveLength(1);
+      });
+
+      it("stays the same as a quoted passage is attached and dismissed", async () => {
+        captureAnchorMock.mockResolvedValueOnce({
+          offset: 0, length: 1, text_snapshot: "#", context_before: "", context_after: " Outline", base_revision: "r0",
+        });
+        await openOutline();
+        await type(" unsaved");
+        await waitFor(() => expect(standingLine()?.textContent).toBe(WITHIN));
+
+        act(() => capturedOnSelectionChange?.({ offset: 0, length: 1, text: "#" }));
+        fireEvent.click(screen.getByRole("button", { name: "Quote to chat" }));
+        await waitFor(() => expect(screen.getByLabelText("Quoted selection")).toBeInTheDocument());
+        expect(standingLine()?.textContent).toBe(WITHIN);
+
+        fireEvent.click(within(screen.getByLabelText("Quoted selection")).getByRole("button"));
+        expect(screen.queryByLabelText("Quoted selection")).toBeNull();
+        expect(standingLine()?.textContent).toBe(WITHIN);
       });
     });
 

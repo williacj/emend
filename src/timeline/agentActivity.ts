@@ -48,7 +48,17 @@ export interface RunStatus {
   phase: RunPhase;
   activity: ActivityLine[];
   elapsedSecs: number;
+  /** What a stopped or failed run left in the project; absent when that is nothing. */
+  landed?: LandedWork[];
 }
+
+/** Mirrors Rust `agent::delivery::LandedWork` — one thing a run is known to have left behind. */
+export type LandedWork =
+  | { kind: "changes"; doc: string; changeSetId: string; count: number }
+  | { kind: "comment"; doc: string; threadId: string }
+  | { kind: "reply"; doc: string | null; threadId: string }
+  | { kind: "document"; path: string }
+  | { kind: "file"; path: string };
 
 export interface RunQueueState {
   active: RunStatus | null;
