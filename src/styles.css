@@ -5,6 +5,7 @@
   --color-bg: #ffffff;
   --color-editor-canvas-bg: #fcfbf8;
   --color-welcome-quiet: #8c8779;
+  --color-welcome-recent-hover: #f0ede6;
   --color-dictation-ghost-fg: #8c8779;
   --color-dictation-ghost-underline: #bdb8ac;
   --color-dictation-held-bg: #e1e0f8;
@@ -400,6 +401,7 @@
   --color-bg: #1e1f22;
   --color-editor-canvas-bg: var(--color-bg);
   --color-welcome-quiet: var(--color-muted);
+  --color-welcome-recent-hover: var(--color-border);
   --color-dictation-ghost-fg: var(--color-muted);
   --color-dictation-ghost-underline: var(--color-muted);
   --color-dictation-held-bg: #23284d;
@@ -6117,8 +6119,9 @@ button.comment-thread-card__anchor--withdrawn {
 
 .welcome-screen {
   box-sizing: border-box;
-  width: min(520px, calc(100% - 32px));
-  max-width: 520px;
+  /* As wide as the Recent column; everything else below keeps the 520px composition. */
+  width: min(560px, calc(100% - 32px));
+  max-width: 560px;
   margin: 0 auto;
   padding: 52px 0 40px;
   flex: 1;
@@ -6164,6 +6167,13 @@ button.comment-thread-card__anchor--withdrawn {
   min-width: 0;
 }
 
+.welcome-screen__content > :not(.welcome-screen__recent) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 520px;
+  align-self: center;
+}
+
 .welcome-screen__recent {
   display: flex;
   flex-direction: column;
@@ -6179,10 +6189,78 @@ button.comment-thread-card__anchor--withdrawn {
   text-transform: uppercase;
 }
 
+.welcome-screen__recent h2 {
+  color: var(--color-muted);
+}
+
 .welcome-screen__recent-empty {
   margin: 0;
-  color: var(--color-welcome-quiet);
-  font-size: 12.5px;
+  padding: 10px 8px;
+  color: var(--color-muted);
+  font: 400 12.5px/1.5 "IBM Plex Sans", system-ui, sans-serif;
+}
+
+.welcome-screen__recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.welcome-screen__recent-list button {
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-fg);
+  padding: 6px 8px;
+  font: 400 12.5px "IBM Plex Sans", system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.welcome-screen__recent-list button:hover {
+  background: var(--color-welcome-recent-hover);
+}
+
+.welcome-screen__recent-list button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.welcome-screen__recent-name {
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.welcome-screen__recent-parent,
+.welcome-screen__recent-location,
+.welcome-screen__recent-date {
+  color: var(--color-muted);
+  font-size: 11.5px;
+}
+
+.welcome-screen__recent-parent {
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.welcome-screen__recent-location {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome-screen__recent-date {
+  flex: none;
 }
 
 .welcome-screen__github {
