@@ -2341,6 +2341,11 @@ body {
   font-size: 12px;
 }
 
+.agent-working-card__landed-line {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
 .agent-working-card__permissions {
   display: contents;
 }

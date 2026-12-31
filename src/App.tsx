@@ -1724,6 +1724,9 @@ function AuthorWorkspace({
             setPermissionAttentionRequest((current) => current?.project === project && current.nonce === nonce ? null : current);
           }}
           root={project}
+          onOpenDocument={(path) => {
+            if (activeDocumentPath !== path) handleRailOpen(path);
+          }}
           permissionProjectFocusRestore={
             permissionNavigationFocus.current && permissionNavigationFocus.current.project !== project
               ? { target: permissionNavigationFocus.current.target }
