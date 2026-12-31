@@ -1,5 +1,5 @@
-// ABOUTME: Thin IPC bridge to the backend's `commands::providers` module (FR-X-7) — provider
-// ABOUTME: detection only; no document/project logic here. Folder selection lives alongside it
+// ABOUTME: Thin IPC bridge for onboarding (FR-X-7): provider detection and opening an install link
+// ABOUTME: in the user's browser; no document/project logic here. Folder selection lives alongside it
 // ABOUTME: (native OS picker via the dialog plugin — a Tauri-only capability with no D23 fallback,
 // ABOUTME: since Playwright cannot drive a native dialog; e2e opens projects via the existing D23
 // ABOUTME: test hook, same as every other e2e journey before this card, per acceptance.spec.mjs).
@@ -15,6 +15,14 @@ import type { ProviderStatusEntry } from "./types";
  */
 export async function detectProviders(): Promise<ProviderStatusEntry[]> {
   return callBackend<ProviderStatusEntry[]>("detect_providers", {});
+}
+
+/**
+ * Asks the backend to open `url` in the user's default browser (FR-X-7, J8). The backend opens
+ * only the addresses on its own fixed list and rejects when the browser cannot be opened.
+ */
+export async function openExternalLink(url: string): Promise<void> {
+  await callBackend("open_external_link", { url });
 }
 
 /**

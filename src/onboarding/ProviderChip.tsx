@@ -2,10 +2,20 @@
 // ABOUTME: visibly and textually distinct remediation affordance for each (FR-X-9: install link
 // ABOUTME: for not-installed, a pointer at the CLI's own sign-in command for signed-out/expired).
 import { useState } from "react";
+import { formatActionFailure } from "../backend";
+import { beginAppStatusRequest, setUserAppStatus } from "../stores/appStatus";
+import { openExternalLink } from "./ipc";
 import { PROVIDER_META } from "./providerMeta";
 import type { ProviderStatusEntry } from "./types";
 
-export function ProviderChip({ entry }: { entry: ProviderStatusEntry }) {
+export function ProviderChip({
+  entry,
+  onClaimStatusRegion,
+}: {
+  entry: ProviderStatusEntry;
+  /** Lets the shell retire any status it owns outside `stores/appStatus` (J9's project-open line). */
+  onClaimStatusRegion?: () => void;
+}) {
   const meta = PROVIDER_META[entry.provider];
   const [showSignInHelp, setShowSignInHelp] = useState(false);
 
@@ -29,14 +39,11 @@ export function ProviderChip({ entry }: { entry: ProviderStatusEntry }) {
         )}
       </div>
       {entry.state === "not_installed" && (
-        <a
-          className="provider-chip__action"
-          href={meta.installUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Get {meta.displayName}
-        </a>
+        <InstallLink
+          displayName={meta.displayName}
+          url={meta.installUrl}
+          onClaimStatusRegion={onClaimStatusRegion}
+        />
       )}
       {entry.state === "installed_signed_out" && (
         <SignInHelp
@@ -46,6 +53,41 @@ export function ProviderChip({ entry }: { entry: ProviderStatusEntry }) {
         />
       )}
     </li>
+  );
+}
+
+/**
+ * A button rather than an anchor: the webview must never navigate to the address, and an anchor
+ * would still offer middle-click and the context menu. The user's own browser opens it. A failure
+ * reports in the shell's shared status region (FR-X-5, ux-design §4).
+ */
+function InstallLink({
+  displayName,
+  url,
+  onClaimStatusRegion,
+}: {
+  displayName: string;
+  url: string;
+  onClaimStatusRegion?: () => void;
+}) {
+  async function openInBrowser() {
+    onClaimStatusRegion?.();
+    beginAppStatusRequest();
+    try {
+      await openExternalLink(url);
+    } catch {
+      // A J9 line may have arrived while the open was pending, and it would hide this failure.
+      onClaimStatusRegion?.();
+      // The address is the whole detail: the region clips to one line, so any words around it
+      // would push its end out of view at the minimum window width.
+      setUserAppStatus(formatActionFailure(url));
+    }
+  }
+
+  return (
+    <button type="button" className="provider-chip__action" onClick={openInBrowser}>
+      Get {displayName}
+    </button>
   );
 }
 
