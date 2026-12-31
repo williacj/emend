@@ -2,7 +2,7 @@
 // ABOUTME: wrapped as a CM6 `Language`, plus stable heading classes for the gated rich projection.
 import { defineLanguageFacet, HighlightStyle, Language, languageDataProp } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
-import { GFM, parser } from "@lezer/markdown";
+import { GFM, InlineContext, type InlineParser, parser } from "@lezer/markdown";
 
 /**
  * Structural markdown parsing (headings, emphasis, lists, blockquotes — the rest of CommonMark/GFM)
@@ -18,8 +18,33 @@ import { GFM, parser } from "@lezer/markdown";
  * data facet to the parser's top node via `languageDataProp`.
  */
 const markdownLanguageData = defineLanguageFacet();
+/**
+ * Brackets inside link text (`[the [draft] guide](guide.md)`). The stock parser closes `[draft]` as a
+ * link of its own and, links not nesting, gives up on the outer one. This closes a bare inner pair
+ * without that, so the outer `[` can still open the link.
+ */
+const bracketsInLinkText: InlineParser = {
+  name: "BracketsInLinkText",
+  before: "LinkEnd",
+  parse(cx, next, pos) {
+    // Only a `]` with nothing after it to make its pair a link in its own right.
+    if (next !== 93 /* ] */ || cx.char(pos + 1) === 40 /* ( */ || cx.char(pos + 1) === 91 /* [ */) return -1;
+    const inner = cx.findOpeningDelimiter(InlineContext.linkStart);
+    if (inner === null || (cx.findOpeningDelimiter(InlineContext.imageStart) ?? -1) > inner) return -1;
+    let outer = inner - 1;
+    while (outer >= 0 && cx.getDelimiterAt(outer)?.type !== InlineContext.linkStart) outer--;
+    if (outer < 0) return -1;
+    const { from, to } = cx.getDelimiterAt(inner)!;
+    if (pos === to) return -1;
+    const content = cx.takeContent(inner);
+    return cx.addElement(
+      cx.elt("Link", from, pos + 1, [cx.elt("LinkMark", from, to), ...content, cx.elt("LinkMark", pos, pos + 1)]),
+    );
+  },
+};
 const markdownParser = parser.configure([
   GFM,
+  { parseInline: [bracketsInLinkText] },
   { props: [languageDataProp.add((type) => (type.isTop ? markdownLanguageData : undefined))] },
 ]);
 export const markdownLanguage = new Language(markdownLanguageData, markdownParser, [], "markdown");
