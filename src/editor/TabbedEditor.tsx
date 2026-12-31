@@ -283,7 +283,7 @@ export interface TabbedEditorProps {
    * a user to have clicked, so a background tab reporting here would name a request nobody made.
    */
   onAddressRunFailed?: (root: string, error: unknown) => void;
-  onAddressRunStarted?: (root: string, run: import("../timeline/agentActivity").StartRunResult) => void;
+  onAddressRunStarted?: (root: string, run: import("../timeline/agentActivity").AdmittedCommentRun) => void;
   onCommentRunLink?: import("./CommentPopover").CommentPopoverProps["onCommentRunLink"];
   /**
    * Injectable clock (test-plan §7) for the *active* tab's comment-thread actions (create/reply/

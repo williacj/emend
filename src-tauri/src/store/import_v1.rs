@@ -27,7 +27,12 @@
 //! project-relative path, mint/reuse that document's UUID, persist the converted
 //! events/records through the store's normal append path, and finally retire the
 //! legacy directories ([`mark_legacy_sidecars_migrated`]) once every document has
-//! been attempted. The disk-facing pieces that don't depend on doc identity
+//! been attempted.
+//!
+//! An interrupted upgrade is finished by running it again: comment events the log already holds
+//! are not appended twice, and a legacy directory is read only while its `.v1-migrated` name is
+//! free. A sidecar whose name decodes to a path outside the project is left unread and reported.
+//! The disk-facing pieces that don't depend on doc identity
 //! ([`read_v1_comments`]/[`read_v1_track_changes`], including the
 //! truncated/corrupt-JSON ugly case) remain usable standalone for a caller that
 //! wants finer-grained control than the one-shot project upgrade.
@@ -41,9 +46,10 @@
 //!   additionally emits one synthetic `Resolve`. `threads_in == creates_out`,
 //!   `replies_in == replies_out`, `resolutions_in == resolves_out`, always — anchor
 //!   resolution failure does not drop the event (`Create.anchor` is optional in the
-//!   new schema), it only demotes that comment's anchor to `None` and records the
-//!   original quote in [`CommentMigration::orphans`] for the "orphan list manually
-//!   verified once" acceptance criterion.
+//!   new schema); an orphaned comment's `Create` keeps the v1 quote and offsets in an
+//!   anchor that names no document revision, and records the quote in
+//!   [`CommentMigration::orphans`] for the "orphan list manually verified once"
+//!   acceptance criterion.
 //! - **Track changes:** `ChangeRecord.anchor` is *not* optional (the new schema has
 //!   no anchorless change), so a v1 change whose CriticMarkup marker can no longer
 //!   be found in the live document cannot become a `ChangeRecord` at all — it is
@@ -63,7 +69,9 @@
 //!    line/col secondary anchors go unused here: byte offsets shift when
 //!    `\r\n`-authored text is re-saved `\n`-normalized, but the quoted text itself
 //!    is untouched, so the token-exact search still finds it).
-//! 3. Otherwise: a **counted orphan** (D17's "never guess" rule, reused verbatim).
+//! 3. Otherwise, or when stage 2 only finds text that differs from the quote: a
+//!    **counted orphan** (D17's "never guess" rule; test-plan §3's "resolves to equal
+//!    text or is a counted orphan").
 //!
 //! Track-changes anchors have no stored snapshot at all in v1 (only
 //! `start_offset` — "the actual change content lives in the markdown as
@@ -87,12 +95,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use uuid::Uuid;
 
+use crate::commands::path_confine::confine;
 use crate::store::changes::SCHEMA_VERSION as CHANGE_SCHEMA_VERSION;
 use crate::store::changes::{ChangeRecord, ChangeType};
 use crate::store::comments::{CommentEvent, EventKind, SCHEMA_VERSION as COMMENT_SCHEMA_VERSION};
-use crate::store::service::SidecarStore;
-use textops::{Anchor, Document, ReAnchor};
+use crate::store::service::{SidecarError, SidecarStore};
+use textops::{Anchor, Document, ReAnchor, Revision};
 
 // --- v1 wire shapes (read-only; mirrors `legacy/v1`'s `comments`/`track_changes` modules) ---
 
@@ -228,10 +238,31 @@ fn resolve_comment_anchor(doc: Option<&Document>, range: &V1TextRange) -> Commen
         base_revision: doc.revision(),
     };
     match phantom.fuzzy_reanchor(text, doc.revision()) {
-        ReAnchor::Anchored(anchor) => CommentAnchorResolution::Resolved(anchor),
-        ReAnchor::Orphan(orphan) => CommentAnchorResolution::Orphan {
-            quote: orphan.text_snapshot,
+        ReAnchor::Anchored(anchor)
+            if anchor
+                .text_snapshot
+                .split_whitespace()
+                .eq(range.text_snapshot.split_whitespace()) =>
+        {
+            CommentAnchorResolution::Resolved(anchor)
+        }
+        _ => CommentAnchorResolution::Orphan {
+            quote: range.text_snapshot.clone(),
         },
+    }
+}
+
+/// The anchor an orphaned comment is logged with, so the log keeps what was quoted. Its revision
+/// is derived from a text no markdown document holds (it starts with NUL), so a reader never
+/// trusts the v1 offsets and always looks for the quote again (D17).
+fn orphaned_anchor(range: &V1TextRange) -> Anchor {
+    Anchor {
+        offset: range.start_offset,
+        length: range.end_offset.saturating_sub(range.start_offset),
+        text_snapshot: range.text_snapshot.clone(),
+        context_before: String::new(),
+        context_after: String::new(),
+        base_revision: Revision::of(&format!("\0v1-orphan:{}", range.text_snapshot)),
     }
 }
 
@@ -336,13 +367,11 @@ pub fn migrate_comments(comments: &[V1Comment], doc_text: Option<&str>) -> Comme
         match &comment.parent_id {
             None => {
                 counts.threads_in += 1;
-                let anchor = comment
-                    .range
-                    .as_ref()
-                    .and_then(|range| match resolve_comment_anchor(doc.as_ref(), range) {
+                let anchor = comment.range.as_ref().map(|range| {
+                    match resolve_comment_anchor(doc.as_ref(), range) {
                         CommentAnchorResolution::Resolved(anchor) => {
                             counts.anchors_resolved += 1;
-                            Some(anchor)
+                            anchor
                         }
                         CommentAnchorResolution::Orphan { quote } => {
                             counts.anchors_orphaned += 1;
@@ -350,9 +379,10 @@ pub fn migrate_comments(comments: &[V1Comment], doc_text: Option<&str>) -> Comme
                                 id: comment.id.clone(),
                                 quote,
                             });
-                            None
+                            orphaned_anchor(range)
                         }
-                    });
+                    }
+                });
                 events.push(CommentEvent {
                     schema_version: COMMENT_SCHEMA_VERSION,
                     id: comment.id.clone(),
@@ -557,10 +587,8 @@ const LEGACY_DIRS: [(&str, &str); 2] = [
 /// at all (never used v1, or already fully migrated) is likewise a no-op.
 pub fn mark_legacy_sidecars_migrated(repo_root: &Path) -> io::Result<()> {
     for (old, migrated) in LEGACY_DIRS {
-        let old_path = repo_root.join(old);
-        let migrated_path = repo_root.join(migrated);
-        if old_path.exists() && !migrated_path.exists() {
-            fs::rename(&old_path, &migrated_path)?;
+        if let Some(old_path) = unmigrated_dir(repo_root, old, migrated) {
+            fs::rename(&old_path, repo_root.join(migrated))?;
         }
     }
     Ok(())
@@ -579,12 +607,15 @@ pub fn decode_v1_sidecar_stem(stem: &str) -> String {
 
 /// Tallies for one project-wide [`run_v1_upgrade`] (test-plan §3's counted-invariant discipline,
 /// extended to the project level). `failed_files` names any legacy sidecar this run could not
-/// read/parse/persist — logged for visibility, never silently dropped; migration continues past a
-/// single bad file rather than aborting the whole project (D22's per-file resilience).
+/// read/parse/persist, or refused because its name decodes to a path outside the project — never
+/// silently dropped; migration continues past a single bad file rather than aborting the whole
+/// project (D22's per-file resilience). `comment_events_already_imported` counts events an
+/// interrupted earlier run had logged.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct V1UpgradeSummary {
     pub documents_migrated: usize,
     pub comment_events_written: usize,
+    pub comment_events_already_imported: usize,
     pub change_records_written: usize,
     pub comment_orphans: usize,
     pub change_orphans: usize,
@@ -592,63 +623,72 @@ pub struct V1UpgradeSummary {
 }
 
 /// The one-shot, project-wide D22 upgrade: migrates every v1 `.comments/`/`.track-changes/`
-/// sidecar still present under `repo_root` into `store`, then retires the legacy directories
-/// (idempotent — see [`mark_legacy_sidecars_migrated`]). A project with no legacy sidecars at all
-/// is a no-op returning an empty summary.
+/// sidecar still to be imported under `repo_root` into `store`, then retires the legacy
+/// directories (idempotent — see [`mark_legacy_sidecars_migrated`]). A project with nothing to
+/// import is a no-op returning an empty summary. Running it again after an interruption completes
+/// it without logging any comment event twice.
 ///
 /// For each distinct encoded stem found in either legacy directory: decodes it back to a
-/// project-relative path, mints or reuses that document's UUID
-/// (`SidecarStore::get_or_mint_for_path` — TD §3.2b), reads the live document text if present (for
-/// anchor resolution, § module docs), converts and persists its comments (if any) and its tracked
-/// changes (if any) through the store's normal append path, and counts the result. Legacy
-/// directories are retired **after** every document has been attempted, regardless of individual
-/// failures — retiring is non-destructive (rename aside, never delete, § `mark_legacy_sidecars_
-/// migrated`), so a partially-failed run still leaves the raw v1 data recoverable by hand.
+/// project-relative path, refuses it unless that path is confined to the project (§3.5), mints or
+/// reuses that document's UUID (`SidecarStore::get_or_mint_for_path` — TD §3.2b), reads the live
+/// document text if present (for anchor resolution, § module docs), converts and persists its
+/// comments (if any) and its tracked changes (if any) through the store, and counts the result.
+/// Legacy directories are retired **after** every document has been attempted, regardless of
+/// individual failures — retiring is non-destructive (rename aside, never delete, §
+/// `mark_legacy_sidecars_migrated`), so a partially-failed run still leaves the raw v1 data
+/// recoverable by hand.
 pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1UpgradeSummary> {
     let mut summary = V1UpgradeSummary::default();
 
-    for stem in legacy_sidecar_stems(repo_root)? {
-        let path = decode_v1_sidecar_stem(&stem);
-        let doc_text = fs::read_to_string(repo_root.join(&path)).ok();
+    let [comments_dir, changes_dir] =
+        LEGACY_DIRS.map(|(old, migrated)| unmigrated_dir(repo_root, old, migrated));
 
-        let Ok(doc_id) = store.get_or_mint_for_path(&path) else {
-            summary.failed_files.push(PathBuf::from(&path));
+    for stem in legacy_sidecar_stems([&comments_dir, &changes_dir])? {
+        let sidecar_in = |dir: &Option<PathBuf>| {
+            dir.as_ref()
+                .map(|dir| dir.join(format!("{stem}.json")))
+                .filter(|file| file.exists())
+        };
+        let comments_path = sidecar_in(&comments_dir);
+        let changes_path = sidecar_in(&changes_dir);
+
+        let path = decode_v1_sidecar_stem(&stem);
+        let registered = confine(repo_root, &path).ok().and_then(|document| {
+            let doc_id = store.get_or_mint_for_path(&path).ok()?;
+            Some((document, doc_id))
+        });
+        let Some((document, doc_id)) = registered else {
+            summary
+                .failed_files
+                .extend([comments_path, changes_path].into_iter().flatten());
             continue;
         };
+        let doc_text = fs::read_to_string(document).ok();
 
-        let comments_path = repo_root.join(".comments").join(format!("{stem}.json"));
-        if comments_path.exists() {
+        if let Some(comments_path) = comments_path {
             match read_v1_comments(&comments_path) {
                 Ok(comments) => {
                     let migration = migrate_comments(&comments, doc_text.as_deref());
-                    for event in &migration.events {
-                        if store.append_comment_event(doc_id, event).is_err() {
-                            summary.failed_files.push(comments_path.clone());
-                            break;
-                        }
-                    }
-                    summary.comment_events_written += migration.events.len();
                     summary.comment_orphans += migration.orphans.len();
+                    if persist_comment_events(store, doc_id, &migration.events, &mut summary)
+                        .is_err()
+                    {
+                        summary.failed_files.push(comments_path);
+                    }
                 }
                 Err(_) => summary.failed_files.push(comments_path),
             }
         }
 
-        let changes_path = repo_root
-            .join(".track-changes")
-            .join(format!("{stem}.json"));
-        if changes_path.exists() {
+        if let Some(changes_path) = changes_path {
             match read_v1_track_changes(&changes_path) {
                 Ok(metadata) => {
                     let migration = migrate_changes(&metadata, doc_text.as_deref());
-                    for record in &migration.records {
-                        if store.append_change_record(doc_id, record).is_err() {
-                            summary.failed_files.push(changes_path.clone());
-                            break;
-                        }
-                    }
-                    summary.change_records_written += migration.records.len();
                     summary.change_orphans += migration.orphans.len();
+                    match store.append_change_records(doc_id, &migration.records) {
+                        Ok(()) => summary.change_records_written += migration.records.len(),
+                        Err(_) => summary.failed_files.push(changes_path),
+                    }
                 }
                 Err(_) => summary.failed_files.push(changes_path),
             }
@@ -661,17 +701,40 @@ pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1Up
     Ok(summary)
 }
 
-/// Every distinct encoded sidecar stem present in either legacy directory, sorted for
-/// deterministic run order (`BTreeSet`) — a document with sidecars in only one of the two
-/// directories still appears exactly once.
-fn legacy_sidecar_stems(repo_root: &Path) -> io::Result<Vec<String>> {
-    let mut stems = BTreeSet::new();
-    for (dir_name, _) in LEGACY_DIRS {
-        let dir = repo_root.join(dir_name);
-        if !dir.exists() {
-            continue;
+/// Appends the events `doc_id`'s log does not already hold, so a run that follows an interrupted
+/// one logs each event once.
+fn persist_comment_events(
+    store: &SidecarStore,
+    doc_id: Uuid,
+    events: &[CommentEvent],
+    summary: &mut V1UpgradeSummary,
+) -> Result<(), SidecarError> {
+    let transaction = store.comment_transaction();
+    let logged = transaction.comment_event_ids(doc_id)?;
+    for event in events {
+        if logged.contains(&event.id) {
+            summary.comment_events_already_imported += 1;
+        } else {
+            transaction.append_comment_event(doc_id, event)?;
+            summary.comment_events_written += 1;
         }
-        for entry in fs::read_dir(&dir)? {
+    }
+    Ok(())
+}
+
+/// The legacy directory `old`, while it is still to be imported. Once `migrated` exists the
+/// one-time upgrade of `old` is done (D22), whatever has appeared under that name since.
+fn unmigrated_dir(repo_root: &Path, old: &str, migrated: &str) -> Option<PathBuf> {
+    let old_path = repo_root.join(old);
+    (old_path.exists() && !repo_root.join(migrated).exists()).then_some(old_path)
+}
+
+/// Every distinct encoded sidecar stem present in any of `dirs`, sorted for deterministic run
+/// order (`BTreeSet`) — a document with sidecars in both directories appears exactly once.
+fn legacy_sidecar_stems(dirs: [&Option<PathBuf>; 2]) -> io::Result<Vec<String>> {
+    let mut stems = BTreeSet::new();
+    for dir in dirs.into_iter().flatten() {
+        for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
@@ -966,7 +1029,9 @@ mod migrate_comments_tests {
         // The event is still emitted (comment anchors are optional) — counted, never dropped.
         assert_eq!(migration.counts.creates_out, 1);
         match &migration.events[0].kind {
-            EventKind::Create { anchor, .. } => assert!(anchor.is_none()),
+            EventKind::Create { anchor, .. } => {
+                assert_eq!(anchor.as_ref().unwrap().text_snapshot, "quick");
+            }
             other => panic!("expected Create, got {other:?}"),
         }
     }
@@ -1319,6 +1384,7 @@ mod decode_stem_tests {
 #[cfg(test)]
 mod run_v1_upgrade_tests {
     use super::*;
+    use std::path::Component;
     use tempfile::TempDir;
 
     fn v1_comment(id: &str, text: &str) -> String {
@@ -1492,5 +1558,334 @@ mod run_v1_upgrade_tests {
         let doc_id = store.doc_id_for_path("resolved").unwrap().unwrap();
         let fold = store.fold_comments(doc_id).unwrap();
         assert!(fold.threads["c1"].resolved);
+    }
+
+    fn write_file(root: &Path, relative: &str, contents: &str) {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    /// Every parsed event id in every comment log of `doc`, duplicates kept.
+    fn logged_event_ids(root: &Path, store: &SidecarStore, doc: &str) -> Vec<String> {
+        let id = store.doc_id_for_path(doc).unwrap().unwrap();
+        let dir = root.join(".emend/comments").join(id.to_string());
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let bytes = fs::read(entry.unwrap().path()).unwrap();
+            for line in bytes.split(|byte| *byte == b'\n') {
+                if let Ok(event) = serde_json::from_slice::<CommentEvent>(line) {
+                    ids.push(event.id);
+                }
+            }
+        }
+        ids.sort();
+        ids
+    }
+
+    const THREAD_WITH_REPLY: &str = r#"[
+        {"id":"c1","range":null,"author":"user","content":"première","created_at":"2025-01-01T00:00:00Z","resolved":true,"parent_id":null},
+        {"id":"r1","range":null,"author":"assistant","content":"réponse","created_at":"2025-01-01T00:01:00Z","resolved":false,"parent_id":"c1"}
+    ]"#;
+    const THREAD_EVENT_IDS: [&str; 3] = ["c1", "c1::v1-resolved", "r1"];
+
+    /// What an import cut off after `written` events leaves: those events in the log, and the
+    /// legacy folders not yet renamed.
+    fn interrupt_after(store: &SidecarStore, doc: &str, comments: &str, written: usize) {
+        let comments: Vec<V1Comment> = serde_json::from_str(comments).unwrap();
+        let id = store.get_or_mint_for_path(doc).unwrap();
+        for event in &migrate_comments(&comments, None).events[..written] {
+            store.append_comment_event(id, event).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_import_interrupted_between_comment_events_logs_each_event_exactly_once() {
+        for written in 0..=THREAD_EVENT_IDS.len() {
+            let dir = TempDir::new().unwrap();
+            write_file(dir.path(), ".comments/notes.md.json", THREAD_WITH_REPLY);
+            let store = SidecarStore::new(dir.path());
+            interrupt_after(&store, "notes.md", THREAD_WITH_REPLY, written);
+
+            run_v1_upgrade(&store, dir.path()).unwrap();
+
+            assert_eq!(
+                logged_event_ids(dir.path(), &store, "notes.md"),
+                THREAD_EVENT_IDS,
+                "interrupted after {written}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_import_interrupted_midway_through_a_log_line_logs_each_event_exactly_once() {
+        let dir = TempDir::new().unwrap();
+        write_file(dir.path(), ".comments/notes.md.json", THREAD_WITH_REPLY);
+        let store = SidecarStore::new(dir.path());
+        interrupt_after(&store, "notes.md", THREAD_WITH_REPLY, 1);
+        // Cut the next line inside a multi-byte character, as a torn write can.
+        let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
+        let log = store.comment_author_file(id, "user");
+        let mut bytes = fs::read(&log).unwrap();
+        bytes.extend_from_slice(b"{\"schema_version\":1,\"id\":\"c1::v1-resolved\",\"x\":\"\xc3");
+        fs::write(&log, bytes).unwrap();
+
+        run_v1_upgrade(&store, dir.path()).unwrap();
+
+        assert_eq!(
+            logged_event_ids(dir.path(), &store, "notes.md"),
+            THREAD_EVENT_IDS
+        );
+        assert!(store.fold_comments(id).unwrap().threads["c1"].resolved);
+    }
+
+    #[test]
+    fn a_rerun_after_interruption_accounts_for_every_comment_and_change() {
+        let dir = TempDir::new().unwrap();
+        write_file(dir.path(), "notes.md", "before {++inserted++} after");
+        write_file(dir.path(), ".comments/notes.md.json", THREAD_WITH_REPLY);
+        write_file(
+            dir.path(),
+            ".track-changes/notes.md.json",
+            &v1_track_changes("ch1", 7),
+        );
+        write_file(
+            dir.path(),
+            ".track-changes/gone.md.json",
+            &v1_track_changes("ch2", 0),
+        );
+        let store = SidecarStore::new(dir.path());
+        interrupt_after(&store, "notes.md", THREAD_WITH_REPLY, 1);
+
+        let summary = run_v1_upgrade(&store, dir.path()).unwrap();
+
+        assert_eq!(summary.comment_events_written, 2);
+        assert_eq!(summary.comment_events_already_imported, 1);
+        assert_eq!(summary.change_records_written, 1);
+        assert_eq!(summary.change_orphans, 1);
+        let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
+        assert_eq!(store.fold_changes(id).unwrap().changes.len(), 1);
+    }
+
+    #[test]
+    fn a_comments_folder_that_reappears_after_migration_adds_no_comment_event() {
+        let dir = TempDir::new().unwrap();
+        write_file(
+            dir.path(),
+            ".comments/notes.md.json",
+            &v1_comment("c1", "hi"),
+        );
+        let store = SidecarStore::new(dir.path());
+        run_v1_upgrade(&store, dir.path()).unwrap();
+
+        write_file(
+            dir.path(),
+            ".comments/notes.md.json",
+            &v1_comment("c2", "hi"),
+        );
+        write_file(
+            dir.path(),
+            ".comments/other.md.json",
+            &v1_comment("c3", "hi"),
+        );
+        let summary = run_v1_upgrade(&store, dir.path()).unwrap();
+
+        assert_eq!(summary, V1UpgradeSummary::default());
+        assert_eq!(logged_event_ids(dir.path(), &store, "notes.md"), ["c1"]);
+        assert_eq!(store.doc_id_for_path("other.md").unwrap(), None);
+    }
+
+    #[test]
+    fn a_track_changes_folder_that_reappears_after_migration_changes_no_record() {
+        let dir = TempDir::new().unwrap();
+        write_file(dir.path(), "notes.md", "before {++inserted++} after");
+        write_file(
+            dir.path(),
+            ".track-changes/notes.md.json",
+            &v1_track_changes("ch1", 7),
+        );
+        let store = SidecarStore::new(dir.path());
+        run_v1_upgrade(&store, dir.path()).unwrap();
+        let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
+        let before = store.fold_changes(id).unwrap();
+
+        let altered = v1_track_changes("ch1", 7).replace("\"user\"", "\"someone else\"");
+        write_file(dir.path(), ".track-changes/notes.md.json", &altered);
+        write_file(
+            dir.path(),
+            ".track-changes/other.md.json",
+            &v1_track_changes("ch2", 0),
+        );
+        let summary = run_v1_upgrade(&store, dir.path()).unwrap();
+
+        assert_eq!(summary, V1UpgradeSummary::default());
+        assert_eq!(store.fold_changes(id).unwrap(), before);
+        assert_eq!(store.doc_id_for_path("other.md").unwrap(), None);
+    }
+
+    #[test]
+    fn an_import_interrupted_between_the_two_renames_still_imports_tracked_changes() {
+        let dir = TempDir::new().unwrap();
+        write_file(dir.path(), "notes.md", "before {++inserted++} after");
+        write_file(
+            dir.path(),
+            ".comments.v1-migrated/notes.md.json",
+            &v1_comment("c1", "before"),
+        );
+        write_file(
+            dir.path(),
+            ".track-changes/notes.md.json",
+            &v1_track_changes("ch1", 7),
+        );
+        let store = SidecarStore::new(dir.path());
+
+        let summary = run_v1_upgrade(&store, dir.path()).unwrap();
+
+        assert_eq!(summary.change_records_written, 1);
+        let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
+        assert!(store.fold_changes(id).unwrap().changes.contains_key("ch1"));
+        assert!(dir
+            .path()
+            .join(".track-changes.v1-migrated/notes.md.json")
+            .exists());
+    }
+
+    /// A project folder beside a `secret.md` outside it, with legacy sidecars whose names decode
+    /// to that file by `..`, by a path from the filesystem root and, on unix, through a symlinked
+    /// folder.
+    fn project_with_escaping_sidecars() -> (TempDir, PathBuf, Vec<PathBuf>) {
+        let outer = TempDir::new().unwrap();
+        let root = outer.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(outer.path().join("secret.md"), "{++secret++} text").unwrap();
+        // No drive prefix: a Windows filename cannot hold `:` or `?`, and a rooted path
+        // resolves on the project's own drive.
+        let from_root: String = outer
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("secret.md")
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(part) => Some(format!("__{}", part.to_string_lossy())),
+                _ => None,
+            })
+            .collect();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut stems = vec!["..__secret.md".to_string(), from_root];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outer.path(), root.join("link")).unwrap();
+            stems.push("link__secret.md".to_string());
+        }
+        let mut sidecars = Vec::new();
+        for stem in stems {
+            for (folder, contents) in [
+                (".comments", v1_comment("out", "secret")),
+                (".track-changes", v1_track_changes("out-change", 0)),
+            ] {
+                let relative = format!("{folder}/{stem}.json");
+                write_file(&root, &relative, &contents);
+                sidecars.push(root.join(folder).join(format!("{stem}.json")));
+            }
+        }
+        write_file(&root, "good.md", "quick");
+        write_file(&root, ".comments/good.md.json", &v1_comment("c1", "quick"));
+        (outer, root, sidecars)
+    }
+
+    #[test]
+    fn a_sidecar_naming_a_path_outside_the_project_is_neither_read_nor_registered() {
+        let (_outer, root, _) = project_with_escaping_sidecars();
+        let store = SidecarStore::new(&root);
+
+        let summary = run_v1_upgrade(&store, &root).unwrap();
+
+        // Reading the outside file would have anchored the change to its marker.
+        assert_eq!(summary.change_records_written, 0);
+        assert_eq!(summary.change_orphans, 0);
+        assert_eq!(store.tracked_paths().unwrap(), ["good.md"]);
+    }
+
+    #[test]
+    fn a_sidecar_naming_a_path_outside_the_project_is_listed_as_failed_and_the_rest_import() {
+        let (_outer, root, mut sidecars) = project_with_escaping_sidecars();
+        let store = SidecarStore::new(&root);
+
+        let mut summary = run_v1_upgrade(&store, &root).unwrap();
+
+        summary.failed_files.sort();
+        sidecars.sort();
+        assert_eq!(summary.failed_files, sidecars);
+        assert_eq!(summary.documents_migrated, 1);
+        assert_eq!(logged_event_ids(&root, &store, "good.md"), ["c1"]);
+    }
+
+    #[test]
+    fn a_comment_whose_quote_is_gone_is_logged_with_its_original_quote() {
+        for (document, quote) in [
+            (Some("Nothing in common."), "quick brown fox"),
+            // Close enough for a fuzzy match, which must not replace the quote.
+            (
+                Some("The quick brown fox jumps over the very lazy cat today."),
+                "quick brown fox jumps over the very lazy dog today.",
+            ),
+            (None, "quick brown fox"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            if let Some(document) = document {
+                write_file(dir.path(), "notes.md", document);
+            }
+            write_file(
+                dir.path(),
+                ".comments/notes.md.json",
+                &v1_comment("c1", quote),
+            );
+            let store = SidecarStore::new(dir.path());
+
+            let summary = run_v1_upgrade(&store, dir.path()).unwrap();
+
+            assert_eq!(summary.comment_orphans, 1, "{document:?}");
+            let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
+            let anchor = store.fold_comments(id).unwrap().threads["c1"]
+                .anchor
+                .clone()
+                .expect("the quote is held in the log");
+            assert_eq!(anchor.text_snapshot, quote);
+            // Naming no revision of the document, the stored offsets are never trusted.
+            assert_ne!(
+                anchor.base_revision,
+                Document::new(document.unwrap_or_default()).revision()
+            );
+        }
+    }
+
+    #[test]
+    fn every_legacy_file_keeps_its_bytes_through_the_import_and_a_rerun() {
+        let (_outer, root, _) = project_with_escaping_sidecars();
+        write_file(&root, ".comments/broken.md.json", "{not json");
+        write_file(&root, ".comments/readme.txt", "not a sidecar");
+        write_file(&root, ".track-changes/broken.md.json", "{not json");
+        let snapshot = |folders: [&str; 2]| {
+            folders.map(|folder| {
+                let mut files: Vec<_> = fs::read_dir(root.join(folder))
+                    .unwrap()
+                    .map(|entry| entry.unwrap())
+                    .map(|entry| (entry.file_name(), fs::read(entry.path()).unwrap()))
+                    .collect();
+                files.sort();
+                files
+            })
+        };
+        let before = snapshot([".comments", ".track-changes"]);
+        let store = SidecarStore::new(&root);
+
+        run_v1_upgrade(&store, &root).unwrap();
+        run_v1_upgrade(&store, &root).unwrap();
+
+        assert_eq!(
+            snapshot([".comments.v1-migrated", ".track-changes.v1-migrated"]),
+            before
+        );
     }
 }

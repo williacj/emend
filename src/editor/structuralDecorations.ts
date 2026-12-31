@@ -1,4 +1,4 @@
-// ABOUTME: Structural markdown decorations (TD-13/TD-2/§3.3) — headings, emphasis, lists,
+// ABOUTME: Structural markdown decorations (TD-13/TD-2/§3.3) — headings, emphasis, lists, links,
 // ABOUTME: blockquotes as CM6 range decorations over a `@lezer/markdown` (GFM) parse, plus the
 // ABOUTME: collapsed/expandable frontmatter projection and P2a-4 reveal-at-cursor polish. Every
 // ABOUTME: view operation is effect/decorations only and never mutates the source document (P1).
@@ -25,10 +25,12 @@ import {
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { isMac } from "./keymap";
+import { definedLabels, definitionCandidatesField, descendants, linkParts, WEB_ADDRESS } from "./linkDecorations";
 import { headingHighlightStyle, markdownLanguage } from "./markdownLanguage";
 import {
   decorationsEnabled,
   displayModeAllowsMarkupReveal,
+  redlineResolution,
   viewModeChanged,
 } from "./viewMode";
 
@@ -48,6 +50,14 @@ const HIDDEN = Decoration.mark({ class: "cm-markupHidden", attributes: { "aria-h
 const REVEALED = Decoration.mark({ class: "cm-markupRevealed" });
 const EMPHASIS = Decoration.mark({ class: "cm-emphasis" });
 const STRONG = Decoration.mark({ class: "cm-strong" });
+const LINK = Decoration.mark({ class: "cm-link" });
+
+/** The source ranges of the live tracked changes, provided by the redline layer. A link whose syntax
+ * one of them partly covers is shown as written in Display: All, so the change can be seen. */
+export const trackedChangeSpans = Facet.define<readonly OffsetRange[], readonly OffsetRange[]>({
+  combine: (values) => values.flat(),
+});
+
 /** Wraps a collapsed list marker with the bullet or written number that stands in for it. The text
  * is CSS generated content outside the flow, so it is no part of the document, of a copy, or of the
  * horizontal positions vertical cursor motion reads. */
@@ -443,6 +453,10 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const scopes: readonly OffsetRange[] = ranges && ranges.length > 0 ? ranges : [{ from: 0, to: doc.length }];
   const all: Range<Decoration>[] = [];
   const hidden: Range<Decoration>[] = [];
+  const linkSyntax = new Set<Range<Decoration>>();
+  const reviewed = redlineResolution(state) === "normal" ? state.facet(trackedChangeSpans) : [];
+  let labels: ReadonlySet<string> | undefined;
+  const defined = () => (labels ??= definedLabels(state, fmEnd));
   const blockquoteLineDepth = new Map<number, number>();
   // Quote lines whose bar is drawn where list markers hang: a quote that holds a list, or that
   // opens after a list marker.
@@ -478,8 +492,43 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     return end;
   };
 
+  // Hides a link's syntax unless the cursor reveals it or a tracked change partly covers it. A
+  // change holding the whole link leaves it intact, so it reads as a link inside the redline. Shown
+  // link syntax takes no revealed mark: an address must wrap with its line, not sit in a capped box.
+  const decorateLink = (node: SyntaxNode) => {
+    const parts = linkParts(node, doc, defined);
+    if (!parts) return;
+    // A reference link runs past its node, over the label.
+    const { to } = parts.close;
+    let textFrom = parts.open.to;
+    // An image inside the text keeps its own appearance, and so do any images inside that one.
+    for (const image of descendants(node)) {
+      if (image.name !== "Image" || image.from < textFrom) continue;
+      if (image.from > textFrom) all.push(LINK.range(textFrom, image.from));
+      textFrom = image.to;
+    }
+    if (parts.close.from > textFrom) all.push(LINK.range(textFrom, parts.close.from));
+
+    const revealed = revealEnabled
+      && doc.lineAt(node.from).number <= activeLine
+      && doc.lineAt(to).number >= activeLine;
+    const partlyChanged = reviewed.some(
+      (change) =>
+        !(change.from <= node.from && change.to >= to)
+        && [parts.open, parts.close].some((syntax) => change.from < syntax.to && change.to > syntax.from),
+    );
+    if (revealed || partlyChanged) return;
+    for (const syntax of [parts.open, parts.close]) {
+      const range = HIDDEN.range(syntax.from, syntax.to);
+      all.push(range);
+      hidden.push(range);
+      linkSyntax.add(range);
+    }
+  };
+
   for (const { from, to } of scopes) {
     let blockquoteDepth = 0;
+    let imageDepth = 0;
     const barMeetsMarker: boolean[] = [];
     tree.iterate({
       from,
@@ -489,6 +538,18 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
         if (node.to <= fmEnd) return false;
 
         switch (node.name) {
+          case "Image":
+            imageDepth++;
+            return;
+          case "Link":
+            if (imageDepth === 0 && node.from >= fmEnd) decorateLink(node.node);
+            return;
+          case "URL":
+            if (imageDepth === 0 && node.from >= fmEnd
+              && WEB_ADDRESS.test(doc.sliceString(node.from, Math.min(node.to, node.from + 8)))) {
+              all.push(LINK.range(node.from, node.to));
+            }
+            return;
           case "ATXHeading1":
           case "ATXHeading2":
           case "ATXHeading3":
@@ -544,6 +605,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
         }
       },
       leave(node) {
+        if (node.name === "Image") imageDepth--;
         if (node.name !== "Blockquote") return;
         blockquoteDepth--;
         barMeetsMarker.pop();
@@ -560,7 +622,26 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const markers = Array.from(listMarkerLines.values(), ({ from, to, text }) =>
     listMarker(text).range(from, to),
   );
-  return { all, hidden, markers };
+  return { all, hidden: joinAroundLinks(hidden, linkSyntax), markers };
+}
+
+/** Joins link syntax to any hidden marker touching it (`[**`, `**](…)`), so that the cursor treats
+ * the run as one unit and cannot stop between them. */
+function joinAroundLinks(
+  hidden: Range<Decoration>[],
+  linkSyntax: ReadonlySet<Range<Decoration>>,
+): Range<Decoration>[] {
+  if (linkSyntax.size === 0) return hidden;
+  const joined: { from: number; to: number; link: boolean }[] = [];
+  for (const range of [...hidden].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    const link = linkSyntax.has(range);
+    const last = joined[joined.length - 1];
+    if (last && range.from <= last.to && (link || last.link)) {
+      last.to = Math.max(last.to, range.to);
+      last.link ||= link;
+    } else joined.push({ from: range.from, to: range.to, link });
+  }
+  return joined.map(({ from, to }) => HIDDEN.range(from, to));
 }
 
 /** The decorations the view renders, list stand-ins aside: hidden/revealed markup marks,
@@ -642,6 +723,7 @@ function structuralInputsChanged(update: ViewUpdate): boolean {
   if (update.docChanged || update.viewportChanged) return true;
   if (activeLineNumber(update.startState) !== activeLineNumber(update.state)) return true;
   if (syntaxTree(update.startState) !== syntaxTree(update.state)) return true;
+  if (update.startState.facet(trackedChangeSpans) !== update.state.facet(trackedChangeSpans)) return true;
   return update.transactions.some((tr) => revealSuppressionChanged(tr) || viewModeChanged(tr));
 }
 
@@ -752,6 +834,7 @@ const structuralTheme = EditorView.baseTheme({
   },
   ".cm-emphasis": { fontStyle: "italic" },
   ".cm-strong": { fontWeight: "bold" },
+  ".cm-link": { color: "var(--color-editor-link)" },
   ".cm-markupHidden, .cm-markupRevealed": {
     display: "inline-block",
     overflow: "hidden",
@@ -826,6 +909,7 @@ export function structuralMarkdownExtensions(
     syntaxHighlighting(headingHighlightStyle),
     revealAtCursorEnabledField,
     ...frontmatterFoldExtensions(platform),
+    definitionCandidatesField,
     structuralDecorationsPlugin,
     listLinesField,
     listMarkerRoom,

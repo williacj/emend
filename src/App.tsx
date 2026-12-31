@@ -95,7 +95,7 @@ import {
   type ChangeSetDecision,
   type TimelineRunRevealRequest,
 } from "./timeline";
-import { failedRunStatus } from "./timeline/agentActivity";
+import { failedRunStatus, type AdmittedCommentRun } from "./timeline/agentActivity";
 import { NO_OPEN_DOCUMENTS, type OpenDocumentsSnapshot } from "./timeline/referenceData";
 import { createAgentWorkingCard } from "./timeline/types";
 import type { ChangeSetTriageTarget, QuotedExcerpt, TimelineCard } from "./timeline/types";
@@ -1254,17 +1254,18 @@ function AuthorWorkspace({
     setIncomingCards((current) => [...current, createAgentWorkingCard(failedRunStatus(error))]);
   }
 
-  function handleAddressRunStarted(root: string, run: { id: string; queuedPosition: number | null }) {
+  function handleAddressRunStarted(root: string, run: AdmittedCommentRun) {
     if (currentProjectRoot.current !== root) return;
     setLiveRunIds((current) => current.includes(run.id) ? current : [...current, run.id]);
-    setIncomingCards((current) => [...current, createAgentWorkingCard({
+    const card = createAgentWorkingCard({
       id: run.id,
       phase: run.queuedPosition === null
         ? { phase: "running" }
         : { phase: "queued", position: run.queuedPosition },
       activity: [],
       elapsedSecs: 0,
-    })]);
+    });
+    setIncomingCards((current) => [...current, { ...card, outboundContext: run.outboundContext }]);
   }
 
   /**

@@ -167,6 +167,15 @@ export function activeDocumentOutboundDisclosure(snapshot: OpenDocumentsSnapshot
     : `carried ${name} as edited`;
 }
 
+/** `run` carrying J13's card line for the submit-time snapshot, unchanged when there is none. */
+export function withOutboundContext<Run extends object>(
+  run: Run,
+  submitted: OpenDocumentsSnapshot,
+): Run & { outboundContext?: string } {
+  const outboundContext = activeDocumentOutboundDisclosure(submitted);
+  return outboundContext ? { ...run, outboundContext } : run;
+}
+
 /** The collapsed comment cue is a claim about the submitted active entry, not dirty state. Read
  * it through the same D31 entry builder that serializes `open_documents`, so an over-bound or clean
  * buffer cannot produce a false sent-text claim. Call with the submit-time snapshot. */

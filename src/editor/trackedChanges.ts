@@ -22,6 +22,7 @@ import type { UnsavedAttribution } from "./sessionPersistence";
 import {
   revealAtCursorEnabledField,
   setRevealAtCursorEnabled,
+  trackedChangeSpans,
 } from "./structuralDecorations";
 import { decorationsEnabled, redlineResolution, viewModeChanged } from "./viewMode";
 
@@ -950,6 +951,9 @@ export function redlineExtensions(): Extension[] {
     changeGenerationField,
     decidedChangesField,
     redlineDecorationsField,
+    trackedChangeSpans.compute([trackedChangesField], (state) =>
+      state.field(trackedChangesField).map((change) => change.full),
+    ),
     EditorView.atomicRanges.of((view) => view.state.field(redlineDecorationsField).atomic),
     // `Prec.high` so triage wins over the default `Mod-Backspace`/`Mod-Enter` bindings when the
     // caret is on a change; each binding falls through (returns false) otherwise.

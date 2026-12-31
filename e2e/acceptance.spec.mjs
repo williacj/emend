@@ -721,6 +721,49 @@ test.describe("D5 existing welcome composition", () => {
   });
 });
 
+test.describe("links in the formatted view", () => {
+  test("links read as their text in the link colour, open nothing, and leave the file's bytes alone (#328)", async ({ page }) => {
+    const address = `https://links.example.test/${"long-address-segment/".repeat(6)}end`;
+    const source = `Read [the guide](${address}) and [the notes][n] at https://plain.example.test/a.\n\n[n]: notes.md\n`;
+    const project = createFixtureProject(source);
+    try {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      await page.goto("/");
+      await openDocument(page, project);
+      const editor = visibleEditor(page);
+      const firstLine = editor.locator(".cm-line").first();
+      // The source stays in the document; what a reader sees is every text node that takes width.
+      const readable = () => firstLine.evaluate((line) => {
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        let text = "";
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const collapsed = node.parentElement.closest(".cm-markupHidden");
+          if (!collapsed || collapsed.getBoundingClientRect().width > 0) text += node.textContent;
+        }
+        return text;
+      });
+      await expect.poll(readable).toBe("Read the guide and the notes at https://plain.example.test/a.");
+
+      const links = editor.locator(".cm-link");
+      await expect(links.filter({ hasText: "the guide" })).toHaveCSS("color", "rgb(67, 56, 202)");
+      await chooseTheme(page, "Dark");
+      await expect(links.filter({ hasText: "the guide" })).toHaveCSS("color", "rgb(183, 192, 255)");
+
+      const pages = page.context().pages().length;
+      const url = page.url();
+      await links.filter({ hasText: "the guide" }).click({ modifiers: [process.platform === "darwin" ? "Meta" : "Control"] });
+      await links.filter({ hasText: "plain.example" }).click();
+      expect(page.context().pages()).toHaveLength(pages);
+      expect(page.url()).toBe(url);
+
+      await page.keyboard.press(`${mod}+s`);
+      expect(readFileSync(join(project.root, project.path), "utf8")).toBe(source);
+    } finally {
+      await project.cleanup(page);
+    }
+  });
+});
+
 test.describe("B5 existing document projection", () => {
   async function checkRedlineInk(page, navigatorPlatform) {
     const project = createFixtureProject("Hello {--old--}{++new++} world\n");

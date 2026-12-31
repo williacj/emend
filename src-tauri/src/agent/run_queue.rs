@@ -27,6 +27,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::activity::ActivityLine;
+use super::failure;
 use super::session::{AgentSession, KillHandle, SessionError};
 
 /// Identifies one run, spawned or still queued — a fresh `run-<uuid>` per [`RunQueue::start`] call.
@@ -269,6 +270,17 @@ pub trait RunObserver: Send + Sync {
     fn begin_run(&self, run_id: &str, request: &RunRequest);
     fn observe(&self, run_id: &str, event: &Value);
     fn end_run(&self, run_id: &str);
+    /// The run finished normally. Called after `end_run` and before the terminal status is
+    /// published, so anything recorded here is written by the time a consumer sees completion.
+    /// An error turns the run's terminal phase into `Failed`, carrying its message.
+    ///
+    /// The implementation calls `claim` once, when it is ready to record the completion, and
+    /// records nothing if it answers `false`: the user stopped the run first. After `true`, Stop
+    /// no longer applies to the run. `claim` takes the queue lock.
+    fn run_completed(&self, _run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), String> {
+        claim();
+        Ok(())
+    }
     /// Revokes pending permission before the child kill can race a decision.
     fn stop_requested(&self, _run_id: &str) {}
 
@@ -329,6 +341,8 @@ struct ActiveRun {
     /// there is no process to kill.
     kill: Option<KillHandle>,
     stop_requested: Arc<AtomicBool>,
+    /// The run is recording its normal completion, which Stop can no longer overtake.
+    completing: bool,
     /// The J1 Working-state activity feed accumulated so far, in stream order.
     activity: Vec<ActivityLine>,
     started_at: Instant,
@@ -484,7 +498,7 @@ impl RunQueue {
     pub fn stop(&self, run_id: &str) -> StopOutcome {
         let mut inner = lock(&self.inner);
         if let Some(active) = &inner.active {
-            if active.id == run_id && active.phase == RunPhase::Running {
+            if active.id == run_id && active.phase == RunPhase::Running && !active.completing {
                 active.stop_requested.store(true, Ordering::SeqCst);
                 self.observer.stop_requested(run_id);
                 if let Some(kill) = &active.kill {
@@ -599,6 +613,7 @@ fn spawn_and_track(
                 phase: RunPhase::Running,
                 kill: Some(kill),
                 stop_requested: stop_requested.clone(),
+                completing: false,
                 activity: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: None,
@@ -632,6 +647,7 @@ fn spawn_and_track(
                 },
                 kill: None,
                 stop_requested: Arc::new(AtomicBool::new(false)),
+                completing: false,
                 activity: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: Some(Instant::now()),
@@ -641,6 +657,11 @@ fn spawn_and_track(
     let status = active.status();
     inner.active = Some(active);
     status
+}
+
+/// The words for a run whose end Emend could not observe.
+fn unreaped(error: std::io::Error) -> String {
+    failure::quoting("Emend could not tell how Claude Code ended.", error)
 }
 
 /// Pops pending requests in order until one spawns successfully or none remain. A failed spawn is
@@ -776,7 +797,7 @@ fn drain_and_advance(
     // recreate the full-pipe deadlock #2395 fixes.
     let mut process_error = match session.reap() {
         Ok(exit) => exit.failure_message(),
-        Err(error) => Some(format!("reaping agent process: {error}")),
+        Err(error) => Some(unreaped(error)),
     };
 
     // A provider can reject an expired resume identity as a cleanly drained result. Recovery is
@@ -819,9 +840,8 @@ fn drain_and_advance(
                         .map(str::to_string);
                     provider_error = fresh.provider_error().map(str::to_string);
                     if read_error.is_none() && provider_error.is_none() && !recovered {
-                        provider_error = Some(
-                            "fresh provider session ended before a successful result".to_string(),
-                        );
+                        provider_error =
+                            Some("Claude Code ended before it finished answering.".to_string());
                     }
                     if let Some(session_id) = fresh.session_id() {
                         if let Err(error) = observer.session_established(&id, session_id) {
@@ -830,7 +850,7 @@ fn drain_and_advance(
                     }
                     process_error = match fresh.reap() {
                         Ok(exit) => exit.failure_message(),
-                        Err(error) => Some(format!("reaping agent process: {error}")),
+                        Err(error) => Some(unreaped(error)),
                     };
                 }
             },
@@ -840,10 +860,11 @@ fn drain_and_advance(
     wrote_file |= observer.created_document(&id);
     observer.end_run(&id);
 
+    let stopped = RunPhase::Stopped {
+        delivered: delivered || wrote_file,
+    };
     let phase = if stop_requested.load(Ordering::SeqCst) {
-        RunPhase::Stopped {
-            delivered: delivered || wrote_file,
-        }
+        stopped.clone()
     } else if let Some(message) = read_error {
         RunPhase::Failed { message }
     } else if let Some(message) = provider_error {
@@ -854,6 +875,31 @@ fn drain_and_advance(
         RunPhase::Recovered { reply }
     } else {
         RunPhase::Completed { reply }
+    };
+    let phase = match phase {
+        RunPhase::Completed { .. } | RunPhase::Recovered { .. } => {
+            // `stop` sets its flag under this same lock, so exactly one of the two wins.
+            let claim = || {
+                let mut inner = lock(&queue_inner);
+                if stop_requested.load(Ordering::SeqCst) {
+                    return false;
+                }
+                if let Some(active) = inner.active.as_mut().filter(|active| active.id == id) {
+                    active.completing = true;
+                }
+                true
+            };
+            let recorded = observer.run_completed(&id, &claim);
+            if stop_requested.load(Ordering::SeqCst) {
+                stopped
+            } else {
+                match recorded {
+                    Ok(()) => phase,
+                    Err(message) => RunPhase::Failed { message },
+                }
+            }
+        }
+        _ => phase,
     };
 
     let mut inner = lock(&queue_inner);
@@ -1182,6 +1228,7 @@ mod tests {
             phase: RunPhase::Running,
             kill: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
+            completing: false,
             activity: Vec::new(),
             started_at: Instant::now(),
             finished_at: None,
@@ -1291,6 +1338,7 @@ mod tests {
             phase: RunPhase::Completed { reply: None },
             kill: None,
             stop_requested: Arc::new(AtomicBool::new(false)),
+            completing: false,
             activity: Vec::new(),
             started_at,
             finished_at: Some(started_at + Duration::from_secs(finished_after_secs)),

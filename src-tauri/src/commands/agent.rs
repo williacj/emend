@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::agent::birth::{DocumentBirthNotice, DocumentBirthObserver};
 use crate::agent::claude;
 use crate::agent::delivery::{CommentNotice, DeliveryNotice, DeliveryObserver};
+use crate::agent::failure;
 use crate::agent::project::SharedOpenProject;
 use crate::agent::run_queue::{
     ActivityEmitter, RunQueue, RunQueueState, RunRequest, RunStatus, StartRunResult, StopOutcome,
@@ -214,11 +215,9 @@ fn bound_server(
             Ok((project.mcp_server(), project.resume_session_id()))
         }
         Some(_) => Err(SessionError::Spawn(io::Error::other(
-            "this run's project is not the open project — no MCP server is bound for it",
+            "This run's project is not the one that is open.",
         ))),
-        None => Err(SessionError::Spawn(io::Error::other(
-            "no project is open, so no MCP server is bound for this run",
-        ))),
+        None => Err(SessionError::Spawn(io::Error::other("No project is open."))),
     }
 }
 
@@ -281,10 +280,9 @@ pub fn start_run_on(
     let operation_targets: Result<Vec<String>, CommandError> = operation_targets
         .iter()
         .map(|target| {
-            let confined = confine(root_path, target)
-                .map_err(|error| CommandError::InvalidArguments(error.to_string()))?;
-            identity_relative(root_path, &confined)
-                .map_err(|error| CommandError::InvalidArguments(error.to_string()))
+            confine(root_path, target)
+                .and_then(|confined| identity_relative(root_path, &confined))
+                .map_err(|error| CommandError::InvalidArguments(failure::project_access(error)))
         })
         .collect();
     Ok(queue.start_with_queue_position(RunRequest {

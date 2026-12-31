@@ -236,6 +236,27 @@ describe("timeline/TimelinePanel — local transcript persistence (P2a-17)", () 
     );
   });
 
+  it("shows a failed run's words again after the panel is closed and reopened", async () => {
+    const words = "Claude Code is not installed on this computer. Install it, then try again.";
+    const stored: unknown[] = [];
+    invokeMock.mockImplementation((command: string, args?: { event: unknown }) => {
+      if (command === "load_transcript") return Promise.resolve([...stored]);
+      if (command === "append_transcript_event") stored.push(args?.event);
+      if (command === "start_run") return Promise.reject({ kind: "InvalidArguments", message: words });
+      return Promise.resolve(undefined);
+    });
+    const first = render(<TimelinePanel root="/project" />);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("load_transcript", { root: "/project" }));
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "revise this" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(stored).toHaveLength(2));
+    first.unmount();
+
+    render(<TimelinePanel root="/project" />);
+
+    expect(await screen.findByText(`■ Agent stopped unexpectedly — ${words}`)).toBeTruthy();
+  });
+
   it("keeps in-memory activity visible alongside the unavailable state after rehydrate fails", async () => {
     invokeMock.mockImplementation((command: string) => {
       if (command === "load_transcript") return Promise.reject(new Error("disk unavailable"));

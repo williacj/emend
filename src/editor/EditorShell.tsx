@@ -275,7 +275,7 @@ export interface EditorShellProps {
    * a surface to render it on (#1777). This shell adds nothing of its own to it and deliberately
    * raises no error presentation for it here. */
   onAddressRunFailed?: (root: string, error: unknown) => void;
-  onAddressRunStarted?: (root: string, run: import("../timeline/agentActivity").StartRunResult) => void;
+  onAddressRunStarted?: (root: string, run: import("../timeline/agentActivity").AdmittedCommentRun) => void;
   onCommentRunLink?: import("./CommentPopover").CommentPopoverProps["onCommentRunLink"];
   /** See `CommentPopover`'s own prop — threaded straight through, unchanged, from the tab layer
    * that owns the open-tab set (#1724, FR-CHAT-4). This shell knows only its own document and so

@@ -87,9 +87,11 @@ rename or move updates only that map.
 - **The app's own author value is `emend`.** An event the app records as a
   system-observed fact, not an action a person or the agent took, carries
   `author: "emend"` and lands in `.emend/comments/<document-uuid>/emend.jsonl`.
-  Today that is the `address_failed` the app appends at load for an
-  "Address with AI" run that no longer exists. Under TD-29 nothing reads a
-  pre-rename `.cowrite/`, so no event with the old author value is ever folded.
+  Today those are the `address_failed` the app appends at load for an
+  "Address with AI" run that no longer exists, and the `address_completed` it
+  appends when such a run finishes normally with a thread still pending. Under
+  TD-29 nothing reads a pre-rename `.cowrite/`, so no event with the old author
+  value is ever folded.
 - **`change-record.schema.json` is strict** on the fields it declares — this is
   Emend's own single-writer attribution format (D19), not a
   forward-compatibility surface, so an unrecognized `kind` is a contract
@@ -142,7 +144,10 @@ rename or move updates only that map.
   `provider-contract/mcp-tool-call.schema.json` uses for its own, simpler,
   agent-facing anchor `$def`). `base_revision` is a content-hash token
   (`"<algorithm>:<hex>"`, TD-6) naming the exact document text the anchor's
-  `offset`/`length` were measured against.
+  `offset`/`length` were measured against. One exception: a comment the D22
+  importer could not place keeps its v1 quote and offsets under a token that
+  names no document revision, with empty context, so a reader searches for the
+  quote and never trusts the offsets (D17).
 - **A change record follows its marker across saves.** When a save moves a pending
   change's marker or alters the text inside it, Emend re-captures that record's
   `anchor` against the saved text and moves `updated_at`. When a save writes a

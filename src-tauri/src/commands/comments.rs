@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use textops::{Anchor, Document, ReAnchor};
 
+use crate::agent::failure;
 use crate::agent::run_queue::{new_run_id, RunQueue, RunRequest, StartRunResult};
 use crate::store::comments::{self, CommentEvent, EventKind, LinkedChangeDecision};
 use crate::store::project_identity;
@@ -60,7 +61,7 @@ impl From<std::io::Error> for CommandError {
 
 impl From<SidecarError> for CommandError {
     fn from(e: SidecarError) -> Self {
-        CommandError::Io(e.to_string())
+        CommandError::Io(failure::comment_records(e))
     }
 }
 
@@ -475,7 +476,7 @@ fn append_manual_resolve_to_doc(
 /// Every reconciliation event [`reconcile_lost_runs`] writes is authored by this sentinel rather
 /// than any human/agent name — it records a system-observed fact ("this marker's run is no longer
 /// live"), not an action either of them took.
-const RECONCILED_AUTHOR: &str = "emend";
+const RECONCILED_AUTHOR: &str = comments::APP_AUTHOR;
 
 /// Per-process record of which documents' `pending_run` markers [`load_comment_threads`] has
 /// already reconciled once (issue #1381: "reconcile a marker with no live run **at startup**") —
@@ -1152,8 +1153,10 @@ pub fn start_address_run_on_watching_with_inclusions(
             "Invalid Address targets.".into(),
         ));
     }
-    let confined = confine(Path::new(&root), &path)?;
-    let target = identity_relative(Path::new(&root), &confined)?;
+    // A refusal here is shown on a failed run card, so it is worded for one.
+    let target = confine(Path::new(&root), &path)
+        .and_then(|confined| identity_relative(Path::new(&root), &confined))
+        .map_err(|error| CommandError::InvalidPath(failure::project_access(error)))?;
     let (store, id, doc) = open_doc(&root, &target)?;
     let transaction = store.comment_transaction();
     let mut fold = transaction.fold_comments(id)?;

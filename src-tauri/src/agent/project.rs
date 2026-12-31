@@ -35,6 +35,7 @@
 //! `DocWatcher` FS-watch TD-17 also homes here is that card's sibling. This module is the mount
 //! point they attach to, which is exactly why the set and the watchdog are reachable from it.
 
+use super::failure;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,7 @@ use crate::project_files::{
 };
 use crate::store::atomic;
 use crate::store::lock::ProjectLockGuard;
+use crate::store::service::SidecarStore;
 use crate::store::transcript;
 use serde_json::Value;
 
@@ -559,6 +561,25 @@ impl RunObserver for OpenProjectRunObserver {
         }
     }
 
+    fn run_completed(&self, run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), String> {
+        // The session lock is released before the comment write lane is taken: Stop takes the
+        // session while holding the queue, and an Address admission takes the queue while holding
+        // the lane. The project cannot change underneath, since its run is not yet terminal.
+        let root = self
+            .session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|project| project.root().to_path_buf());
+        let Some(root) = root else {
+            claim();
+            return Ok(());
+        };
+        SidecarStore::new(root)
+            .conclude_completed_run(run_id, claim)
+            .map_err(|error| failure::quoting("The run finished.", failure::comment_records(error)))
+    }
+
     fn delivery_landed(&self, run_id: &str) -> bool {
         self.session
             .lock()
@@ -586,7 +607,9 @@ impl RunObserver for OpenProjectRunObserver {
         if let Some(project) = session.as_mut() {
             project
                 .record_resume_session_id(session_id)
-                .map_err(|error| format!("persisting provider session continuity: {error}"))?;
+                .map_err(|error| {
+                    failure::quoting("Emend could not save this conversation for later.", error)
+                })?;
         }
         Ok(())
     }
@@ -594,9 +617,9 @@ impl RunObserver for OpenProjectRunObserver {
     fn clear_provider_session(&self, _run_id: &str) -> Result<(), String> {
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(project) = session.as_mut() {
-            project
-                .clear_resume_session_id()
-                .map_err(|error| format!("clearing stale provider session continuity: {error}"))?;
+            project.clear_resume_session_id().map_err(|error| {
+                failure::quoting("Emend could not clear the saved conversation.", error)
+            })?;
         }
         Ok(())
     }

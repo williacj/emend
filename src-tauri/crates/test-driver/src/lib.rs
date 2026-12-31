@@ -2998,7 +2998,7 @@ mod guarded_spawn_tests {
             "an allowed spawn must not still carry the guard's own refusal: {message}"
         );
         assert!(
-            message.contains("no project is open"),
+            message.contains("No project is open."),
             "expected spawn_claude_run's own bound_server refusal, got: {message}"
         );
     }

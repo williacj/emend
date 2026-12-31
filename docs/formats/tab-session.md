@@ -17,7 +17,8 @@ session is per-machine UI state: which files *this* window had open, and
 in-flight edits nobody has chosen to save yet. It is excluded from
 commit/sync via the committed `.emend/.gitignore` (TD-12, amended 2026-07-16
 to generalize from lock files to this explicit list), maintained by
-`store::gitignore::ensure_pattern` before the very first session write.
+`store::gitignore::ensure_pattern`, which puts the rule back before any session
+write where it is missing or a later line cancels it.
 
 ## Writer authority and receipts
 
