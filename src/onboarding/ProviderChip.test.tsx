@@ -104,13 +104,13 @@ describe("ProviderChip install links", () => {
   });
 
   it("choosing an install link clears the prior status and reports that a request started", () => {
-    const onInstallRequest = vi.fn();
+    const onClaimStatusRegion = vi.fn();
     setUserAppStatus("An older requested-action status.");
     render(
       <ul>
         <ProviderChip
           entry={{ provider: "claude_code", state: "not_installed" }}
-          onInstallRequest={onInstallRequest}
+          onClaimStatusRegion={onClaimStatusRegion}
         />
       </ul>,
     );
@@ -118,7 +118,7 @@ describe("ProviderChip install links", () => {
     fireEvent.click(screen.getByRole("button", { name: "Get Claude Code" }));
 
     expect(getAppStatus()).toBeNull();
-    expect(onInstallRequest).toHaveBeenCalledOnce();
+    expect(onClaimStatusRegion).toHaveBeenCalledOnce();
   });
 });
 

@@ -988,6 +988,14 @@ function AuthorWorkspace({
     setProjectOpenStatus(null);
   }
 
+  // An install link calls this again when its open fails, which may be after the J9 line changed,
+  // so it reaches the latest render's dismissal instead of the one captured at the click.
+  const latestDismissProjectOpenStatus = useRef(dismissProjectOpenStatus);
+  useLayoutEffect(() => {
+    latestDismissProjectOpenStatus.current = dismissProjectOpenStatus;
+  });
+  const claimStatusRegion = useCallback(() => latestDismissProjectOpenStatus.current(), []);
+
   const statusRegion = projectOpenStatus ? (
     <ProjectOpenStatusRegion
       ref={projectOpenStatusRegionRef}
@@ -1494,7 +1502,7 @@ function AuthorWorkspace({
         {statusRegion}
         <WelcomeScreen
           onOpenFolder={handleOpenFolder}
-          onInstallRequest={dismissProjectOpenStatus}
+          onClaimStatusRegion={claimStatusRegion}
           providerStatuses={providerStatuses}
           platform={platform}
         />

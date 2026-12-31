@@ -10,11 +10,11 @@ import type { ProviderStatusEntry } from "./types";
 
 export function ProviderChip({
   entry,
-  onInstallRequest,
+  onClaimStatusRegion,
 }: {
   entry: ProviderStatusEntry;
   /** Lets the shell retire any status it owns outside `stores/appStatus` (J9's project-open line). */
-  onInstallRequest?: () => void;
+  onClaimStatusRegion?: () => void;
 }) {
   const meta = PROVIDER_META[entry.provider];
   const [showSignInHelp, setShowSignInHelp] = useState(false);
@@ -42,7 +42,7 @@ export function ProviderChip({
         <InstallLink
           displayName={meta.displayName}
           url={meta.installUrl}
-          onRequest={onInstallRequest}
+          onClaimStatusRegion={onClaimStatusRegion}
         />
       )}
       {entry.state === "installed_signed_out" && (
@@ -64,18 +64,20 @@ export function ProviderChip({
 function InstallLink({
   displayName,
   url,
-  onRequest,
+  onClaimStatusRegion,
 }: {
   displayName: string;
   url: string;
-  onRequest?: () => void;
+  onClaimStatusRegion?: () => void;
 }) {
   async function openInBrowser() {
-    onRequest?.();
+    onClaimStatusRegion?.();
     beginAppStatusRequest();
     try {
       await openExternalLink(url);
     } catch {
+      // A J9 line may have arrived while the open was pending, and it would hide this failure.
+      onClaimStatusRegion?.();
       // The address is the whole detail: the region clips to one line, so any words around it
       // would push its end out of view at the minimum window width.
       setUserAppStatus(formatActionFailure(url));

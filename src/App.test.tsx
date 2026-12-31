@@ -625,6 +625,27 @@ describe("App", () => {
       }));
       expect(screen.getByRole("status")).toHaveTextContent("Emend couldn’t open launch-plan");
     });
+
+    it("shows a failure that arrives after an in-flight project open has finished", async () => {
+      let rejectOpen!: (reason: unknown) => void;
+      openExternalLinkMock.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+        rejectOpen = reject;
+      }));
+      render(<App />);
+      await waitFor(() => expect(projectRoutingEmit).not.toBeNull());
+      act(() => projectRoutingEmit?.({
+        status: "requesting", request_id: "request-1", root: "/launch-plan", queued: 0,
+      }));
+      await chooseInstallLink();
+      act(() => projectRoutingEmit?.({
+        status: "finished", request_id: "request-1", outcome: failedOpen,
+      }));
+      expect(screen.getByRole("status")).toHaveTextContent("Emend couldn’t open launch-plan");
+
+      await act(async () => rejectOpen({ kind: "open_failed" }));
+
+      expect(screen.getByRole("status")).toHaveTextContent(failure);
+    });
   });
 
   describe("unattributed internal failures (TD-25, #2102)", () => {

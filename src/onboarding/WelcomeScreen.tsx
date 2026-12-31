@@ -7,12 +7,12 @@ import { WritingPartnersPanel, WritingPartnersPanelView } from "./WritingPartner
 
 export function WelcomeScreen({
   onOpenFolder,
-  onInstallRequest,
+  onClaimStatusRegion,
   providerStatuses,
   platform = "win",
 }: {
   onOpenFolder: () => void;
-  onInstallRequest?: () => void;
+  onClaimStatusRegion?: () => void;
   /** When supplied, reuse the app shell's live provider probe instead of starting a second one. */
   providerStatuses?: ProviderStatuses;
   platform?: "win" | "mac";
@@ -33,7 +33,7 @@ export function WelcomeScreen({
         ) : (
           <WritingPartnersPanelView
             entries={providerStatuses}
-            onInstallRequest={onInstallRequest}
+            onClaimStatusRegion={onClaimStatusRegion}
           />
         )}
         <section aria-label="GitHub" className="welcome-screen__github">
