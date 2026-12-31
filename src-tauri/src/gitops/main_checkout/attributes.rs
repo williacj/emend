@@ -16,10 +16,9 @@ const MACRO_PREFIX: &[u8] = b"[attr]";
 const FILTER: &[u8] = b"filter";
 const MAX_LINE: usize = 2048;
 const MAX_FILE: usize = 100 * 1024 * 1024;
-/// How many different ways of reading a commit's spellings are followed before giving up. It takes
-/// macros that lead to `filter`, set by some line and assigned differently by two spellings, to
-/// have more than one.
-const MAX_WAYS: usize = 1024;
+/// How many partly read ways of taking a commit's spellings are remembered, so that none is read
+/// twice. It bounds that memory and never changes an answer.
+const MAX_REMEMBERED: usize = 1 << 16;
 /// The macro Git defines itself, which any file's definition replaces.
 const BUILT_IN: &[u8] = b"[attr]binary -diff -merge -text";
 
@@ -420,12 +419,15 @@ impl<'a> Level<'a> {
 
 type Macros<'a> = HashMap<&'a [u8], &'a Assignments>;
 
-/// Whether any way of taking one file at each level gives `filter` a value, or there are too many
-/// ways to tell. Resolves as Git does: from the highest rank down, the first assignment of each
-/// attribute stands, and a macro that is set assigns its own attributes in its place.
+/// Whether any way of taking one file at each level gives `filter` a value. Resolves as Git does:
+/// from the highest rank down, the first assignment of each attribute stands, and a macro that is
+/// set assigns its own attributes in its place.
 ///
-/// The ways are never listed, as their number is the product of the levels' choices. Ways that
-/// have assigned the same names that can still change `filter` are one way from there down.
+/// The ways are never listed, as their number is the product of the levels' choices. They are
+/// followed one at a time, and those that have assigned the same names that can still change
+/// `filter` are one way from there down. Where lines set many macros that lead to `filter`, and
+/// two spellings assign them differently, the time this takes can still double with each level.
+/// Stopping short would mean answering without knowing.
 fn gives_filter_a_value(levels: &[Level], path: &str, ignores_case: bool) -> bool {
     let mut macros = Macros::new();
     // A file below the working directory's own may not define a macro. Its patterns match against
@@ -451,30 +453,34 @@ fn gives_filter_a_value(levels: &[Level], path: &str, ignores_case: bool) -> boo
     let mut bearing = bearing_on_filter(&macros);
     let settable = settable(matched.iter().flatten().flatten().copied(), &macros);
     bearing.retain(|name| settable.contains(name));
-    // The bearing names assigned by each way that leaves `filter` open.
-    let mut open = BTreeSet::from([BTreeSet::new()]);
-    for files in matched.iter().rev() {
-        let mut next = BTreeSet::new();
-        for lines in files {
-            for way in &open {
-                let mut known = way.clone();
-                let mut filter = None;
-                for assigned in lines {
-                    assign(assigned, &macros, &bearing, &mut known, &mut filter);
-                }
-                match filter {
-                    Some(State::Value) => return true,
-                    Some(_) => {}
-                    None => {
-                        next.insert(known);
-                        if next.len() > MAX_WAYS {
-                            return true;
+    // The ways still to follow: how many levels each has yet to read, and the bearing names it
+    // has assigned. All of them leave `filter` open.
+    let mut pending = vec![(matched.len(), BTreeSet::new())];
+    let mut remembered = HashSet::new();
+    while let Some((unread, known)) = pending.pop() {
+        let Some(below) = unread.checked_sub(1) else {
+            continue;
+        };
+        for lines in &matched[below] {
+            let mut known = known.clone();
+            let mut filter = None;
+            for assigned in lines {
+                assign(assigned, &macros, &bearing, &mut known, &mut filter);
+            }
+            match filter {
+                Some(State::Value) => return true,
+                Some(_) => {}
+                None => {
+                    let way = (below, known);
+                    if !remembered.contains(&way) {
+                        if remembered.len() < MAX_REMEMBERED {
+                            remembered.insert(way.clone());
                         }
+                        pending.push(way);
                     }
                 }
             }
         }
-        open = next;
     }
     false
 }

@@ -1400,6 +1400,17 @@ fn a_new_document_takes_the_disks_folder_spelling_or_the_first_held_by_bytes() {
     assert_committed(repo.checkpoint_under(CASELESS, ""));
 
     assert_eq!(repo.changed(), statuses(&[(&document, "A")]));
+
+    // Here the ways to read the attributes differ in which macros they leave open, by the
+    // thousand, and the root disables the filter in every one.
+    let every: String = (0..11).map(|level| format!(" m{level}")).collect();
+    let (repo, document) = macros_settled_by_one_spelling(&format!("*.md{every} -filter\n"));
+    let answer = repo.git(&["check-attr", "filter", "--", &document]);
+    assert!(answer.ends_with(": unset"), "{answer}");
+
+    assert_committed(repo.checkpoint_under(CASELESS, ""));
+
+    assert_eq!(repo.changed(), statuses(&[(&document, "A")]));
 }
 
 #[test]
@@ -1493,7 +1504,7 @@ fn macros_that_no_line_sets_leave_one_way_to_read_the_attributes() {
 }
 
 #[test]
-fn a_filter_among_too_many_ways_to_read_the_attributes_defers() {
+fn a_filter_left_by_some_of_many_ways_to_read_the_attributes_defers() {
     // A reading that leaves any one of the macros open gives its filter to the document.
     let every: String = (0..11).map(|level| format!(" m{level}")).collect();
     let (repo, document) = macros_settled_by_one_spelling(&format!("*.md{every}\n"));
