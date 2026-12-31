@@ -697,8 +697,15 @@ impl SidecarStore {
 
     /// Clears the pending mark of every thread a normally completed run still holds (FR-CMT-2).
     /// A thread the run delivered to, or defended, holds no mark for it any more.
-    pub fn conclude_completed_run(&self, run_id: &str) -> Result<(), SidecarError> {
+    pub fn conclude_completed_run(
+        &self,
+        run_id: &str,
+        claim: &dyn Fn() -> bool,
+    ) -> Result<(), SidecarError> {
         let transaction = self.comment_transaction();
+        if !claim() {
+            return Ok(());
+        }
         for doc_id in self.comment_doc_ids()? {
             for thread in transaction.fold_comments(doc_id)?.threads.into_values() {
                 if !thread

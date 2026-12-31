@@ -55,6 +55,7 @@ use crate::project_files::{
 };
 use crate::store::atomic;
 use crate::store::lock::ProjectLockGuard;
+use crate::store::service::SidecarStore;
 use crate::store::transcript;
 use serde_json::Value;
 
@@ -559,16 +560,27 @@ impl RunObserver for OpenProjectRunObserver {
         }
     }
 
-    fn run_completed(&self, run_id: &str) -> Result<(), String> {
-        let mut outcome = Ok(());
-        self.with_watchdog(|watchdog| {
-            outcome = watchdog.conclude_completed_run(run_id).map_err(|error| {
+    fn run_completed(&self, run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), String> {
+        // The session lock is released before the comment write lane is taken: Stop takes the
+        // session while holding the queue, and an Address admission takes the queue while holding
+        // the lane. The project cannot change underneath, since its run is not yet terminal.
+        let root = self
+            .session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|project| project.root().to_path_buf());
+        let Some(root) = root else {
+            claim();
+            return Ok(());
+        };
+        SidecarStore::new(root)
+            .conclude_completed_run(run_id, claim)
+            .map_err(|error| {
                 format!(
                     "The run finished, but Emend could not record that on its comments: {error}"
                 )
-            });
-        });
-        outcome
+            })
     }
 
     fn delivery_landed(&self, run_id: &str) -> bool {

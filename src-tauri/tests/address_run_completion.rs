@@ -3,17 +3,19 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
 use emend_lib::agent::project::{OpenProjectRunObserver, ProjectObservers};
-use emend_lib::agent::run_queue::{NoopEmitter, RunPhase, RunQueue, RunRequest, StopOutcome};
+use emend_lib::agent::run_queue::{
+    NoopEmitter, RunObserver, RunPhase, RunQueue, RunRequest, StopOutcome,
+};
 use emend_lib::agent::session::{AgentSession, SessionError};
 use emend_lib::commands::comments::{
     conclude_address_run, create_comment, load_comment_threads_on, reply_comment_for_run,
-    start_address_run_on, ReconciledDocs, ThreadWire,
+    start_address_run_on, start_address_run_on_watching, ReconciledDocs, ThreadWire,
 };
 use emend_lib::commands::project::{new_session, open_project_on};
 use emend_lib::store::comments::RunConclusion;
@@ -42,19 +44,25 @@ fn spawn(request: &RunRequest) -> Result<AgentSession, SessionError> {
 
 struct Project {
     dir: TempDir,
-    queue: RunQueue,
+    queue: Arc<RunQueue>,
 }
 
 impl Project {
     /// A project open over the real transition, with the queue wired as `lib.rs` wires it.
     fn open() -> Project {
+        Project::open_observed(|observer| Arc::new(observer))
+    }
+
+    fn open_observed(
+        observe: impl FnOnce(OpenProjectRunObserver) -> Arc<dyn RunObserver>,
+    ) -> Project {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("doc.md"), "Hello world\n").unwrap();
         let session = new_session();
         let queue = RunQueue::with_observers(
             spawn as fn(&RunRequest) -> _,
             Arc::new(NoopEmitter),
-            Arc::new(OpenProjectRunObserver::new(Arc::clone(&session))),
+            observe(OpenProjectRunObserver::new(Arc::clone(&session))),
         );
         open_project_on(
             &session,
@@ -62,7 +70,10 @@ impl Project {
             ProjectObservers::default(),
         )
         .expect("open the project");
-        Project { dir, queue }
+        Project {
+            dir,
+            queue: Arc::new(queue),
+        }
     }
 
     fn root(&self) -> String {
@@ -337,5 +348,174 @@ fn a_completion_that_cannot_be_recorded_reports_the_run_failed_and_its_threads_a
     }
     let again = project.address(&[&first, &second], 4);
     project.assert_completed(&again);
+    assert_settled(&project.threads_after_restart());
+}
+
+/// Where a test meets a run's completion: before the observer records it, or just after the
+/// completion has taken the run from Stop.
+#[derive(Clone, Copy, PartialEq)]
+enum Pause {
+    BeforeRecording,
+    AfterClaim,
+}
+
+/// The production observer, reporting one of those two points and, after a claim, waiting there.
+struct CompletionGate {
+    inner: OpenProjectRunObserver,
+    pause: Pause,
+    reached: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl RunObserver for CompletionGate {
+    fn begin_run(&self, run_id: &str, request: &RunRequest) {
+        self.inner.begin_run(run_id, request);
+    }
+    fn observe(&self, run_id: &str, event: &serde_json::Value) {
+        self.inner.observe(run_id, event);
+    }
+    fn end_run(&self, run_id: &str) {
+        self.inner.end_run(run_id);
+    }
+    fn stop_requested(&self, run_id: &str) {
+        self.inner.stop_requested(run_id);
+    }
+    fn run_completed(&self, run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), String> {
+        if self.pause == Pause::BeforeRecording {
+            self.reached.send(()).unwrap();
+        }
+        self.inner.run_completed(run_id, &|| {
+            let claimed = claim();
+            if self.pause == Pause::AfterClaim {
+                self.reached.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            claimed
+        })
+    }
+}
+
+/// A project whose completions report to the returned receiver, and wait for the sender.
+fn open_gated(pause: Pause) -> (Project, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (reached_tx, reached_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let project = Project::open_observed(|observer| {
+        Arc::new(CompletionGate {
+            inner: observer,
+            pause,
+            reached: reached_tx,
+            release: Mutex::new(release_rx),
+        })
+    });
+    (project, reached_rx, release_tx)
+}
+
+const BOUND: Duration = Duration::from_secs(10);
+
+/// One Address admission holds the comment write lane, another run's completion waits for it, and
+/// the user presses Stop on that run. All three must settle.
+#[test]
+fn stop_and_another_address_admission_settle_while_a_completion_waits_to_be_recorded() {
+    let (project, completing, _release) = open_gated(Pause::BeforeRecording);
+    let first = project.comment("Tighten this.");
+    let second = project.comment("And this.");
+    let blocker = project.start_blocker();
+    let run = project.address(&[&first], 2);
+    let (lane_held_tx, lane_held) = mpsc::channel();
+    let (leave_lane, leave_lane_rx) = mpsc::channel::<()>();
+    let (admitted_tx, admitted) = mpsc::channel();
+    let (stopped_tx, stopped) = mpsc::channel();
+    let (queue, root) = (Arc::clone(&project.queue), project.root());
+    std::thread::spawn(move || {
+        let outcome = start_address_run_on_watching(
+            &queue,
+            root,
+            "doc.md".into(),
+            vec![second],
+            "you".into(),
+            3,
+            "address the comment".into(),
+            String::new(),
+            false,
+            None,
+            |_, _| {
+                lane_held_tx.send(()).unwrap();
+                leave_lane_rx.recv().unwrap();
+            },
+        );
+        admitted_tx
+            .send(outcome.expect("the second thread is addressable").run)
+            .unwrap();
+    });
+    lane_held.recv_timeout(BOUND).unwrap();
+    assert_eq!(project.queue.stop(&blocker), StopOutcome::Stopped);
+    completing.recv_timeout(BOUND).unwrap();
+
+    let (queue, stopping) = (Arc::clone(&project.queue), run.clone());
+    std::thread::spawn(move || stopped_tx.send(queue.stop(&stopping)).unwrap());
+    let outcome = stopped.recv_timeout(BOUND);
+    leave_lane.send(()).unwrap();
+
+    assert_eq!(outcome, Ok(StopOutcome::Stopped));
+    let next = admitted
+        .recv_timeout(BOUND)
+        .expect("the second Address admission deadlocked")
+        .expect("a run was admitted");
+    assert!(matches!(project.phase_of(&run), RunPhase::Stopped { .. }));
+    project.assert_completed(&next.id);
+    let threads = conclude_address_run(
+        project.root(),
+        "doc.md".into(),
+        first.clone(),
+        "you".into(),
+        4,
+        run,
+        RunConclusion::Stopped,
+    )
+    .unwrap();
+    let stopped_thread = threads.iter().find(|thread| thread.id == first).unwrap();
+    assert_eq!(
+        stopped_thread.concluded_run.as_ref().map(|c| c.outcome),
+        Some(RunConclusion::Stopped)
+    );
+}
+
+/// The lock order that keeps the three above apart: a completion does not hold the open project
+/// while it holds the comment write lane.
+#[test]
+fn a_completion_is_recorded_without_holding_the_open_project() {
+    let dir = TempDir::new().unwrap();
+    let session = new_session();
+    open_project_on(
+        &session,
+        dir.path().display().to_string(),
+        ProjectObservers::default(),
+    )
+    .unwrap();
+    let observer = OpenProjectRunObserver::new(Arc::clone(&session));
+    let free = std::cell::Cell::new(None);
+
+    observer
+        .run_completed("run-1", &|| {
+            free.set(Some(session.try_lock().is_ok()));
+            true
+        })
+        .unwrap();
+
+    assert_eq!(free.get(), Some(true));
+}
+
+#[test]
+fn stop_no_longer_applies_once_a_completion_is_being_recorded() {
+    let (project, claimed, release) = open_gated(Pause::AfterClaim);
+    let thread = project.comment("Tighten this.");
+    let run = project.address(&[&thread], 2);
+    claimed.recv_timeout(BOUND).unwrap();
+
+    let outcome = project.queue.stop(&run);
+    release.send(()).unwrap();
+
+    assert_eq!(outcome, StopOutcome::NotFound);
+    project.assert_completed(&run);
     assert_settled(&project.threads_after_restart());
 }
