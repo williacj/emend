@@ -19,7 +19,7 @@ use emend_lib::agent::run_queue::{NoopEmitter, RunQueue, RunQueueState, RunReque
 use emend_lib::agent::session::{AgentSession, SessionError};
 use emend_lib::agent::state::McpContext;
 use emend_lib::commands::adoption::{
-    cancel_adoption_on, commit_adoption_on, land_adoption_on, mint_untitled_doc_id_on,
+    cancel_adoption_on, commit_adoption_on, land_adoption_deciding_on, mint_untitled_doc_id_on,
     prepare_adoption_on, reconcile_adoptions_on, AdoptionCoordinator,
 };
 use emend_lib::commands::agent::{
@@ -34,8 +34,8 @@ use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
 use emend_lib::commands::diagnostics::{report_render_failure_on, RenderFailureDiagnosticInput};
 use emend_lib::commands::document::{
     capture_anchor, open_document_on, recreate_missing_document_capability_on,
-    recreate_missing_document_on, resolve_anchor, save_document_as_on, save_document_over_on,
-    AnchorPosition, CommandError,
+    recreate_missing_document_on, resolve_anchor, save_document_as_deciding_on,
+    save_document_deciding_on, AnchorPosition, CommandError,
 };
 use emend_lib::commands::project::{
     close_project_on, current_project_on, new_session, open_project_on,
@@ -55,6 +55,7 @@ use emend_lib::instances::{ProjectRouteOutcome, RouteFailure};
 use emend_lib::project_files::{
     ProjectFilesError, ProjectFilesObserver, ProjectFilesRefreshNotice, ProjectFilesSnapshot,
 };
+use emend_lib::store::changes::BufferDecisions;
 use emend_lib::store::comments::{LinkedChangeDecision, RunConclusion};
 use emend_lib::store::settings::{
     self as settings_store, Settings, SettingsObserver, SettingsPatch, SettingsService,
@@ -85,6 +86,8 @@ struct SaveArgs {
     #[serde(default = "normalize_on_by_default")]
     normalize_line_endings: bool,
     base_revision: Option<String>,
+    #[serde(default)]
+    change_decisions: BufferDecisions,
 }
 
 fn normalize_on_by_default() -> bool {
@@ -100,6 +103,8 @@ struct SaveAsArgs {
     content: String,
     #[serde(default = "normalize_on_by_default")]
     normalize_line_endings: bool,
+    #[serde(default)]
+    change_decisions: BufferDecisions,
 }
 
 #[derive(Deserialize)]
@@ -206,6 +211,8 @@ struct LandAdoptionArgs {
     root: String,
     adoption_id: String,
     content: String,
+    #[serde(default)]
+    change_decisions: BufferDecisions,
 }
 
 #[derive(Deserialize)]
@@ -2155,23 +2162,25 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
             Ok::<Option<AnchorPosition>, CommandError>(resolve_anchor(a.content, a.anchor))
         }),
         "/save_document" => run(body, |a: SaveArgs| {
-            save_document_over_on(
+            save_document_deciding_on(
                 session,
                 a.root,
                 a.path,
                 a.content,
                 a.normalize_line_endings,
                 a.base_revision,
+                &a.change_decisions,
             )
         }),
         "/save_document_as" => run(body, |a: SaveAsArgs| {
-            save_document_as_on(
+            save_document_as_deciding_on(
                 session,
                 a.root,
                 a.from_path,
                 a.to_path,
                 a.content,
                 a.normalize_line_endings,
+                &a.change_decisions,
             )
         }),
         "/begin_tab_session" => run(body, |a: BeginTabSessionArgs| {
@@ -2215,7 +2224,14 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
             )
         }),
         "/land_adoption" => run(body, |a: LandAdoptionArgs| {
-            land_adoption_on(adoptions, session, a.root, a.adoption_id, a.content)
+            land_adoption_deciding_on(
+                adoptions,
+                session,
+                a.root,
+                a.adoption_id,
+                a.content,
+                &a.change_decisions,
+            )
         }),
         "/commit_adoption" => run(body, |a: CommitAdoptionArgs| {
             commit_adoption_on(adoptions, a.root, a.adoption_id, a.landed_revision)

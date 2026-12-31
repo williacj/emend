@@ -855,6 +855,23 @@ impl SidecarStore {
         Ok(changes::fold(records))
     }
 
+    /// Sets the stored `outcome` of each named record, moving its `updated_at` forward (TD-4's
+    /// last-write-wins tie-break). An id with no record is skipped.
+    pub fn write_change_outcomes(
+        &self,
+        id: Uuid,
+        outcomes: &std::collections::BTreeMap<String, Option<Option<changes::Outcome>>>,
+    ) -> Result<(), SidecarError> {
+        let mut fold = self.fold_changes(id)?;
+        for (change_id, outcome) in outcomes {
+            if let Some(record) = fold.changes.get_mut(change_id) {
+                record.outcome = *outcome;
+                record.updated_at = changes::now_millis().max(record.updated_at + 1);
+            }
+        }
+        self.write_changes(id, &fold)
+    }
+
     fn write_changes(&self, id: Uuid, fold: &changes::Fold) -> Result<(), SidecarError> {
         atomic::write_json(&self.changes_file(id), &fold.changes)?;
         Ok(())
@@ -1315,6 +1332,7 @@ mod identity_tests {
             group: None,
             change_set: None,
             note: None,
+            outcome: None,
         }
     }
 }
@@ -1597,6 +1615,7 @@ mod change_append_fold_tests {
             group: None,
             change_set: None,
             note: note.map(str::to_string),
+            outcome: None,
         }
     }
 

@@ -783,6 +783,7 @@ impl Watchdog {
                 group: None,
                 change_set: Some(change_set_id.clone()),
                 note: None,
+                outcome: None,
             });
             delivered.push(DeliveredChange {
                 change_id: id.clone(),

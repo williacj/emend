@@ -2,9 +2,12 @@
 // ABOUTME: change ID (author, type, timestamps, group, change-set, note), plus its deterministic fold.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
+use textops::critic::{parse, Markup, MarkupKind};
 use textops::Anchor;
+
+use super::comments::LinkedChangeDecision;
 
 /// Bumped whenever the on-wire record shape changes (TD-4: "every file carries
 /// `schema_version`"). Matches `store::comments::SCHEMA_VERSION`'s role: reader-side
@@ -41,6 +44,16 @@ pub enum ChangeType {
     Insertion,
     Deletion,
     Substitution,
+}
+
+impl ChangeType {
+    fn of(kind: &MarkupKind) -> ChangeType {
+        match kind {
+            MarkupKind::Insertion { .. } => ChangeType::Insertion,
+            MarkupKind::Deletion { .. } => ChangeType::Deletion,
+            MarkupKind::Substitution { .. } => ChangeType::Substitution,
+        }
+    }
 }
 
 impl From<textops::MarkerKind> for ChangeType {
@@ -92,6 +105,231 @@ pub struct ChangeRecord {
     pub change_set: Option<String>,
     /// The edit's optional note (§3.2 `edits[{range, replacement, note?}]`).
     pub note: Option<String>,
+    /// The author's decision, written only as part of saving the document (TD-1 amendment #92
+    /// (4)). `None` is an absent field, meaning no save has touched the record, and `Some(None)`
+    /// is a stored `null`.
+    #[serde(
+        default,
+        deserialize_with = "stored_outcome",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub outcome: Option<Option<Outcome>>,
+}
+
+impl ChangeRecord {
+    /// The recorded decision, if a save has recorded one.
+    pub fn decided(&self) -> Option<Outcome> {
+        self.outcome.flatten()
+    }
+}
+
+/// A decided change's recorded outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Accepted,
+    Rejected,
+}
+
+impl From<LinkedChangeDecision> for Outcome {
+    fn from(decision: LinkedChangeDecision) -> Outcome {
+        match decision {
+            LinkedChangeDecision::Accept => Outcome::Accepted,
+            LinkedChangeDecision::Reject => Outcome::Rejected,
+        }
+    }
+}
+
+/// Keeps a stored `null` apart from an absent field.
+fn stored_outcome<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<Outcome>>, D::Error> {
+    Option::<Outcome>::deserialize(deserializer).map(Some)
+}
+
+/// Join `markups` to `records` marker-by-marker, returning the record index each marker matched
+/// (`None` = unmatched, therefore unrecorded). Two conservative stages, and only two (TD-16
+/// ruling 3):
+///
+/// 1. **Exact** — the record's anchor offset *and* its captured snapshot both name this marker.
+///    The undrifted case: free, and total for a document nobody has edited since delivery.
+/// 2. **Unique snapshot** — the record's snapshot occurs exactly once in the live text, and that
+///    occurrence is exactly a marker's span (D17's exact-hit stage). This is what survives the
+///    user typing elsewhere in the document.
+///
+/// Anything else is left unmatched. The join never fuzzy-guesses and never resolves a contest:
+/// two records naming one marker, or one snapshot occurring twice, leaves the marker unrecorded.
+/// That refusal removes ambiguous candidate selection as a mis-join mechanism. It does not make an
+/// absolute claim across coordinate spaces: CRLF disk anchors currently fail to join against CM6's
+/// LF-only reopen text and deliberately degrade to unrecorded until #447 reconciles those spaces.
+// @anchor:change-record-exact-match-stage
+pub fn join(content: &str, markups: &[Markup], records: &[&ChangeRecord]) -> Vec<Option<usize>> {
+    let mut matched: Vec<Option<usize>> = vec![None; markups.len()];
+    let mut consumed = vec![false; records.len()];
+
+    // Stage 1: exact. Records indexed by anchor offset so this stays linear in the common case.
+    let mut by_offset: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (index, record) in records.iter().enumerate() {
+        by_offset
+            .entry(record.anchor.offset)
+            .or_default()
+            .push(index);
+    }
+    for (i, markup) in markups.iter().enumerate() {
+        let text = &content[markup.full.clone()];
+        let mut hits = by_offset
+            .get(&markup.full.start)
+            .into_iter()
+            .flatten()
+            .filter(|&&index| records[index].anchor.text_snapshot == text);
+        let (Some(&index), None) = (hits.next(), hits.next()) else {
+            continue;
+        };
+        matched[i] = Some(index);
+        consumed[index] = true;
+    }
+
+    // Stage 2: unique snapshot. Claims are collected before any is honored, so a marker two
+    // records both resolve to is dropped rather than awarded to whichever was seen first.
+    let marker_at: HashMap<usize, usize> = markups
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.full.start, i))
+        .collect();
+    let mut claims: Vec<Claim> = vec![Claim::Free; markups.len()];
+    for (index, record) in records.iter().enumerate() {
+        if consumed[index] {
+            continue;
+        }
+        let snapshot = record.anchor.text_snapshot.as_str();
+        if snapshot.is_empty() {
+            continue;
+        }
+        let mut occurrences = content.match_indices(snapshot);
+        let (Some((at, _)), None) = (occurrences.next(), occurrences.next()) else {
+            continue;
+        };
+        // The single occurrence must *be* a marker, span for span — a snapshot that merely sits
+        // inside one, or straddles it, names no change.
+        let Some(&i) = marker_at.get(&at) else {
+            continue;
+        };
+        if markups[i].full.end != at + snapshot.len() || matched[i].is_some() {
+            continue;
+        }
+        claims[i] = match claims[i] {
+            Claim::Free => Claim::One(index),
+            _ => Claim::Contested,
+        };
+    }
+    // Only a settled single claim is honored — writing every element back here would erase the
+    // matches stage 1 already made.
+    for (i, claim) in claims.into_iter().enumerate() {
+        if let Claim::One(index) = claim {
+            matched[i] = Some(index);
+        }
+    }
+
+    matched
+}
+
+/// How many unconsumed records resolved to one marker in the join's second stage. `Contested` is
+/// terminal — a marker two records both name stays unrecorded, never awarded to either.
+#[derive(Clone, Copy)]
+enum Claim {
+    Free,
+    One(usize),
+    Contested,
+}
+
+/// What the marker-to-record join says about one document's text.
+struct Liveness<'a> {
+    /// Ids of the records whose marker is in the text.
+    live: BTreeSet<&'a str>,
+    /// The kinds of the markers no record joined.
+    unclaimed: Vec<ChangeType>,
+}
+
+/// [`join`] in two passes: the `preferred` records first, then the others over the markers left.
+/// A decided record therefore never contests a marker with an undecided one that shares its text.
+fn liveness<'a>(
+    content: &str,
+    records: &[&'a ChangeRecord],
+    preferred: impl Fn(&ChangeRecord) -> bool,
+) -> Liveness<'a> {
+    let mut markups = parse(content);
+    let mut live = BTreeSet::new();
+    let (first, second): (Vec<&ChangeRecord>, Vec<&ChangeRecord>) = records
+        .iter()
+        .copied()
+        .partition(|record| preferred(record));
+    for pass in [first, second] {
+        let matched = join(content, &markups, &pass);
+        live.extend(
+            matched
+                .iter()
+                .flatten()
+                .map(|&index| pass[index].id.as_str()),
+        );
+        markups = markups
+            .into_iter()
+            .zip(matched)
+            .filter_map(|(markup, index)| index.is_none().then_some(markup))
+            .collect();
+    }
+    Liveness {
+        live,
+        unclaimed: markups.iter().map(|m| ChangeType::of(&m.kind)).collect(),
+    }
+}
+
+/// The ids of the records still pending in `content`, the saved text of their document.
+///
+/// A record whose marker joins is pending whatever it says, because the file is the source of
+/// truth (TD-2). One that joins no marker is pending only while it has no recorded outcome and the
+/// text holds a marker of its kind that no record claimed: the join can miss a marker that is
+/// still there (identical twins, an edit inside the change), but a change with no marker left to
+/// be has been decided.
+pub fn pending_ids(content: &str, records: &[&ChangeRecord]) -> BTreeSet<String> {
+    let state = liveness(content, records, |record| record.decided().is_none());
+    records
+        .iter()
+        .filter(|record| {
+            state.live.contains(record.id.as_str())
+                || (record.decided().is_none() && state.unclaimed.contains(&record.kind))
+        })
+        .map(|record| record.id.clone())
+        .collect()
+}
+
+/// What the editor's buffer holds for each change it knows: `None` while the change is undecided
+/// there, else the author's decision.
+pub type BufferDecisions = BTreeMap<String, Option<LinkedChangeDecision>>;
+
+/// The `outcome` that saving `content` implies for each record (TD-1 amendment #92 (4)), where
+/// `None` is a stored `null`. A record left out keeps its stored value: its marker was already
+/// gone and this buffer never decided it.
+pub fn implied_outcomes(
+    content: &str,
+    records: &[&ChangeRecord],
+    decisions: &BufferDecisions,
+) -> BTreeMap<String, Option<Outcome>> {
+    let state = liveness(content, records, |record| match decisions.get(&record.id) {
+        Some(decision) => decision.is_none(),
+        None => record.decided().is_none(),
+    });
+    records
+        .iter()
+        .filter_map(|record| {
+            let held = decisions.get(&record.id).copied();
+            let implied = if held == Some(None) || state.live.contains(record.id.as_str()) {
+                None
+            } else {
+                Some(Outcome::from(held??))
+            };
+            Some((record.id.clone(), implied))
+        })
+        .collect()
 }
 
 /// The deterministic reduction of observed `ChangeRecord`s to the current
@@ -173,6 +411,7 @@ mod schema_tests {
             group: Some("g1".to_string()),
             change_set: Some("cs1".to_string()),
             note: Some("tightened the verb".to_string()),
+            outcome: None,
         }
     }
 
@@ -253,6 +492,7 @@ mod conformance_tests {
             group: Some("g1".to_string()),
             change_set: Some("cs1".to_string()),
             note: Some("tightened the verb".to_string()),
+            outcome: None,
         }
     }
 
@@ -268,6 +508,23 @@ mod conformance_tests {
             ChangeType::Substitution,
         ] {
             assert!(valid(&record(kind)));
+        }
+    }
+
+    #[test]
+    fn every_stored_outcome_conforms_to_the_schema_and_keeps_null_apart_from_absent() {
+        for outcome in [
+            None,
+            Some(None),
+            Some(Some(Outcome::Accepted)),
+            Some(Some(Outcome::Rejected)),
+        ] {
+            let mut rec = record(ChangeType::Insertion);
+            rec.outcome = outcome;
+            assert!(valid(&rec));
+            let json = serde_json::to_string(&rec).unwrap();
+            let back: ChangeRecord = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.outcome, outcome);
         }
     }
 
@@ -321,6 +578,7 @@ mod fold_tests {
             group: None,
             change_set: None,
             note: None,
+            outcome: None,
         }
     }
 
@@ -433,6 +691,7 @@ mod fold_properties {
                 group: None,
                 change_set: None,
                 note: None,
+                outcome: None,
             })
             .collect()
     }

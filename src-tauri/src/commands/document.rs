@@ -1,17 +1,21 @@
 // ABOUTME: Document load/save/Recreate IPC — thin commands over textops and project-files authority.
 // ABOUTME: Preserves source-as-model text and acquires TD-18 confinement before Recreate buffer access.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::State;
+use uuid::Uuid;
 
 use textops::{Anchor, Document, Revision, Utf16Offsets};
 
 use crate::store::atomic;
+use crate::store::changes::{implied_outcomes, BufferDecisions, ChangeRecord, Outcome};
+use crate::store::service::{SidecarError, SidecarStore};
 use crate::{
     agent::{project::SharedOpenProject, watchdog::Watchdog},
     project_files::{ProjectFiles, RecreateCapability, RecreateCapabilityStatus, RecreateOutcome},
@@ -64,6 +68,12 @@ impl From<ConfineError> for CommandError {
 
 impl From<std::io::Error> for CommandError {
     fn from(e: std::io::Error) -> Self {
+        CommandError::Io(e.to_string())
+    }
+}
+
+impl From<SidecarError> for CommandError {
+    fn from(e: SidecarError) -> Self {
         CommandError::Io(e.to_string())
     }
 }
@@ -191,6 +201,111 @@ fn require_no_unseen_delivery(
     Ok(())
 }
 
+/// The bytes a save of `content` puts on disk.
+fn as_written(content: &str, normalize_line_endings: bool) -> Cow<'_, str> {
+    if normalize_line_endings {
+        textops::normalize_line_endings(content)
+    } else {
+        Cow::Borrowed(content)
+    }
+}
+
+/// The sidecar identity of the document at `path`, if it has one.
+fn sidecar_doc_id(root: &str, path: &str) -> Option<Uuid> {
+    let root = Path::new(root);
+    let key = identity_relative(root, &confine(root, path).ok()?).ok()?;
+    SidecarStore::new(root).doc_id_for_path(&key).ok().flatten()
+}
+
+/// Publishes `content` through `publish`, recording on `doc_id`'s change records what that content
+/// and the buffer's `decisions` imply (TD-1 amendment #92 (4)). The caller holds TD-7's
+/// write-hold throughout, so no delivery can add a record in between.
+pub(crate) fn publish_recording_decisions<T, E>(
+    root: &Path,
+    doc_id: Option<Uuid>,
+    content: &str,
+    decisions: &BufferDecisions,
+    publish: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E>
+where
+    E: From<SidecarError>,
+{
+    let store = SidecarStore::new(root);
+    // Records that cannot be read cost the outcome, never the save.
+    let records = doc_id.and_then(|id| match store.fold_changes(id) {
+        Ok(fold) => Some((id, fold.changes)),
+        Err(error) => {
+            eprintln!("emend: could not read change records for {id}: {error}");
+            None
+        }
+    });
+    let Some((id, records)) = records else {
+        return publish();
+    };
+    publish_in_outcome_order(
+        &records,
+        content,
+        decisions,
+        |outcomes| store.write_change_outcomes(id, outcomes),
+        publish,
+    )
+}
+
+type StoredOutcomes = BTreeMap<String, Option<Option<Outcome>>>;
+
+/// The order that keeps a stored decision from ever describing a document other than the one on
+/// disk: (a) `null` to every record whose value this save changes, (b) the document, (c) each
+/// implied decision. A failure at a or b fails the save and puts the earlier values back; one at c
+/// leaves `null`, because the document is already published.
+fn publish_in_outcome_order<T, E>(
+    records: &BTreeMap<String, ChangeRecord>,
+    content: &str,
+    decisions: &BufferDecisions,
+    mut write: impl FnMut(&StoredOutcomes) -> Result<(), SidecarError>,
+    publish: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E>
+where
+    E: From<SidecarError>,
+{
+    let (mut cleared, mut prior, mut decided) = (
+        StoredOutcomes::new(),
+        StoredOutcomes::new(),
+        StoredOutcomes::new(),
+    );
+    let held: Vec<&ChangeRecord> = records.values().collect();
+    for (change_id, implied) in implied_outcomes(content, &held, decisions) {
+        let stored = records[&change_id].outcome;
+        if stored == Some(implied) {
+            continue;
+        }
+        cleared.insert(change_id.clone(), Some(None));
+        prior.insert(change_id.clone(), stored);
+        if implied.is_some() {
+            decided.insert(change_id, Some(implied));
+        }
+    }
+    if cleared.is_empty() {
+        return publish();
+    }
+
+    let published = write(&cleared).map_err(E::from).and_then(|()| publish());
+    match published {
+        Ok(value) => {
+            if !decided.is_empty() {
+                if let Err(error) = write(&decided) {
+                    eprintln!("emend: saved, but could not record change decisions: {error}");
+                }
+            }
+            Ok(value)
+        }
+        Err(error) => {
+            // Best effort: a record this misses keeps `null`, never a wrong decision.
+            let _ = write(&prior);
+            Err(error)
+        }
+    }
+}
+
 /// Takes the set TD-7's write-hold guards, so the caller necessarily holds it and no delivery can
 /// land between the check and the rename.
 fn write_document_to(
@@ -201,11 +316,7 @@ fn write_document_to(
     delivered: &BTreeSet<String>,
 ) -> Result<String, CommandError> {
     let doc = Document::new(content);
-    let to_write = if normalize_line_endings {
-        textops::normalize_line_endings(doc.text()).into_owned()
-    } else {
-        doc.text().to_string()
-    };
+    let to_write = as_written(doc.text(), normalize_line_endings).into_owned();
     if let Some(base_revision) = base_revision {
         require_no_unseen_delivery(confined, base_revision, &to_write, delivered)?;
     }
@@ -260,15 +371,47 @@ pub fn save_document_over_on(
     normalize_line_endings: bool,
     base_revision: Option<String>,
 ) -> Result<String, CommandError> {
-    let delivered = atomic::hold_document_writes();
-    save_held_document_on(
-        &delivered,
+    save_document_deciding_on(
         session,
         root,
         path,
         content,
         normalize_line_endings,
         base_revision,
+        &BufferDecisions::new(),
+    )
+}
+
+/// [`save_document_over_on`] with what the editor's buffer holds for each tracked change, so the
+/// save records which ones the author decided.
+pub fn save_document_deciding_on(
+    session: &SharedOpenProject,
+    root: String,
+    path: String,
+    content: String,
+    normalize_line_endings: bool,
+    base_revision: Option<String>,
+    decisions: &BufferDecisions,
+) -> Result<String, CommandError> {
+    let delivered = atomic::hold_document_writes();
+    let doc_id = sidecar_doc_id(&root, &path);
+    let written = as_written(&content, normalize_line_endings).into_owned();
+    publish_recording_decisions(
+        Path::new(&root.clone()),
+        doc_id,
+        &written,
+        decisions,
+        || {
+            save_held_document_on(
+                &delivered,
+                session,
+                root,
+                path,
+                content,
+                normalize_line_endings,
+                base_revision,
+            )
+        },
     )
 }
 
@@ -325,14 +468,16 @@ pub fn save_document(
     content: String,
     normalize_line_endings: bool,
     base_revision: Option<String>,
+    change_decisions: Option<BufferDecisions>,
 ) -> Result<String, CommandError> {
-    save_document_over_on(
+    save_document_deciding_on(
         &session,
         root,
         path,
         content,
         normalize_line_endings,
         base_revision,
+        &change_decisions.unwrap_or_default(),
     )
 }
 
@@ -357,6 +502,28 @@ pub fn save_document_as_on(
     content: String,
     normalize_line_endings: bool,
 ) -> Result<String, CommandError> {
+    save_document_as_deciding_on(
+        session,
+        root,
+        from_path,
+        to_path,
+        content,
+        normalize_line_endings,
+        &BufferDecisions::new(),
+    )
+}
+
+/// [`save_document_as_on`] with the buffer's decisions, recorded on the history once it has
+/// reached `to_path`.
+pub fn save_document_as_deciding_on(
+    session: &SharedOpenProject,
+    root: String,
+    from_path: String,
+    to_path: String,
+    content: String,
+    normalize_line_endings: bool,
+    decisions: &BufferDecisions,
+) -> Result<String, CommandError> {
     // Both spellings resolved the way sidecar identity is actually minted — the filesystem's own
     // spelling, not the caller's (`path_confine::identity_relative`, PR #502 review) — so a
     // document whose tab reached here spelled otherwise (`./notes.md`, a symlinked ancestor, a
@@ -377,7 +544,16 @@ pub fn save_document_as_on(
                 .map_err(CommandError::History)?;
         }
     }
-    match save_document_on(session, root, to_path, content, normalize_line_endings) {
+    let saved = save_document_deciding_on(
+        session,
+        root,
+        to_path,
+        content,
+        normalize_line_endings,
+        None,
+        decisions,
+    );
+    match saved {
         Ok(revision) => Ok(revision),
         Err(error) => {
             if from != to {
@@ -404,16 +580,18 @@ pub async fn save_document_as(
     to_path: String,
     content: String,
     normalize_line_endings: bool,
+    change_decisions: Option<BufferDecisions>,
 ) -> Result<String, CommandError> {
     let session = Arc::clone(session.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        save_document_as_on(
+        save_document_as_deciding_on(
             &session,
             root,
             from_path,
             to_path,
             content,
             normalize_line_endings,
+            &change_decisions.unwrap_or_default(),
         )
     })
     .await
@@ -603,6 +781,86 @@ mod tests {
     use tempfile::TempDir;
 
     const WITH_FRONTMATTER: &str = "---\ntitle: Test\ntags: [a, b]\n---\n\n# Body\n\nSome text.\n";
+
+    /// Accepts a change whose record stores `rejected`, failing the outcome write numbered
+    /// `failing_write` and, if asked, the document write. Returns the save's result, the values
+    /// written in order, and whether the document write was attempted.
+    fn accept_with_failures(
+        failing_write: Option<usize>,
+        publish_fails: bool,
+    ) -> (Result<(), CommandError>, Vec<Option<Option<Outcome>>>, bool) {
+        let record = ChangeRecord {
+            schema_version: 1,
+            id: "chg-1".to_string(),
+            kind: crate::store::changes::ChangeType::Insertion,
+            author: "agent".to_string(),
+            anchor: Anchor::new(&Document::new("{++a++}".to_string()), 0, 7),
+            created_at: 1,
+            updated_at: 1,
+            group: None,
+            change_set: None,
+            note: None,
+            outcome: Some(Some(Outcome::Rejected)),
+        };
+        let records = BTreeMap::from([(record.id.clone(), record)]);
+        let decisions = BufferDecisions::from([(
+            "chg-1".to_string(),
+            Some(crate::store::comments::LinkedChangeDecision::Accept),
+        )]);
+        let mut written = Vec::new();
+        let mut attempts = 0;
+        let mut published = false;
+        let result = publish_in_outcome_order(
+            &records,
+            "a",
+            &decisions,
+            |outcomes| {
+                attempts += 1;
+                if failing_write == Some(attempts) {
+                    return Err(SidecarError::Io(std::io::Error::other("injected")));
+                }
+                written.push(outcomes["chg-1"]);
+                Ok(())
+            },
+            || {
+                published = true;
+                if publish_fails {
+                    Err(CommandError::Io("injected".to_string()))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        (result, written, published)
+    }
+
+    #[test]
+    fn a_save_clears_the_outcome_before_the_document_and_records_it_after() {
+        let (result, written, published) = accept_with_failures(None, false);
+        assert!(result.is_ok() && published);
+        assert_eq!(written, [Some(None), Some(Some(Outcome::Accepted))]);
+    }
+
+    #[test]
+    fn a_save_whose_outcome_cannot_be_cleared_does_not_write_the_document() {
+        let (result, written, published) = accept_with_failures(Some(1), false);
+        assert!(result.is_err() && !published);
+        assert_eq!(written, [Some(Some(Outcome::Rejected))]);
+    }
+
+    #[test]
+    fn a_save_whose_document_write_fails_restores_the_earlier_outcome() {
+        let (result, written, _) = accept_with_failures(None, true);
+        assert!(result.is_err());
+        assert_eq!(written, [Some(None), Some(Some(Outcome::Rejected))]);
+    }
+
+    #[test]
+    fn a_save_whose_outcome_cannot_be_recorded_still_succeeds_and_leaves_null() {
+        let (result, written, published) = accept_with_failures(Some(2), false);
+        assert!(result.is_ok() && published);
+        assert_eq!(written, [Some(None)]);
+    }
 
     fn root_of(dir: &TempDir) -> String {
         dir.path().to_string_lossy().into_owned()

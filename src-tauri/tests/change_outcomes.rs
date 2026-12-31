@@ -1,0 +1,206 @@
+// ABOUTME: A save records the author's accept and reject decisions on the change records (TD-1
+// ABOUTME: amendment #92 (4)), and `get_document_state` leaves decided changes out of its list.
+
+use emend_lib::agent::project::ProjectObservers;
+use emend_lib::agent::state::McpContext;
+use emend_lib::commands::document::{
+    save_document_as_deciding_on, save_document_deciding_on, CommandError,
+};
+use emend_lib::commands::project::{new_session, open_project_on};
+use emend_lib::store::changes::{BufferDecisions, Outcome};
+use emend_lib::store::comments::LinkedChangeDecision::{self, Accept, Reject};
+use emend_lib::store::service::SidecarStore;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+const DOC: &str = "draft.md";
+const MARKER: &str = "{~~cat~>dog~~}";
+
+/// Two substitutions with the same old and new text, and their record ids in document order.
+fn twins() -> (TempDir, String, [String; 2]) {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join(DOC), "cat and cat\n").unwrap();
+    let context = McpContext::new(dir.path(), vec![DOC.to_string()]);
+    let revision = context.get_document_state(DOC).unwrap()["revision"].clone();
+    context
+        .propose_changes(&json!({
+            "doc": DOC,
+            "revision": revision,
+            "edits": [
+                { "range": { "offset": 0, "length": 3 }, "replacement": "dog" },
+                { "range": { "offset": 8, "length": 3 }, "replacement": "dog" }
+            ],
+            "summary": "twice"
+        }))
+        .unwrap();
+    let mut listed = pending(&dir);
+    listed.sort_by_key(|change| change["anchor"]["offset"].as_u64());
+    let ids = [0, 1].map(|index: usize| listed[index]["id"].as_str().unwrap().to_string());
+    let content = std::fs::read_to_string(dir.path().join(DOC)).unwrap();
+    assert_eq!(content, format!("{MARKER} and {MARKER}\n"));
+    (dir, content, ids)
+}
+
+/// A fresh context each time, as after an app restart.
+fn pending_at(dir: &TempDir, path: &str) -> Vec<Value> {
+    let state = McpContext::new(dir.path(), vec![])
+        .get_document_state(path)
+        .unwrap();
+    state["pending_changes"].as_array().unwrap().clone()
+}
+
+fn pending(dir: &TempDir) -> Vec<Value> {
+    pending_at(dir, DOC)
+}
+
+fn pending_ids(dir: &TempDir) -> Vec<String> {
+    pending(dir)
+        .iter()
+        .map(|change| change["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn buffer(held: &[(&String, Option<LinkedChangeDecision>)]) -> BufferDecisions {
+    held.iter()
+        .map(|(id, decision)| ((*id).clone(), *decision))
+        .collect()
+}
+
+fn save(dir: &TempDir, content: &str, decisions: &BufferDecisions) -> Result<String, CommandError> {
+    let root = dir.path().to_string_lossy().into_owned();
+    save_document_deciding_on(
+        &new_session(),
+        root,
+        DOC.to_string(),
+        content.to_string(),
+        true,
+        None,
+        decisions,
+    )
+}
+
+fn stored(dir: &TempDir, path: &str, change_id: &str) -> Option<Option<Outcome>> {
+    let store = SidecarStore::new(dir.path());
+    let id = store.doc_id_for_path(path).unwrap().unwrap();
+    store.fold_changes(id).unwrap().changes[change_id].outcome
+}
+
+#[test]
+fn deciding_either_of_two_identical_changes_leaves_the_other_listed() {
+    for decided in [0, 1] {
+        for (decision, text) in [(Accept, "dog"), (Reject, "cat")] {
+            let (dir, content, ids) = twins();
+            let other = 1 - decided;
+            let at = content.match_indices(MARKER).nth(decided).unwrap().0;
+            let mut saved = content.clone();
+            saved.replace_range(at..at + MARKER.len(), text);
+            // Text typed above moves both markers off their recorded offsets.
+            let saved = format!("A new first line.\n{saved}");
+
+            save(
+                &dir,
+                &saved,
+                &buffer(&[(&ids[decided], Some(decision)), (&ids[other], None)]),
+            )
+            .unwrap();
+
+            assert_eq!(pending_ids(&dir), [ids[other].clone()]);
+            assert_eq!(
+                stored(&dir, DOC, &ids[decided]),
+                Some(Some(decision.into()))
+            );
+            assert_eq!(stored(&dir, DOC, &ids[other]), Some(None));
+        }
+    }
+}
+
+#[test]
+fn an_undone_decision_is_listed_again_once_saved_and_can_be_decided_the_other_way() {
+    let (dir, content, ids) = twins();
+    let accepted = content.replacen(MARKER, "dog", 1);
+    save(
+        &dir,
+        &accepted,
+        &buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)]),
+    )
+    .unwrap();
+    // The buffer has undone the accept, but nothing is saved yet: the file still decides.
+    assert_eq!(pending_ids(&dir), [ids[1].clone()]);
+
+    let undone = format!("A new first line.\n{content}");
+    save(&dir, &undone, &buffer(&[(&ids[0], None), (&ids[1], None)])).unwrap();
+    assert_eq!(pending(&dir).len(), 2);
+    assert_eq!(stored(&dir, DOC, &ids[0]), Some(None));
+
+    let rejected = undone.replacen(MARKER, "cat", 1);
+    save(
+        &dir,
+        &rejected,
+        &buffer(&[(&ids[0], Some(Reject)), (&ids[1], None)]),
+    )
+    .unwrap();
+    assert_eq!(pending_ids(&dir), [ids[1].clone()]);
+    assert_eq!(stored(&dir, DOC, &ids[0]), Some(Some(Outcome::Rejected)));
+}
+
+#[test]
+fn a_later_save_that_does_not_know_a_decision_keeps_it() {
+    let (dir, content, ids) = twins();
+    let accepted = content.replacen(MARKER, "dog", 1);
+    save(
+        &dir,
+        &accepted,
+        &buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)]),
+    )
+    .unwrap();
+
+    save(&dir, &format!("More.\n{accepted}"), &BufferDecisions::new()).unwrap();
+
+    assert_eq!(pending_ids(&dir), [ids[1].clone()]);
+    assert_eq!(stored(&dir, DOC, &ids[0]), Some(Some(Outcome::Accepted)));
+}
+
+#[test]
+fn a_refused_save_records_no_decision() {
+    let (dir, content, ids) = twins();
+    // A directory in the document's place makes the document write itself fail.
+    std::fs::remove_file(dir.path().join(DOC)).unwrap();
+    std::fs::create_dir(dir.path().join(DOC)).unwrap();
+
+    let refused = save(
+        &dir,
+        &content.replacen(MARKER, "dog", 1),
+        &buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)]),
+    );
+
+    assert!(refused.is_err());
+    assert_eq!(stored(&dir, DOC, &ids[0]), None);
+    assert_eq!(stored(&dir, DOC, &ids[1]), None);
+}
+
+#[test]
+fn save_as_records_decisions_on_the_history_at_its_new_path() {
+    let (dir, content, ids) = twins();
+    let root = dir.path().to_string_lossy().into_owned();
+    let session = new_session();
+    open_project_on(&session, root.clone(), ProjectObservers::default()).unwrap();
+
+    save_document_as_deciding_on(
+        &session,
+        root,
+        DOC.to_string(),
+        "renamed.md".to_string(),
+        content.replacen(MARKER, "dog", 1),
+        true,
+        &buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)]),
+    )
+    .unwrap();
+
+    let listed = pending_at(&dir, "renamed.md");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], ids[1].as_str());
+    assert_eq!(
+        stored(&dir, "renamed.md", &ids[0]),
+        Some(Some(Outcome::Accepted))
+    );
+}

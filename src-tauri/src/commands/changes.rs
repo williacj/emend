@@ -21,7 +21,7 @@
 //! converted to UTF-16 units before it crosses the boundary. This command also joins
 //! the parse to the document's attribution records; it never serializes text.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
@@ -30,7 +30,7 @@ use textops::critic::{parse, Markup, MarkupKind};
 use textops::{Revision, Utf16Offsets};
 use uuid::Uuid;
 
-use crate::store::changes::ChangeRecord;
+use crate::store::changes::{join, ChangeRecord};
 use crate::store::service::SidecarStore;
 
 use super::document::CommandError;
@@ -300,7 +300,7 @@ fn identities(
     if markups.is_empty() {
         return Vec::new();
     }
-    let joined = join(content, markups, records);
+    let joined = join(content, markups, &records.iter().collect::<Vec<_>>());
     let generation = Revision::of(content);
     // No document named means nothing to scope the synthetic *to* beyond the content itself —
     // an empty segment, never an invented document name.
@@ -352,101 +352,6 @@ fn records_for(doc: &DocRef) -> Vec<ChangeRecord> {
         return Vec::new();
     };
     fold.changes.into_values().collect()
-}
-
-/// Join `markups` to `records` marker-by-marker, returning the record index each marker matched
-/// (`None` = unmatched, therefore unrecorded). Two conservative stages, and only two (TD-16
-/// ruling 3):
-///
-/// 1. **Exact** — the record's anchor offset *and* its captured snapshot both name this marker.
-///    The undrifted case: free, and total for a document nobody has edited since delivery.
-/// 2. **Unique snapshot** — the record's snapshot occurs exactly once in the live text, and that
-///    occurrence is exactly a marker's span (D17's exact-hit stage). This is what survives the
-///    user typing elsewhere in the document.
-///
-/// Anything else is left unmatched. The join never fuzzy-guesses and never resolves a contest:
-/// two records naming one marker, or one snapshot occurring twice, leaves the marker unrecorded.
-/// That refusal removes ambiguous candidate selection as a mis-join mechanism. It does not make an
-/// absolute claim across coordinate spaces: CRLF disk anchors currently fail to join against CM6's
-/// LF-only reopen text and deliberately degrade to unrecorded until #447 reconciles those spaces.
-// @anchor:change-record-exact-match-stage
-fn join(content: &str, markups: &[Markup], records: &[ChangeRecord]) -> Vec<Option<usize>> {
-    let mut matched: Vec<Option<usize>> = vec![None; markups.len()];
-    let mut consumed = vec![false; records.len()];
-
-    // Stage 1: exact. Records indexed by anchor offset so this stays linear in the common case.
-    let mut by_offset: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (index, record) in records.iter().enumerate() {
-        by_offset
-            .entry(record.anchor.offset)
-            .or_default()
-            .push(index);
-    }
-    for (i, markup) in markups.iter().enumerate() {
-        let text = &content[markup.full.clone()];
-        let mut hits = by_offset
-            .get(&markup.full.start)
-            .into_iter()
-            .flatten()
-            .filter(|&&index| records[index].anchor.text_snapshot == text);
-        let (Some(&index), None) = (hits.next(), hits.next()) else {
-            continue;
-        };
-        matched[i] = Some(index);
-        consumed[index] = true;
-    }
-
-    // Stage 2: unique snapshot. Claims are collected before any is honored, so a marker two
-    // records both resolve to is dropped rather than awarded to whichever was seen first.
-    let marker_at: HashMap<usize, usize> = markups
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.full.start, i))
-        .collect();
-    let mut claims: Vec<Claim> = vec![Claim::Free; markups.len()];
-    for (index, record) in records.iter().enumerate() {
-        if consumed[index] {
-            continue;
-        }
-        let snapshot = record.anchor.text_snapshot.as_str();
-        if snapshot.is_empty() {
-            continue;
-        }
-        let mut occurrences = content.match_indices(snapshot);
-        let (Some((at, _)), None) = (occurrences.next(), occurrences.next()) else {
-            continue;
-        };
-        // The single occurrence must *be* a marker, span for span — a snapshot that merely sits
-        // inside one, or straddles it, names no change.
-        let Some(&i) = marker_at.get(&at) else {
-            continue;
-        };
-        if markups[i].full.end != at + snapshot.len() || matched[i].is_some() {
-            continue;
-        }
-        claims[i] = match claims[i] {
-            Claim::Free => Claim::One(index),
-            _ => Claim::Contested,
-        };
-    }
-    // Only a settled single claim is honored — writing every element back here would erase the
-    // matches stage 1 already made.
-    for (i, claim) in claims.into_iter().enumerate() {
-        if let Claim::One(index) = claim {
-            matched[i] = Some(index);
-        }
-    }
-
-    matched
-}
-
-/// How many unconsumed records resolved to one marker in the join's second stage. `Contested` is
-/// terminal — a marker two records both name stays unrecorded, never awarded to either.
-#[derive(Clone, Copy)]
-enum Claim {
-    Free,
-    One(usize),
-    Contested,
 }
 
 /// The inner text-segment byte ranges of a change kind (one for ins/del, two for sub).
@@ -577,6 +482,7 @@ mod join_tests {
             group: None,
             change_set: Some("cs-1".to_string()),
             note: None,
+            outcome: None,
         }
     }
 

@@ -455,6 +455,7 @@ pub fn migrate_changes(
                     group: entry.group_id.clone(),
                     change_set: None,
                     note: None,
+                    outcome: None,
                 });
             }
             None => orphans.push(ImportOrphan {

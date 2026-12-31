@@ -9,6 +9,7 @@ use tauri::State;
 use textops::Revision;
 
 use crate::agent::project::SharedOpenProject;
+use crate::store::changes::BufferDecisions;
 use crate::store::service::{AdoptionLandingError, SidecarError, SidecarStore};
 use crate::store::{adoption, atomic, project_identity, transcript};
 
@@ -151,6 +152,26 @@ pub fn land_adoption_on(
     adoption_id: String,
     content: String,
 ) -> Result<LandAdoptionReceipt, CommandError> {
+    land_adoption_deciding_on(
+        coordinator,
+        session,
+        root,
+        adoption_id,
+        content,
+        &BufferDecisions::new(),
+    )
+}
+
+/// [`land_adoption_on`] with what the buffer holds for each tracked change: an untitled buffer's
+/// records gain their outcomes when Save As gives it a file.
+pub fn land_adoption_deciding_on(
+    coordinator: &AdoptionCoordinator,
+    session: &SharedOpenProject,
+    root: String,
+    adoption_id: String,
+    content: String,
+    decisions: &BufferDecisions,
+) -> Result<LandAdoptionReceipt, CommandError> {
     let _guard = coordinator
         .writer
         .lock()
@@ -186,14 +207,23 @@ pub fn land_adoption_on(
         .land_adoption_with(doc_id, &destination, |claimed_destination| {
             adoption::mark_landing_started(&event_path, &adoption_id, claimed_destination)
                 .map_err(|error| super::document::CommandError::Io(error.to_string()))?;
-            let revision = super::document::save_held_document_on(
-                &delivered,
-                session,
-                root.clone(),
-                claimed_destination.to_string(),
-                content,
-                false,
-                None,
+            let written = content.clone();
+            let revision = super::document::publish_recording_decisions(
+                root_path,
+                Some(doc_id),
+                &written,
+                decisions,
+                || {
+                    super::document::save_held_document_on(
+                        &delivered,
+                        session,
+                        root.clone(),
+                        claimed_destination.to_string(),
+                        content,
+                        false,
+                        None,
+                    )
+                },
             )?;
             // Keep phase durability inside the same identity-lock boundary as the file landing.
             // If map publication fails, a racing claimant cannot enter before reconciliation has
@@ -320,8 +350,16 @@ pub fn land_adoption(
     root: String,
     adoption_id: String,
     content: String,
+    change_decisions: Option<BufferDecisions>,
 ) -> Result<LandAdoptionReceipt, CommandError> {
-    land_adoption_on(&coordinator, &session, root, adoption_id, content)
+    land_adoption_deciding_on(
+        &coordinator,
+        &session,
+        root,
+        adoption_id,
+        content,
+        &change_decisions.unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
