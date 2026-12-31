@@ -5819,6 +5819,32 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(page.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
   });
 
+  test("#325 a sent message records that it carried unsaved text, and still does after a restart", async ({ page }) => {
+    project = createFixtureProject("Hello brave world.\n");
+    await openDoc(page, { pauseAutosave: true });
+    await page.locator(".cm-content:visible").click();
+    await page.keyboard.type(" changed");
+    await expect(page.locator('[role="tab"][data-dirty="true"]')).toBeVisible();
+    await page.getByLabel("Message").fill("Tighten the hook.");
+    await page.getByRole("button", { name: "Send" }).click();
+
+    const card = page.locator('[data-card-kind="chat-message"]').filter({ hasText: "Tighten the hook." });
+    const line = card.locator(".outbound-line");
+    await expect(line).toHaveText("↑ OUTcarried notes.md as edited");
+    await expect(line).toHaveCSS("font-size", "11.5px");
+    await expect(line).toHaveCSS("color", "rgb(74, 70, 62)");
+    await expect(line).toHaveCSS("border-top-width", "1px");
+    await expect(line.locator(".outbound-line__marker")).toHaveCSS("font-size", "10px");
+    await expect(line.locator(".outbound-line__marker")).toHaveCSS("color", "rgb(79, 70, 229)");
+    await expect(line.locator("a, button")).toHaveCount(0);
+
+    // The transcript is what a restarted app has; a reload drops every in-memory card.
+    await expect.poll(async () => (await post("load_transcript", { root: project.root }))
+      .some((event) => event.outboundContext === "carried notes.md as edited")).toBe(true);
+    await page.reload();
+    await expect(line).toHaveText("↑ OUTcarried notes.md as edited");
+  });
+
   test("#2539 collapsed batch remains reachable from the narrow toolbar overflow", async ({ page }) => {
     const content = "Hello brave world, and cheerful clouds today.\n";
     project = createFixtureProject(content);
