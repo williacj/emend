@@ -125,9 +125,10 @@ export interface EditorShellProps {
   /**
    * Awaited before each write this shell asks of the document's file, so the tab layer can record
    * the draft first: a session draft must never be older than a save. `content` is the buffer being
-   * written and `written` the text the file will hold.
+   * written and `written` the text the file will hold. `false` means an older draft could still be
+   * restored over the write, so it is not made.
    */
-  onBeforeWrite?: (content: string, written: string) => Promise<void>;
+  onBeforeWrite?: (content: string, written: string) => Promise<boolean>;
   /** Called after a save (autosave or manual) completes successfully. */
   onSaved?: () => void;
   /** Called once the initial document load has succeeded and the editor is mounted. */
@@ -726,6 +727,11 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   onCommentThreadsChangedRef.current = onCommentThreadsChanged;
   onColumnThreadSelectedRef.current = onColumnThreadSelected;
   onExternalChangeSaveBlockedRef.current = onExternalChangeSaveBlocked;
+  const recordBeforeWrite = async (content: string, normalize: boolean): Promise<boolean> =>
+    (await onBeforeWriteRef.current?.(
+      content,
+      normalize ? normalizeContentLineEndings(content) : content,
+    )) !== false;
   // Read through a ref so the mount effect can arm the scheduler with the current interval without
   // taking `autosaveIntervalMs` as a dep (that would remount the CM6 view — losing cursor/undo —
   // just to change a timer). The scheduler captures the value once, when it's created.
@@ -1092,11 +1098,11 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // lands (see `createSaveRunner`).
     const runSave = createSaveRunner<BufferChanges | undefined>(async (content, changes) => {
       // Before the issuance checks below, so they see what is true once the draft is recorded.
-      if (onBeforeWriteRef.current) {
-        await onBeforeWriteRef.current(
-          content,
-          normalizeLineEndingsRef.current ? normalizeContentLineEndings(content) : content,
-        );
+      if (
+        onBeforeWriteRef.current &&
+        !(await recordBeforeWrite(content, normalizeLineEndingsRef.current))
+      ) {
+        return false;
       }
       // This callback is the issuance boundary, including for a coalesced trailing request. Entry
       // guards improve responsiveness; this recheck is what makes not-yet-issued work revocable.
@@ -1638,15 +1644,10 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     setSaveGuardOpen(false);
     const content = serializeDocumentState(view.state);
     const normalize = normalizeLineEndingsRef.current;
-    Promise.resolve(
-      onBeforeWriteRef.current?.(
-        content,
-        normalize ? normalizeContentLineEndings(content) : content,
-      ),
-    )
-      .then(() => recreateMissingDocument(path, content, normalize))
+    recordBeforeWrite(content, normalize)
+      .then((recorded) => (recorded ? recreateMissingDocument(path, content, normalize) : null))
       .then((outcome) => {
-        if (!viewRef.current) return;
+        if (!outcome || !viewRef.current) return;
         switch (outcome.status) {
           case "created": {
             savedContentRef.current = content;
@@ -1732,10 +1733,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     const content = serializeDocumentState(viewRef.current.state);
     const changes = changesOf(viewRef.current, content);
     // Save As may name this document's own path.
-    await onBeforeWriteRef.current?.(
-      content,
-      normalizeLineEndingsRef.current ? normalizeContentLineEndings(content) : content,
-    );
+    if (!(await recordBeforeWrite(content, normalizeLineEndingsRef.current))) return false;
     try {
       await saveDocumentAs(
         root,

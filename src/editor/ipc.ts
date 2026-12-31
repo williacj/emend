@@ -372,6 +372,18 @@ export async function endTabSession(root: string): Promise<void> {
 }
 
 /**
+ * Records that a write of `written` supersedes the draft the session file holds for `path`, for
+ * when that draft could not be replaced first. A restart then shows the file.
+ */
+export async function supersedeSessionDraft(
+  root: string,
+  path: string,
+  written: string,
+): Promise<void> {
+  return callBackend<void>("supersede_session_draft", { root, path, written });
+}
+
+/**
  * Loads `root`'s persisted tab session (empty — no tabs, no active path — for a project that has
  * never had one saved).
  */

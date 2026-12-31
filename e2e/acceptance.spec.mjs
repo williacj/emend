@@ -3485,9 +3485,11 @@ test.describe("P2a-6 tabs, session restore, dirty-close guard", () => {
     await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
   }
 
-  test("a restart before the session records a save shows the saved text, not the older draft (#442)", async ({
-    page,
-  }) => {
+  /**
+   * Saves over a recorded draft and restarts with no session write answered from the file write on.
+   * `beforeTheFile` says what happens to a session write asked for ahead of it.
+   */
+  async function saveAndRestart(page, beforeTheFile) {
     await page.goto("/");
     await pauseAutosave(page);
     await openTab(page, project.path);
@@ -3504,7 +3506,7 @@ test.describe("P2a-6 tabs, session restore, dirty-close guard", () => {
     await draftRecorded;
     await page.keyboard.type(" later addition");
 
-    // From the file write on, every session write is held: the app ends having recorded none.
+    // The app ends having answered no session write from the file write on.
     let fileWriteIssued = false;
     page.on("request", (request) => {
       if (request.url().endsWith("/save_document")) fileWriteIssued = true;
@@ -3515,7 +3517,7 @@ test.describe("P2a-6 tabs, session restore, dirty-close guard", () => {
     });
     await page.route("**/save_tab_session", async (route) => {
       if (fileWriteIssued) heldWrite();
-      else await route.continue();
+      else await beforeTheFile(route);
     });
     await page.keyboard.press(`${mod}+s`);
     await expect.poll(() => project.readSaved()).toContain("A later addition");
@@ -3534,6 +3536,18 @@ test.describe("P2a-6 tabs, session restore, dirty-close guard", () => {
     await page.keyboard.press(`${mod}+s`);
     await rewritten;
     expect(project.readSaved()).toBe(saved);
+  }
+
+  test("a restart before the session records a save shows the saved text, not the older draft (#442)", async ({
+    page,
+  }) => {
+    await saveAndRestart(page, (route) => route.continue());
+  });
+
+  test("a save whose session write failed still shows the saved text after a restart (#442)", async ({
+    page,
+  }) => {
+    await saveAndRestart(page, (route) => route.abort("failed"));
   });
 
   test("open two tabs -> switch preserves each tab's state -> reload restores the session incl. unsaved content -> dirty-close guard (cancel then save)", async ({

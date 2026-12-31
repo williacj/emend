@@ -161,7 +161,20 @@ written before it existed still restores, keeping every tab and buffer. So do `u
 Before Emend writes a document's file, it puts the text being written into that tab's
 `unsaved_content`, where the tab holds a draft. So a process that ends before the session records the
 save restores text at least as new as the file. A restored draft equal to the file is shown as a
-saved tab. If that session write fails, Emend reports it and still saves the file.
+saved tab.
+
+If that session write fails, Emend reports it and records, outside the session file, that the save
+supersedes the draft the file still holds. The record is
+`<app_local_data_dir>/tab-session-writers/<blake3(canonical root)>/superseded-drafts.json`, beside
+the writer lease: a JSON object keyed by tab `path`, each value holding `draft`, the TD-6 revision
+of the superseded draft, and `saved`, the revision of each text a save then wrote, both taken over
+LF line endings.
+`begin_tab_session` restores a tab from its file, as a saved tab, only when the session's draft
+matches `draft` and the file matches one of `saved`. A file that another program has since changed
+matches none, so the draft is restored. The next session write that no longer holds that draft drops
+the record. A missing or unreadable record supersedes nothing. If neither the session nor this
+record can be written, Emend does not write the document's file: the tab stays unsaved, and the
+failure is reported.
 
 ## The per-tab unsaved-content cap
 

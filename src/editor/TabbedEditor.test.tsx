@@ -46,6 +46,7 @@ function expectActiveTextbox(value: string): void {
 const openDocumentMock = vi.fn();
 const saveDocumentMock = vi.fn();
 const saveTabSessionMock = vi.fn();
+const supersedeSessionDraftMock = vi.fn().mockResolvedValue(undefined);
 const proveTabSessionMock = vi.fn();
 const beginTabSessionMock = vi.fn();
 const endTabSessionMock = vi.fn();
@@ -127,6 +128,7 @@ vi.mock("./ipc", () => ({
   recreateMissingDocumentCapability: (path: string) => recreateCapabilityMock(path),
   recreateMissingDocument: (...args: unknown[]) => recreateMock(...args),
   saveTabSession: (...args: unknown[]) => saveTabSessionMock(...args),
+  supersedeSessionDraft: (...args: unknown[]) => supersedeSessionDraftMock(...args),
   proveTabSession: (...args: unknown[]) => proveTabSessionMock(...args),
   beginTabSession: (...args: unknown[]) => beginTabSessionMock(...args),
   endTabSession: (...args: unknown[]) => endTabSessionMock(...args),
@@ -4880,6 +4882,11 @@ describe("editor/TabbedEditor — a session draft is never older than a save (#4
     setOpenTabsMock.mockReset().mockResolvedValue(undefined);
     loadTabSessionMock.mockReset().mockResolvedValue({ tabs: [], activePath: null });
     parseChangesMock.mockReset().mockResolvedValue([]);
+    supersedeSessionDraftMock.mockReset().mockImplementation(
+      async (root: string, path: string, written: string) => {
+        events.push(`superseded:${root}:${path}:${written}`);
+      },
+    );
   });
 
   const restoreDraft = (unsavedContent: string) =>
@@ -4909,9 +4916,9 @@ describe("editor/TabbedEditor — a session draft is never older than a save (#4
     expect(sessionBeforeTheFile("/project")).toBe("session:/project:newer text\n");
   });
 
-  it("still writes the file when the session cannot record the draft, and reports why", async () => {
+  /** A restored draft, typed over, whose session can no longer be written when it is saved. */
+  const failTheSessionThenSave = async (onError: (error: unknown) => void) => {
     restoreDraft("older draft\n");
-    const onError = vi.fn();
     render(
       <TabbedEditor
         request={request("/project", "a.md")}
@@ -4924,11 +4931,33 @@ describe("editor/TabbedEditor — a session draft is never older than a save (#4
     const failure = new Error("session disk full");
     saveTabSessionMock.mockRejectedValue(failure);
     replaceActiveTextbox("newer text\n");
-
     pressSave();
+    return failure;
+  };
+
+  it("records the draft as superseded before writing the file when the session cannot be written, and reports why", async () => {
+    const onError = vi.fn();
+
+    const failure = await failTheSessionThenSave(onError);
 
     await waitFor(() => expect(events).toContain("file:newer text\n"));
+    expect(events.indexOf("superseded:/project:a.md:newer text\n"))
+      .toBeGreaterThanOrEqual(0);
+    expect(events.indexOf("superseded:/project:a.md:newer text\n"))
+      .toBeLessThan(events.indexOf("file:newer text\n"));
     expect(onError).toHaveBeenCalledWith(failure);
+  });
+
+  it("holds the file write back when an older draft can neither be replaced nor recorded as superseded", async () => {
+    const onError = vi.fn();
+    const unrecorded = new Error("app data unwritable");
+    supersedeSessionDraftMock.mockRejectedValue(unrecorded);
+
+    await failTheSessionThenSave(onError);
+
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(unrecorded));
+    expect(saveDocumentMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: /a\.md/ })).toHaveAttribute("data-dirty", "true");
   });
 
   it("records the outgoing project's live buffer before a project switch flushes it to the file", async () => {
