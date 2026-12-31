@@ -5,6 +5,11 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-31 — williacj/emend#330: making the D22 import safe to re-run
+
+- **Technical Insights: an append-only log needs a newline check.** A write cut off mid-line leaves no newline, so the next append joins the fragment and both lines are lost. A cut inside a multi-byte character also made `fold_comments` fail on the whole document. `SidecarStore` now starts a new line first and reads the log as bytes.
+- **Deferred Fixes:** `run_v1_upgrade` renames the old folders even when a store write failed, so a re-run does not retry that file. The data stays in `.v1-migrated`. Nothing calls `run_v1_upgrade` outside tests yet.
+
 # 2026-12-26 — williacj/emend#366: design refresh (37) import
 
 - Imported refresh (37) wholesale over (36): Part B of the owner's brief. `Ask agent` is drawn on an untitled document (D40, FR-ED-10), the status bar lists FR-ED-4's four display modes, and composer hints say Enter sends (#321, question 19). A recursive comparison with the owner's handoff folder shows no difference.

@@ -330,7 +330,10 @@ fn a_completion_that_cannot_be_recorded_reports_the_run_failed_and_its_threads_a
     let RunPhase::Failed { message } = phase else {
         panic!("expected a failed run, got {phase:?}");
     };
-    assert!(message.contains("could not record"), "{message}");
+    assert!(
+        message.starts_with("The run finished. Emend could not read or save"),
+        "{message}"
+    );
 
     // Recovery: the timeline concludes a failed run's threads, which frees them.
     std::fs::set_permissions(&app_log, writable).unwrap();

@@ -328,7 +328,7 @@ fn a_provider_exiting_without_reading_the_prompt_resolves_to_failed() {
     match phase {
         RunPhase::Failed { message } => {
             assert!(
-                message.contains("writing agent prompt to stdin"),
+                message.starts_with("Emend could not send your request to Claude Code."),
                 "failure identifies prompt delivery, got: {message}"
             );
         }

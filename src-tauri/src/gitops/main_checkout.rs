@@ -6,6 +6,8 @@ mod locks;
 mod scope;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_hold_tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,6 +28,8 @@ use locks::{Branch, Checkout, Journal, ReflogLength, BRANCH};
 #[doc(hidden)]
 pub use scope::NameRules;
 use scope::Scope;
+
+use crate::store::atomic;
 
 const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
@@ -201,6 +205,9 @@ impl MainCheckout {
 
     /// Commits the project's documents and sidecars onto `main` when they changed. It never
     /// pushes, and never commits or unstages anything the author staged.
+    ///
+    /// It takes TD-7's write hold under the checkout's lane, so a caller must not already have the
+    /// hold.
     pub fn checkpoint(
         &self,
         identity: &CommitIdentity,
@@ -321,7 +328,12 @@ impl Transaction<'_> {
 
         // Step 3. Its blobs are the checkpoint's first objects, and step 5 needs them flushed too.
         enable_object_fsync()?;
-        let changes = self.snapshot(&index, &parent_files, observer)?;
+        // A delivery is a document and its change record, so TD-7's write hold spans the listing
+        // and every read, and nothing after them (§3.2c (8)).
+        let changes = {
+            let _hold = atomic::hold_document_writes();
+            self.snapshot(&index, &parent_files, observer)?
+        };
 
         // Step 4.
         if changes.is_empty() {
