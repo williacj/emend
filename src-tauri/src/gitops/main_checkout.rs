@@ -1,6 +1,7 @@
 // ABOUTME: Owns every Emend write to the main checkout's index and branch ref: the TD-8 automatic
 // ABOUTME: checkpoint commit of documents and sidecars on `main`, never pushed (tech-design §3.2c).
 
+mod attributes;
 mod locks;
 mod scope;
 #[cfg(test)]
@@ -20,6 +21,7 @@ use std::time::SystemTime;
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Tree};
 use sha2::{Digest, Sha256};
 
+use attributes::Attributes;
 #[doc(hidden)]
 pub use locks::Reflog;
 use locks::{Branch, Checkout, Journal, ReflogLength, BRANCH};
@@ -83,6 +85,9 @@ pub enum Deferral {
     /// `main` is itself a symbolic ref, which publishing a checkpoint would replace.
     SymbolicBranch,
     LinksUnsupported,
+    /// Git's attributes put an external filter, such as git-crypt's, on a file in scope. libgit2
+    /// would not run it, so a commit would hold the file's plain text.
+    ExternalFilter,
 }
 
 #[derive(Debug)]
@@ -474,8 +479,6 @@ impl Transaction<'_> {
                 .is_some_and(|entry| entry.flags_extended & SKIP_WORKTREE != 0)
         };
         let sidecar_rules = self.sidecar_rules(parent)?;
-        let mut changes = BTreeMap::new();
-
         let staged: Vec<IndexEntry> = index.iter().collect();
         let held = staged
             .iter()
@@ -485,6 +488,9 @@ impl Transaction<'_> {
             .files_as_recorded(held)
             .ok_or(Stop::Defer(Deferral::AmbiguousSpelling))?;
 
+        // Every file is chosen, and its attributes read, before the first blob is written: a
+        // filtered file's plain text must not reach the object database.
+        let mut chosen = Vec::new();
         for (read, (path, &file)) in files.iter().enumerate() {
             let committed = parent.get(path);
             if skipped(path) {
@@ -495,11 +501,31 @@ impl Transaction<'_> {
             if committed.is_none() && self.repo.is_path_ignored(path)? {
                 continue;
             }
-            if let (Some(sidecar), Some(rules)) = (self.scope.sidecar_path(path), &sidecar_rules) {
-                if rules.ignores(sidecar)? {
-                    continue;
-                }
+            if self.leaves_out(path, sidecar_rules.as_ref())? {
+                continue;
             }
+            chosen.push((read, path, file, committed));
+        }
+        let workdir = self
+            .repo
+            .workdir()
+            .ok_or_else(|| io::Error::other("a bare repository has no checkout"))?;
+        let mut attributes =
+            Attributes::load(self.repo, workdir, index, parent, self.scope.rules())?;
+        // Those on disk, and those the last commit holds, deleted ones included.
+        for &(_, path, ..) in &chosen {
+            if attributes.filters(path)? {
+                return Err(Stop::Defer(Deferral::ExternalFilter));
+            }
+        }
+        for path in parent.keys().filter(|path| self.scope.contains(path)) {
+            if !self.leaves_out(path, sidecar_rules.as_ref())? && attributes.filters(path)? {
+                return Err(Stop::Defer(Deferral::ExternalFilter));
+            }
+        }
+
+        let mut changes = BTreeMap::new();
+        for (read, path, file, committed) in chosen {
             let mode = match committed {
                 Some(blob) if !trusts_modes => blob.mode,
                 _ if trusts_modes && is_executable(file)? => EXECUTABLE,
@@ -527,6 +553,14 @@ impl Transaction<'_> {
             }
         }
         Ok(changes)
+    }
+
+    /// Whether `path` is a sidecar that `.emend/.gitignore` keeps out of the checkpoint.
+    fn leaves_out(&self, path: &str, rules: Option<&SidecarRules>) -> Result<bool, Stop> {
+        match (self.scope.sidecar_path(path), rules) {
+            (Some(sidecar), Some(rules)) => Ok(rules.ignores(sidecar)?),
+            _ => Ok(false),
+        }
     }
 
     /// The `.emend/.gitignore` on disk and the last commit's, or `None` where neither exists. An
