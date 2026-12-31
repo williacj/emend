@@ -17,6 +17,7 @@ use crate::{
     project_files::{ProjectFiles, RecreateCapability, RecreateCapabilityStatus, RecreateOutcome},
 };
 
+use super::changes::AnchoredChanges;
 use super::path_confine::{confine, identity_relative, ConfineError};
 
 /// What `open_document` hands the frontend: the file's exact text plus its content-hash revision
@@ -288,6 +289,8 @@ pub(crate) fn save_held_document_on(
     let confined = confine(Path::new(&root), &path)?;
     require_supported_document(&confined)?;
     let mut session = super::project::lock(session);
+    // Read under the session lock and TD-7's write-hold, so these are the bytes being replaced.
+    let anchored = AnchoredChanges::before_save(&root, &path);
     if let Some(project) = session.as_mut().filter(|project| project.is_root(&root)) {
         let identity = identity_relative(Path::new(&root), &confined)?;
         let mut watchdog = project.watchdog_mut();
@@ -302,6 +305,9 @@ pub(crate) fn save_held_document_on(
             delivered,
         )?;
         let revision = Revision::of(&written).as_str().to_string();
+        if let Some(anchored) = anchored {
+            anchored.follow(&written);
+        }
         watchdog.refresh_baseline_to(&identity, written);
         return Ok(revision);
     }
@@ -314,6 +320,9 @@ pub(crate) fn save_held_document_on(
         base_revision.as_deref(),
         delivered,
     )?;
+    if let Some(anchored) = anchored {
+        anchored.follow(&written);
+    }
     Ok(Revision::of(&written).as_str().to_string())
 }
 
@@ -860,6 +869,106 @@ mod tests {
             RecreateOutcome::Failed { message } if message.contains("Markdown and plain-text")
         ));
         assert!(!dir.path().join(path).exists());
+    }
+
+    /// Delivers two insertions to `a.md`, each carrying its own note.
+    fn deliver_noted(dir: &TempDir, content: &str, edits: [(usize, &str, &str); 2]) -> String {
+        fs::write(dir.path().join("a.md"), content).unwrap();
+        let edits: Vec<_> = edits
+            .iter()
+            .map(|(offset, addition, note)| {
+                serde_json::json!({
+                    "range": { "offset": offset, "length": 0 },
+                    "replacement": addition,
+                    "note": note,
+                })
+            })
+            .collect();
+        crate::agent::state::McpContext::new(dir.path(), vec![])
+            .propose_changes(&serde_json::json!({
+                "doc": "a.md",
+                "revision": Revision::of(content).as_str(),
+                "edits": edits,
+            }))
+            .unwrap();
+        fs::read_to_string(dir.path().join("a.md")).unwrap()
+    }
+
+    fn save_a(dir: &TempDir, content: &str) {
+        save_document_on(
+            &closed_session(),
+            root_of(dir),
+            "a.md".into(),
+            content.into(),
+            true,
+        )
+        .unwrap();
+    }
+
+    /// The author and note each pending change in the saved `a.md` reopens with.
+    fn reopened_attribution(dir: &TempDir) -> Vec<(Option<String>, Option<String>)> {
+        let doc = crate::commands::changes::DocRef {
+            root: root_of(dir),
+            path: "a.md".into(),
+        };
+        let content = fs::read_to_string(dir.path().join("a.md")).unwrap();
+        crate::commands::changes::parse_changes(Some(doc), content)
+            .unwrap()
+            .into_iter()
+            .map(|change| (change.author, change.note))
+            .collect()
+    }
+
+    fn by_agent(note: &str) -> (Option<String>, Option<String>) {
+        (Some("agent".to_string()), Some(note.to_string()))
+    }
+
+    #[test]
+    fn a_change_edited_inside_and_saved_reopens_with_its_author_and_note() {
+        let dir = TempDir::new().unwrap();
+        let delivered = deliver_noted(
+            &dir,
+            "One two.\n",
+            [(3, " big", "size"), (8, " Three.", "more")],
+        );
+
+        let edited = delivered.replace(" big", " very big");
+        save_a(&dir, &edited);
+        save_a(&dir, &edited.replace(" very big", " very, very big"));
+
+        assert_eq!(
+            reopened_attribution(&dir),
+            [by_agent("size"), by_agent("more")]
+        );
+    }
+
+    #[test]
+    fn identical_changes_shifted_by_typing_each_reopen_with_their_own_note() {
+        let dir = TempDir::new().unwrap();
+        let delivered = deliver_noted(&dir, "a b\n", [(1, " so", "first"), (3, " so", "second")]);
+
+        save_a(&dir, &format!("Typed. {delivered}"));
+
+        assert_eq!(
+            reopened_attribution(&dir),
+            [by_agent("first"), by_agent("second")]
+        );
+    }
+
+    #[test]
+    fn a_marker_typed_where_no_agent_change_stood_takes_no_record() {
+        let dir = TempDir::new().unwrap();
+        let delivered = deliver_noted(
+            &dir,
+            "One two.\n",
+            [(3, " big", "size"), (8, " Three.", "more")],
+        );
+
+        // The first change is removed by hand and a different one typed somewhere else.
+        let edited = format!("{{++New ++}}{}", delivered.replace("{++ big++}", ""));
+        save_a(&dir, &edited);
+
+        assert_eq!(reopened_attribution(&dir), [(None, None), by_agent("more")]);
     }
 
     #[test]
