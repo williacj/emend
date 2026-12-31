@@ -9,7 +9,8 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 - **Technical Insights: an importer's "orphan" is not the loader's.** The importer refused a near match, then the comment loader ran `fuzzy_reanchor` on the same anchor and attached it to similar text. Orphaned v1 anchors are now placed by their quote alone (`import_v1::is_unplaced`).
 - **Technical Insights: v1 offsets are UTF-16 code units** (see the 2026-07-10 parser entry), so the importer tries that reading, over LF and as stored, before bytes. The v1 source was not read for this card: fetching it needed an approval a dispatched session does not have.
-- **Technical Insights: an exact offset match is not proof.** Text typed above two markers by exactly the gap between them puts the first marker on the second change's offset, so matching by offset first swapped their ids. Equal counts of a kind are paired in document order; otherwise offsets are believed only up to the first change that has moved.
+- **Technical Insights: an exact offset match is not proof.** Text typed above two markers by exactly the gap between them puts the first marker on the second change's offset, so matching by offset first swapped their ids. Changes are paired with markers in document order, choosing the pairing that needs the fewest edits.
+- **Failed Approaches:** trusting offsets only up to the first change that had moved lost every later change once one marker had been accepted, including markers still at their recorded offset.
 - **Deferred Fixes:** the #330 item below is fixed. A failed store write now leaves the v1 folders for the next open.
 
 # 2026-12-31 — williacj/emend#330: making the D22 import safe to re-run

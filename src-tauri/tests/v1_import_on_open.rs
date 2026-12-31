@@ -234,13 +234,17 @@ fn opening_a_v1_project_records_each_change_still_marked_in_its_document() {
     ];
     // Text typed above the markers since v1 recorded them: none, exactly as much as lies between
     // the two insertions (so one's stored offset names the other's marker), and a whole line.
+    // Then the first marker is gone: overwritten by text of its length, or accepted.
     let gap = at("{++more") - at("{++new");
-    for added in [
-        String::new(),
-        "x".repeat(gap),
-        "A line added later.\n".into(),
+    let overwritten = marked.replace("{++new++}", "xxxxxxxxx");
+    let accepted = marked.replace("{++new++}", "new");
+    for document in [
+        marked.to_string(),
+        format!("{}{marked}", "x".repeat(gap)),
+        format!("A line added later.\n{marked}"),
+        overwritten,
+        accepted,
     ] {
-        let document = format!("{added}{marked}");
         let dir = TempDir::new().unwrap();
         write(dir.path(), "notes.md", &document);
         let rows = changes.map(|(id, kind, marker, author)| {
@@ -256,7 +260,12 @@ fn opening_a_v1_project_records_each_change_still_marked_in_its_document() {
         let store = SidecarStore::new(dir.path());
         let id = store.doc_id_for_path("notes.md").unwrap().unwrap();
         let records = store.fold_changes(id).unwrap().changes;
-        for (change_id, _, marker, author) in changes {
+        let marked_still: Vec<_> = changes
+            .into_iter()
+            .filter(|(_, _, marker, _)| document.contains(marker))
+            .collect();
+        assert_eq!(records.len(), marked_still.len(), "{document:?}");
+        for (change_id, _, marker, author) in marked_still {
             let record = &records[change_id];
             assert_eq!(record.anchor.text_snapshot, marker, "{document:?}");
             assert_eq!(record.anchor.offset, document.find(marker).unwrap());

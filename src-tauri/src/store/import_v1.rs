@@ -74,12 +74,14 @@
 //!
 //! Track-changes anchors have no stored snapshot at all in v1 (only
 //! `start_offset` — "the actual change content lives in the markdown as
-//! CriticMarkup; this stores attribution … only"), so resolution instead looks for
-//! a live CriticMarkup marker of the change's kind. Text edited above a marker moves
-//! it, and may move another marker onto its stored offset, but does not reorder
-//! markers. So where there are equally many changes and markers of one kind they are
-//! paired in document order. Otherwise a change takes the marker at its offset only
-//! while every change recorded before it is still at its own; the rest are orphans.
+//! CriticMarkup; this stores attribution … only"), so resolution instead pairs the
+//! changes with the document's live CriticMarkup markers. Text edited above a marker
+//! moves it, and may move another marker onto its stored offset, but does not reorder
+//! markers. So changes and markers are paired in document order, kind for kind, as
+//! many as can be. Of those pairings the likeliest is the one that needs text edited
+//! in the fewest places, counting none for text that shrank where a change is now
+//! gone, and then the one that moves the fewest changes. Where the likeliest pairings
+//! disagree about a change, it is an orphan.
 //!
 //! # Mixed-vintage v1 input
 //!
@@ -360,56 +362,175 @@ fn match_change_markers<'a>(
     text: &str,
     markers: &'a [textops::Markup],
 ) -> Vec<Option<&'a textops::Markup>> {
-    let mut matched: Vec<Option<&textops::Markup>> = vec![None; changes.len()];
     let mut by_offset: Vec<usize> = (0..changes.len()).collect();
     by_offset.sort_by_key(|&at| changes[at].start_offset);
+    let recorded: Vec<&V1ChangeEntry> = by_offset.iter().map(|&at| &changes[at]).collect();
 
-    for kind in [
-        V1ChangeType::Insertion,
-        V1ChangeType::Deletion,
-        V1ChangeType::Substitution,
-    ] {
-        let recorded: Vec<usize> = by_offset
-            .iter()
-            .copied()
-            .filter(|&at| changes[at].change_type == kind)
-            .collect();
-        let live: Vec<&textops::Markup> = markers
-            .iter()
-            .filter(|marker| marker_change_type(marker) == kind)
-            .collect();
-        if recorded.len() == live.len() {
-            for (at, marker) in recorded.into_iter().zip(live) {
-                matched[at] = Some(marker);
+    let readings =
+        marker_offsets(text, markers).map(|offsets| likeliest_pairs(&recorded, markers, &offsets));
+    let fewest = readings.iter().map(|(edits, _)| *edits).min();
+
+    // The pairs any likeliest reading holds, by their place in the alignment.
+    let mut held: Vec<BTreeSet<(usize, usize)>> = Vec::new();
+    for (edits, pairs) in &readings {
+        if Some(*edits) == fewest {
+            held.resize(pairs.len(), BTreeSet::new());
+            for (place, found) in held.iter_mut().zip(pairs) {
+                place.extend(found);
             }
         }
     }
 
-    // The other kinds have only their offsets to go by. An edit moves what follows it, so offsets
-    // are believed up to the first change that is no longer where it was recorded.
-    for at in by_offset {
-        let change = &changes[at];
-        let there = v1_offset_starts(text, change.start_offset)
-            .into_iter()
-            .find_map(|start| {
-                markers.iter().find(|marker| {
-                    marker.full.start == start && marker_change_type(marker) == change.change_type
-                })
-            });
-        let Some(there) = there else {
-            break;
-        };
-        let holder = matched
+    let mut matched = vec![None; changes.len()];
+    for place in held {
+        if let (1, Some(&(change, marker))) = (place.len(), place.first()) {
+            matched[by_offset[change]] = Some(&markers[marker]);
+        }
+    }
+    matched
+}
+
+/// Where each marker starts, as each kind of v1 offset would count it ([`v1_offset_starts`]).
+fn marker_offsets(text: &str, markers: &[textops::Markup]) -> [Vec<usize>; 3] {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let skipped = text.len() - body.len();
+    let before = |marker: &textops::Markup| &body[..marker.full.start - skipped];
+    let units = |marker| before(marker).encode_utf16().count();
+    [
+        markers
             .iter()
-            .position(|slot| slot.is_some_and(|marker| marker.full.start == there.full.start));
-        match holder {
-            Some(holder) if holder == at => {}
-            None if matched[at].is_none() => matched[at] = Some(there),
-            _ => break,
+            .map(|marker| units(marker) - before(marker).matches("\r\n").count())
+            .collect(),
+        markers.iter().map(units).collect(),
+        markers.iter().map(|marker| marker.full.start).collect(),
+    ]
+}
+
+/// What a pairing of changes with markers says was edited since v1 recorded them. Less is
+/// likelier: first the places text must have been edited, then the changes that have moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Edits {
+    places: usize,
+    moved: usize,
+}
+
+impl std::ops::Add for Edits {
+    type Output = Edits;
+
+    fn add(self, other: Edits) -> Edits {
+        Edits {
+            places: self.places + other.places,
+            moved: self.moved + other.moved,
+        }
+    }
+}
+
+/// What it takes for the change at `index` to now be `shift` past its offset, when the change
+/// paired before it is at `previous` (its index and shift). A shift that differs needs an edit of
+/// its own, unless text shrank where a change between them was accepted or rejected.
+fn edits_between(previous: Option<(usize, isize)>, index: usize, shift: isize) -> Edits {
+    let (next, before) = previous.map_or((0, 0), |(at, shift)| (at + 1, shift));
+    let resolved = shift < before && index > next;
+    Edits {
+        places: usize::from(shift != before && !resolved),
+        moved: usize::from(shift != 0),
+    }
+}
+
+/// The likeliest ways to pair `recorded` (in offset order) with `markers` of the same kind, keeping
+/// document order and pairing as many as can be: the edits they assume, and for each place in the
+/// alignment every `(change, marker)` one of them puts there.
+fn likeliest_pairs(
+    recorded: &[&V1ChangeEntry],
+    markers: &[textops::Markup],
+    offsets: &[usize],
+) -> (Edits, Vec<Vec<(usize, usize)>>) {
+    let (changes, found) = (recorded.len(), markers.len());
+    let same = |change: usize, marker: usize| {
+        recorded[change].change_type == marker_change_type(&markers[marker])
+    };
+    // The most pairs possible among the first `c` changes and `m` markers, and among the rest.
+    let mut head = vec![vec![0; found + 1]; changes + 1];
+    let mut tail = head.clone();
+    for c in 0..changes {
+        for m in 0..found {
+            head[c + 1][m + 1] = if same(c, m) {
+                head[c][m] + 1
+            } else {
+                head[c][m + 1].max(head[c + 1][m])
+            };
+        }
+    }
+    for c in (0..changes).rev() {
+        for m in (0..found).rev() {
+            tail[c][m] = if same(c, m) {
+                tail[c + 1][m + 1] + 1
+            } else {
+                tail[c + 1][m].max(tail[c][m + 1])
+            };
         }
     }
 
-    matched
+    // Every pair some largest alignment holds, by its place in that alignment.
+    let mut places: Vec<Vec<(usize, usize)>> = vec![Vec::new(); tail[0][0]];
+    for c in 0..changes {
+        for m in 0..found {
+            if same(c, m) && head[c][m] + 1 + tail[c + 1][m + 1] == tail[0][0] {
+                places[head[c][m]].push((c, m));
+            }
+        }
+    }
+
+    let shift = |(c, m): (usize, usize)| offsets[m] as isize - recorded[c].start_offset as isize;
+    let step = |from: (usize, usize), to: (usize, usize)| {
+        edits_between(Some((from.0, shift(from))), to.0, shift(to))
+    };
+    let follows = |from: (usize, usize), to: (usize, usize)| from.0 < to.0 && from.1 < to.1;
+
+    // The fewest edits from the start up to each pair, and from each pair to the end.
+    let mut up_to: Vec<Vec<Edits>> = Vec::with_capacity(places.len());
+    for (place, pairs) in places.iter().enumerate() {
+        let costs = pairs.iter().map(|&pair| match place.checked_sub(1) {
+            None => edits_between(None, pair.0, shift(pair)),
+            Some(last) => places[last]
+                .iter()
+                .zip(&up_to[last])
+                .filter(|(&from, _)| follows(from, pair))
+                .map(|(&from, &cost)| cost + step(from, pair))
+                .min()
+                .unwrap_or_default(),
+        });
+        let costs = costs.collect();
+        up_to.push(costs);
+    }
+    let mut onward: Vec<Vec<Edits>> = vec![Vec::new(); places.len()];
+    for (place, pairs) in places.iter().enumerate().rev() {
+        let costs = pairs.iter().map(|&pair| {
+            places.get(place + 1).map_or_else(Edits::default, |next| {
+                next.iter()
+                    .zip(&onward[place + 1])
+                    .filter(|(&to, _)| follows(pair, to))
+                    .map(|(&to, &cost)| step(pair, to) + cost)
+                    .min()
+                    .unwrap_or_default()
+            })
+        });
+        onward[place] = costs.collect();
+    }
+
+    let fewest = up_to
+        .last()
+        .and_then(|costs| costs.iter().copied().min())
+        .unwrap_or_default();
+    for (place, pairs) in places.iter_mut().enumerate() {
+        let mut costs = up_to[place].iter().zip(&onward[place]);
+        pairs.retain(|_| {
+            costs
+                .next()
+                .is_some_and(|(&before, &after)| before + after == fewest)
+        });
+    }
+    (fewest, places)
 }
 
 fn marker_change_type(marker: &textops::Markup) -> V1ChangeType {
@@ -1073,7 +1194,7 @@ mod change_anchor_resolution_tests {
     }
 
     #[test]
-    fn with_unequal_counts_an_offset_is_trusted_only_while_nothing_before_it_has_moved() {
+    fn a_change_takes_a_marker_only_where_the_likeliest_pairings_agree() {
         let changes = [insertion_at(0), insertion_at(10)];
         let matched = |doc_text: &str| {
             let markers = textops::parse(doc_text);
@@ -1095,6 +1216,25 @@ mod change_anchor_resolution_tests {
             matched("xxxxxxxxxx{++one++} {++two++} {++three++}"),
             [None, None]
         );
+    }
+
+    #[test]
+    fn a_marker_that_survives_keeps_its_change_whichever_other_is_gone() {
+        // Recorded in `{++one++} {++three++} {++five++}`.
+        let changes = [insertion_at(0), insertion_at(10), insertion_at(22)];
+        for (doc_text, expected) in [
+            ("one {++three++} {++five++}", [None, Some(4), Some(16)]),
+            ("{++one++} three {++five++}", [Some(0), None, Some(16)]),
+            ("{++one++} {++three++} five", [Some(0), Some(10), None]),
+            ("xxxxxxxxx {++three++} five", [None, Some(10), None]),
+        ] {
+            let markers = textops::parse(doc_text);
+            let starts: Vec<_> = match_change_markers(&changes, doc_text, &markers)
+                .into_iter()
+                .map(|marker| marker.map(|marker| marker.full.start))
+                .collect();
+            assert_eq!(starts, expected, "{doc_text:?}");
+        }
     }
 
     #[test]
