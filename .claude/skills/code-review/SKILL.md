@@ -89,6 +89,27 @@ No judge runs on Windows. For that list and for Windows, and nothing else, take 
 the pull request's own CI. Any other local failure, an `Operation not permitted` included, is
 investigated as possibly the work's, and is never skipped as the sandbox's.
 
+**A failing test the change may not have caused.** The sandbox list above decides the tests on it.
+Any other test that failed in any run at your head, CI's or your own, blocks, even where a later
+run passed. Set it aside, as a non-blocking observation, only where all four of these hold:
+
+- the change leaves the test's file untouched;
+- no acceptance item names the test;
+- you name the step that failed and show that the change does not reach it;
+- either of these is true:
+  - after the failure it passed twice at your head: once with its file run alone, and once in a
+    full run of its suite. CI's run is the full one where it started after the failure and
+    selected that suite; otherwise the full run is yours, even where CI passed;
+  - an issue opened before this pull request, and still open, names the same test and the same
+    failure.
+
+Rerun the file and the suite at most once each. After a second failure, only such an issue
+excuses the test. A test you set aside is still a failure (`CLAUDE.md`, "Starting Work &
+Testing"): you have ruled only that it does not hold up this change. Record the test, its error,
+every run with its result, and any issue that names it; where none does, say so, so that one can
+be filed. Setting a test aside meets no acceptance item that asks for its suite: only a full
+passing run does. It also excuses no required check, as "Taking a result from CI" says.
+
 **Taking a result from CI.** CI is the forge's own run, not the maker's report, so it counts as
 evidence where a maker's report does not. A failed check is evidence, as a failed local run is.
 Where you take any result from CI, the head you rule on needs every check the "main" ruleset
