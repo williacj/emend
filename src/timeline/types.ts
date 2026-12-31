@@ -230,7 +230,8 @@ export interface AgentWorkingCard extends TimelineCardBase {
   phase: RunPhase | ClientRunPhase;
   activity: ActivityLine[];
   elapsedSecs: number;
-  /** J13 submit-time disclosure on a composer-less batch run; persisted with its terminal card. */
+  /** J13 submit-time disclosure on a composer-less comment or batch run; persisted with its
+   * terminal card. */
   outboundContext?: string;
 }
 

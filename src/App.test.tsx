@@ -1412,6 +1412,111 @@ describe("App", () => {
     });
   });
 
+  describe("#326 a comment run's card says it carried unsaved text", () => {
+    const anchor = {
+      offset: 6, length: 5, text_snapshot: "world", context_before: "hello ", context_after: "\n", base_revision: "r0",
+    };
+    const open = thread("c326", { body: "clarify this", anchor });
+    const edited = "carried outline.md as edited";
+    const nameOnly = "carried outline.md by name only — over Emend’s size limit";
+    type Surface = "comments column" | "Timeline card" | "editor popover";
+    const surfaces: Surface[] = ["comments column", "Timeline card", "editor popover"];
+    // Each cell mounts the whole app with a real editor, which a loaded host renders slowly.
+    const TEST_TIMEOUT_MS = 20000;
+
+    async function arrange(comment = open, insert: string | null = " unsaved") {
+      openDocumentMock.mockResolvedValue({ content: "hello world\n", revision: "r0" });
+      loadCommentThreadsMock.mockResolvedValue([comment]);
+      startAddressRunMock.mockResolvedValue({
+        run: { id: "run-326", queuedPosition: null },
+        threads: [{ ...comment, pending_run: "run-326", pending_run_started: true, targeting_run_ids: ["run-326"] }],
+        progress: { addressed: [comment.id], skipped: [], untouched: [], interrupted: null },
+      });
+      render(<App />);
+      await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+      await waitForActiveEditorView();
+      window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
+      sizeContainer(document.body, 800);
+      if (insert === null) return;
+      const view = EditorView.findFromDOM(document.querySelector(".cm-editor") as HTMLElement)!;
+      await act(async () => { view.dispatch({ changes: { from: view.state.doc.length, insert } }); });
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: /notes\/outline\.md/ })).toHaveAttribute("data-dirty", "true"));
+    }
+
+    async function commentSurface(surface: Surface): Promise<HTMLElement> {
+      if (surface === "comments column") {
+        fireEvent.click(screen.getByRole("button", { name: "Hide Timeline" }));
+        return within(screen.getByRole("region", { name: "Comments" }))
+          .getByText("clarify this").closest("article")!;
+      }
+      if (surface === "Timeline card") {
+        return waitFor(() => {
+          const card = document.querySelector<HTMLElement>('.timeline-panel [data-card-id="c326"]');
+          expect(card).not.toBeNull();
+          return card!;
+        });
+      }
+      fireEvent.mouseDown(await waitFor(() => {
+        const highlight = document.querySelector('[data-comment-thread="c326"]');
+        expect(highlight).not.toBeNull();
+        return highlight as HTMLElement;
+      }));
+      return screen.findByRole("dialog", { name: "Comment thread" });
+    }
+
+    const runCard = () => waitFor(() => {
+      const card = document.querySelector<HTMLElement>('[data-card-kind="agent-working"][data-card-id="run-326"]');
+      expect(card).not.toBeNull();
+      return card!;
+    });
+
+    it.each(surfaces)("#326 shows the as-edited line for a run started from the %s", async (surface) => {
+      await arrange();
+      fireEvent.click(within(await commentSurface(surface)).getByRole("button", { name: "Address with AI" }));
+      const card = await runCard();
+      await waitFor(() => expect(within(card).getByText(edited)).toBeInTheDocument());
+      expect(within(card).getByText("↑ OUT")).toBeInTheDocument();
+    }, TEST_TIMEOUT_MS);
+
+    it("#326 says an over-limit document went by name only, leaving the comments column in place", async () => {
+      await arrange(open, "x".repeat(256 * 1024));
+      fireEvent.click(within(await commentSurface("comments column")).getByRole("button", { name: "Address with AI" }));
+      const card = await runCard();
+      await waitFor(() => expect(within(card).getByText(nameOnly)).toBeInTheDocument());
+      expect(screen.getByRole("region", { name: "Comments" })).toBeInTheDocument();
+      expect(document.querySelector(".timeline-panel")).toHaveAttribute("hidden");
+    }, TEST_TIMEOUT_MS);
+
+    it.each(surfaces)("#326 adds no line or row for a clean document from the %s", async (surface) => {
+      await arrange(open, null);
+      fireEvent.click(within(await commentSurface(surface)).getByRole("button", { name: "Address with AI" }));
+      const card = await runCard();
+      expect(within(card).queryByText("↑ OUT")).toBeNull();
+      expect(card.querySelector(".agent-working-card__outbound")).toBeNull();
+    }, TEST_TIMEOUT_MS);
+
+    it("#326 shows the line for Try again after a failed comment run", async () => {
+      await arrange(thread("c326", {
+        body: "clarify this", anchor, concluded_run: { run_id: "run-old", outcome: "failed" },
+      }));
+      fireEvent.click(within(await commentSurface("comments column")).getByRole("button", { name: "Try again" }));
+      const card = await runCard();
+      await waitFor(() => expect(within(card).getByText(edited)).toBeInTheDocument());
+    }, TEST_TIMEOUT_MS);
+
+    it("#326 shows the line for Try again — add guidance… on a reopened comment", async () => {
+      await arrange(thread("c326", { body: "clarify this", anchor, reopened: true }));
+      const comment = await commentSurface("comments column");
+      fireEvent.click(within(comment).getByRole("button", { name: "Try again — add guidance…" }));
+      fireEvent.change(within(comment).getByRole("textbox", { name: "Guidance for re-delegation" }),
+        { target: { value: "be shorter" } });
+      fireEvent.click(within(comment).getByRole("button", { name: "Try again" }));
+      const card = await runCard();
+      await waitFor(() => expect(within(card).getByText(edited)).toBeInTheDocument());
+    }, TEST_TIMEOUT_MS);
+  });
+
   describe("#2539 collapsed batch", () => {
     it("keeps the Address all filter and held opt-in through reopening and resets both after a tab switch", async () => {
       openDocumentMock.mockResolvedValue({ content: "# Draft\n", revision: "r0" });

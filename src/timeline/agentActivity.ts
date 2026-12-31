@@ -154,6 +154,10 @@ export interface StartRunResult {
   queuedPosition: number | null;
 }
 
+/** An admitted comment run as its starter reports it to the Timeline: the backend's
+ * acknowledgement, plus J13's line for the documents captured at submit (`withOutboundContext`). */
+export type AdmittedCommentRun = StartRunResult & { outboundContext?: string };
+
 /** One atomic Address admission: the thread reservation and run queue acceptance share the
  * backend's comment write lane (FR-CMT-10). `progress` is J4's batch accounting, including the
  * single-thread case. */

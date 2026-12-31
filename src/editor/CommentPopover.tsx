@@ -19,8 +19,13 @@ import {
 } from "../comments/ipc";
 import type { Anchor, CommentDocumentOwner, CommentRunLink, CommentThread, LinkedChangeDecision } from "../comments/types";
 import { isMac } from "./keymap";
-import { startAddressRun, type StartRunResult } from "../timeline/agentActivity";
-import { activeDocumentContentSent, NO_OPEN_DOCUMENTS_READER, type OpenDocumentsSnapshot } from "../timeline/referenceData";
+import { startAddressRun, type AdmittedCommentRun, type StartRunResult } from "../timeline/agentActivity";
+import {
+  activeDocumentContentSent,
+  NO_OPEN_DOCUMENTS_READER,
+  withOutboundContext,
+  type OpenDocumentsSnapshot,
+} from "../timeline/referenceData";
 
 /**
  * What the popover is showing: a not-yet-created thread anchored at (or, with `selection: null`,
@@ -75,7 +80,7 @@ export interface CommentPopoverProps {
    * (`EditorShell` → `TabbedEditor` → `App`). Omitted in a caller with no timeline to raise it in
    * (e.g. this component's own unit tests), matching every other optional prop here. */
   onAddressRunFailed?: (root: string, error: unknown) => void;
-  onAddressRunStarted?: (root: string, run: StartRunResult) => void;
+  onAddressRunStarted?: (root: string, run: AdmittedCommentRun) => void;
   /** Accepted run identity and D31 fact, captured with the same submit envelope sent to transport. */
   onCommentRunLink?: (root: string, owner: CommentDocumentOwner, threadId: string, link: CommentRunLink) => void;
   onFocusChange?: (changeId: string) => boolean;
@@ -215,7 +220,7 @@ export function CommentPopover({
       setAdmittingRun(false);
     }
     if (admittedRun) {
-      onAddressRunStarted?.(root, admittedRun);
+      onAddressRunStarted?.(root, withOutboundContext(admittedRun, submittedDocuments));
       onCommentRunLink?.(root, owner, activeThread.id, {
         runId: admittedRun.id,
         sentText: activeDocumentContentSent(submittedDocuments),

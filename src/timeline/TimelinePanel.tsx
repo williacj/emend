@@ -27,6 +27,7 @@ import {
   startAddressRun,
   startRun,
   stopRun,
+  type AdmittedCommentRun,
   type RunStatus,
   type StartRunResult,
 } from "./agentActivity";
@@ -54,7 +55,12 @@ import {
 } from "./permission";
 import { ProjectGroundingCard } from "./ProjectGroundingCard";
 import { TimelineHostAction } from "./TimelineHostAction";
-import { activeDocumentOutboundDisclosure, NO_OPEN_DOCUMENTS_READER, type OpenDocumentsSnapshot } from "./referenceData";
+import {
+  activeDocumentOutboundDisclosure,
+  NO_OPEN_DOCUMENTS_READER,
+  withOutboundContext,
+  type OpenDocumentsSnapshot,
+} from "./referenceData";
 import {
   createAgentWorkingCard,
   createChatMessageCard,
@@ -365,7 +371,19 @@ function acknowledgeQueuedRun(
   ];
 }
 
-function acknowledgeAddressRun(prev: TimelineCard[], run: StartRunResult, timestamp?: string): TimelineCard[] {
+/** Raises the admitted run's card if no push has yet, and gives it J13's line either way: a fast
+ * run's activity push can create its card before the admission answers. */
+function acknowledgeAddressRun(prev: TimelineCard[], run: AdmittedCommentRun, timestamp?: string): TimelineCard[] {
+  return attachOutboundContext(ensureAddressRunCard(prev, run, timestamp), run.id, run.outboundContext);
+}
+
+function attachOutboundContext(cards: TimelineCard[], runId: string, outboundContext?: string): TimelineCard[] {
+  if (!outboundContext) return cards;
+  return cards.map((card) =>
+    card.kind === "agent-working" && card.runId === runId ? { ...card, outboundContext } : card);
+}
+
+function ensureAddressRunCard(prev: TimelineCard[], run: StartRunResult, timestamp?: string): TimelineCard[] {
   if (prev.some((card) => card.kind === "agent-working" && card.runId === run.id)) return prev;
   if (run.queuedPosition !== null) return acknowledgeQueuedRun(prev, run, timestamp);
   return [...prev, createAgentWorkingCard({
@@ -724,7 +742,7 @@ interface RenderCardOptions {
    * exist for does not apply to it.
    */
   onAddressRunFailed: (root: string, error: unknown) => void;
-  onAddressRunStarted: (root: string, run: StartRunResult) => void;
+  onAddressRunStarted: (root: string, run: AdmittedCommentRun) => void;
   /** Every run this panel currently holds a *queued* card for — what tells ux-design.md §2's rung 1
    * apart from its rung 2 on a comment card (issue #2228). Derived from `cards` rather than polled:
    * the queued phase is already modelled there (`ClientRunPhase`, written from `start_run`'s
@@ -1121,6 +1139,10 @@ export function TimelinePanel({
   const persistedContinuityNoticeIds = useRef(
     new Set(initialCards.filter(isContinuityNoticeCard).map((card) => card.id)),
   );
+  // Runs given J13's line at admission whose stored snapshot does not hold it yet. A run can end,
+  // and be persisted, before its admission answers; it is then appended again, and rehydrate keeps
+  // the later snapshot.
+  const unpersistedLineRunIds = useRef(new Set<string>());
 
   const filteredCards = useMemo(() => filterCardsByFacet(cards, activeFacetId), [cards, activeFacetId]);
 
@@ -1526,7 +1548,8 @@ export function TimelinePanel({
     },
     [now],
   );
-  const handleAddressRunStarted = useCallback((_root: string, run: StartRunResult) => {
+  const handleAddressRunStarted = useCallback((_root: string, run: AdmittedCommentRun) => {
+    if (run.outboundContext) unpersistedLineRunIds.current.add(run.id);
     if (batchAdmissionPending.current) {
       batchAdmissionPending.current.knownOtherRunIds.add(run.id);
       setSeparateAdmissionRevision((revision) => revision + 1);
@@ -1626,11 +1649,12 @@ export function TimelinePanel({
   useEffect(() => {
     if (!root) return;
     for (const card of cards) {
-      if (!isTerminalAgentWorkingCard(card) || persistedTerminalRunIds.current.has(card.runId)) {
-        continue;
-      }
+      if (!isTerminalAgentWorkingCard(card)) continue;
+      const owesLine = card.outboundContext !== undefined && unpersistedLineRunIds.current.has(card.runId);
+      if (persistedTerminalRunIds.current.has(card.runId) && !owesLine) continue;
       if (batchAdmissionPending.current && !batchAdmissionPending.current.knownOtherRunIds.has(card.runId)) continue;
       persistedTerminalRunIds.current.add(card.runId);
+      unpersistedLineRunIds.current.delete(card.runId);
       void appendTranscriptEvent(root, card).catch(() => {});
     }
     // `root` changes remount this panel; the ref is therefore scoped to exactly one project open.
@@ -2054,8 +2078,17 @@ export function TimelinePanel({
     fresh.filter(isTerminalAgentWorkingCard).forEach((card) => {
       persistedTerminalRunIds.current.add(card.runId);
     });
-    setCards((prev) => mergeTimelineCards(prev, fresh, "after"));
+    // A run card already raised by an activity push wins the merge, so its line is carried over.
+    const owedLines = fresh.filter((card): card is AgentWorkingCardData =>
+      card.kind === "agent-working" && card.outboundContext !== undefined);
+    owedLines.forEach((card) => unpersistedLineRunIds.current.add(card.runId));
+    setCards((prev) => owedLines.reduce(
+      (next, card) => attachOutboundContext(next, card.runId, card.outboundContext),
+      mergeTimelineCards(prev, fresh, "after"),
+    ));
     fresh.forEach((card) => {
+      // A live or queued run is session-only; the effect above persists its terminal snapshot.
+      if (card.kind === "agent-working" && !isTerminalAgentWorkingCard(card)) return;
       if (root && card.kind !== "project-grounding") void appendTranscriptEvent(root, card).catch(() => {});
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `root` changes remount the panel
@@ -2208,12 +2241,8 @@ export function TimelinePanel({
         // result so the user can cancel it immediately.
         const admittedRun = result.run;
         if (admittedRun) {
-          const outboundContext = activeDocumentOutboundDisclosure(submittedDocuments);
-          setCards((prev) => acknowledgeAddressRun(prev, admittedRun, now?.()).map((card) =>
-            card.kind === "agent-working" && card.runId === admittedRun.id
-              ? { ...card, ...(outboundContext ? { outboundContext } : {}) }
-              : card,
-          ));
+          const acknowledged = withOutboundContext(admittedRun, submittedDocuments);
+          setCards((prev) => acknowledgeAddressRun(prev, acknowledged, now?.()));
           onBatchRunAccepted?.(admittedRun.id);
           if (cancelledRunIdsRef.current.has(admittedRun.id)) {
             concludeAddressRunsFor(admittedRun.id, "stopped");
