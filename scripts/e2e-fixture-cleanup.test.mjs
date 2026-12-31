@@ -482,15 +482,31 @@ test("a probe and a removal that both fail leave the removal's own failure messa
 
 test("a failure while printing evidence does not replace the removal's own failure message", async () => {
   const project = createFixtureProject("# fixture\n");
-  const hold = mock.method(evidenceSink, "hold", () => {
+  const refuse = () => {
     throw new Error("evidence could not be written");
+  };
+  const hold = mock.method(evidenceSink, "hold", refuse);
+  // The removal settles while the evidence is still being collected, and saying so fails too.
+  let completionAttempted = false;
+  completionWaiters.set(project.root, () => {
+    completionAttempted = true;
+    refuse();
   });
+  const unhandled = [];
+  const record = (reason) => unhandled.push(reason.message);
+  process.on("unhandledRejection", record);
   try {
-    const error = await stallRemoval(project, { stallEvidence: 50 });
+    const error = await stallRemoval(project, { stallEvidence: 30_000 });
+    // Unhandled rejections are raised between event-loop turns.
+    await new Promise(setImmediate);
 
     assert.ok(hold.mock.callCount() > 0, "expected the evidence to have been attempted");
+    assert.ok(completionAttempted, "expected the removal's completion to have been reported");
+    assert.deepEqual(unhandled, []);
     assert.match(error.message, /did not settle within 25ms.*remaining entries: notes\.md$/);
   } finally {
+    process.off("unhandledRejection", record);
+    completionWaiters.delete(project.root);
     hold.mock.restore();
     rmSync(project.root, { recursive: true, force: true });
   }

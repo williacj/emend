@@ -122,17 +122,17 @@ async function removeDirectory(root, budgetMs, evidenceMs) {
     removal = retried().finally(observation.end);
     // A removal the budget gave up on keeps running. If it goes on to finish, say how long it took,
     // however late: that tells a slow removal from one that never ends.
-    removal.then(
-      () => {
+    removal
+      .then(() => {
         if (!overdue) return;
         console.warn(
           `fixture cleanup: directory removal completed after ${Date.now() - startedAt}ms, ` +
             `past its ${budgetMs}ms budget [root ${root}]`,
         );
-      },
-      // A late failure is not a completion; `bounded` already handles the rejection.
-      () => {},
-    );
+      })
+      // A late failure is not a completion, and `bounded` already handles it. A line that cannot
+      // be printed has nowhere else to go; neither may replace the removal's own failure.
+      .catch(() => {});
     await bounded(removal, budgetMs, () => {
       overdue = true;
       // Taken at the limit, so it names what was left then rather than after the evidence.
