@@ -30,7 +30,7 @@ use textops::critic::{parse, Markup, MarkupKind};
 use textops::{Revision, Utf16Offsets};
 use uuid::Uuid;
 
-use crate::store::changes::{join, ChangeRecord};
+use crate::store::changes::{join_preferring, ChangeRecord};
 use crate::store::service::SidecarStore;
 
 use super::document::CommandError;
@@ -300,7 +300,8 @@ fn identities(
     if markups.is_empty() {
         return Vec::new();
     }
-    let joined = join(content, markups, &records.iter().collect::<Vec<_>>());
+    let held: Vec<&ChangeRecord> = records.iter().collect();
+    let joined = join_preferring(content, markups, &held, |record| record.decided().is_none());
     let generation = Revision::of(content);
     // No document named means nothing to scope the synthetic *to* beyond the content itself —
     // an empty segment, never an invented document name.

@@ -6,6 +6,7 @@ use emend_lib::agent::state::McpContext;
 use emend_lib::commands::adoption::{
     land_adoption_deciding_on, prepare_adoption_on, AdoptionCoordinator,
 };
+use emend_lib::commands::changes::standing_changes;
 use emend_lib::commands::document::{
     save_document_as_deciding_on, save_document_deciding_on, CommandError,
 };
@@ -114,6 +115,53 @@ fn deciding_either_of_two_identical_changes_leaves_the_other_listed() {
             );
             assert_eq!(stored(&dir, DOC, &ids[other]), Some(None));
         }
+    }
+}
+
+/// Insertions `red` and `blue`: `red` is decided and saved, then the pending `blue` is retyped as
+/// `red`. The two markers' texts no longer tell them apart, and each keeps its identity and outcome.
+#[test]
+fn editing_a_pending_change_into_a_decided_ones_text_keeps_their_identities() {
+    for (decision, text) in [(Accept, "red"), (Reject, "")] {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(DOC), "one two\n").unwrap();
+        let context = McpContext::new(dir.path(), vec![DOC.to_string()]);
+        let revision = context.get_document_state(DOC).unwrap()["revision"].clone();
+        context
+            .propose_changes(&json!({
+                "doc": DOC,
+                "revision": revision,
+                "edits": [
+                    { "range": { "offset": 0, "length": 0 }, "replacement": "red" },
+                    { "range": { "offset": 4, "length": 0 }, "replacement": "blue" }
+                ],
+                "summary": "two insertions"
+            }))
+            .unwrap();
+        let mut listed = pending(&dir);
+        listed.sort_by_key(|change| change["anchor"]["offset"].as_u64());
+        let [decided, undecided] =
+            [0, 1].map(|index: usize| listed[index]["id"].as_str().unwrap().to_string());
+        let decisions = buffer(&[(&decided, Some(decision)), (&undecided, None)]);
+        let content = std::fs::read_to_string(dir.path().join(DOC))
+            .unwrap()
+            .replacen("{++red++}", text, 1);
+        save(&dir, &content, &decisions).unwrap();
+
+        let edited = content.replace("{++blue++}", "{++red++}");
+        save(&dir, &edited, &decisions).unwrap();
+
+        assert_eq!(pending_ids(&dir), std::slice::from_ref(&undecided));
+        assert_eq!(stored(&dir, DOC, &decided), Some(Some(decision.into())));
+        assert_eq!(stored(&dir, DOC, &undecided), Some(None));
+        // The editor's parse, after a restart, does not hand the marker the decided change's id.
+        let root = dir.path().to_string_lossy().into_owned();
+        let standing = standing_changes(root, vec![decided.clone()]).unwrap();
+        assert!(standing.is_empty());
+        // Nor does a save from a buffer that never held the decision.
+        save(&dir, &edited, &buffer(&[])).unwrap();
+        assert_eq!(pending_ids(&dir), [undecided]);
+        assert_eq!(stored(&dir, DOC, &decided), Some(Some(decision.into())));
     }
 }
 

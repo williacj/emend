@@ -242,6 +242,46 @@ enum Claim {
     Contested,
 }
 
+/// [`join`] in two passes: the `preferred` records first, then the others over the markers left.
+/// A preferred record the first pass did not place may still be any leftover marker of its kind
+/// (retyped, or one of identical twins), so no other record of that kind takes one: a pending
+/// change is never handed a decided change's identity.
+pub fn join_preferring(
+    content: &str,
+    markups: &[Markup],
+    records: &[&ChangeRecord],
+    preferred: impl Fn(&ChangeRecord) -> bool,
+) -> Vec<Option<usize>> {
+    let (first, second): (Vec<usize>, Vec<usize>) =
+        (0..records.len()).partition(|&index| preferred(records[index]));
+    let held: Vec<&ChangeRecord> = first.iter().map(|&index| records[index]).collect();
+    let mut matched: Vec<Option<usize>> = join(content, markups, &held)
+        .into_iter()
+        .map(|found| found.map(|index| first[index]))
+        .collect();
+
+    let unplaced: Vec<ChangeType> = first
+        .iter()
+        .filter(|&&index| !matched.contains(&Some(index)))
+        .map(|&index| records[index].kind)
+        .collect();
+    let others: Vec<usize> = second
+        .into_iter()
+        .filter(|&index| !unplaced.contains(&records[index].kind))
+        .collect();
+    let held: Vec<&ChangeRecord> = others.iter().map(|&index| records[index]).collect();
+    let (slots, left): (Vec<usize>, Vec<Markup>) = markups
+        .iter()
+        .cloned()
+        .enumerate()
+        .filter(|(slot, _)| matched[*slot].is_none())
+        .unzip();
+    for (slot, found) in slots.into_iter().zip(join(content, &left, &held)) {
+        matched[slot] = found.map(|index| others[index]);
+    }
+    matched
+}
+
 /// What the marker-to-record join says about one document's text.
 struct Liveness<'a> {
     /// Ids of the records whose marker is in the text.
@@ -250,36 +290,25 @@ struct Liveness<'a> {
     unclaimed: Vec<ChangeType>,
 }
 
-/// [`join`] in two passes: the `preferred` records first, then the others over the markers left.
-/// A decided record therefore never contests a marker with an undecided one that shares its text.
 fn liveness<'a>(
     content: &str,
     records: &[&'a ChangeRecord],
     preferred: impl Fn(&ChangeRecord) -> bool,
 ) -> Liveness<'a> {
-    let mut markups = parse(content);
-    let mut live = BTreeSet::new();
-    let (first, second): (Vec<&ChangeRecord>, Vec<&ChangeRecord>) = records
-        .iter()
-        .copied()
-        .partition(|record| preferred(record));
-    for pass in [first, second] {
-        let matched = join(content, &markups, &pass);
-        live.extend(
-            matched
-                .iter()
-                .flatten()
-                .map(|&index| pass[index].id.as_str()),
-        );
-        markups = markups
-            .into_iter()
-            .zip(matched)
-            .filter_map(|(markup, index)| index.is_none().then_some(markup))
-            .collect();
-    }
+    let markups = parse(content);
+    let matched = join_preferring(content, &markups, records, preferred);
     Liveness {
-        live,
-        unclaimed: markups.iter().map(|m| ChangeType::of(&m.kind)).collect(),
+        live: matched
+            .iter()
+            .flatten()
+            .map(|&index| records[index].id.as_str())
+            .collect(),
+        unclaimed: markups
+            .iter()
+            .zip(&matched)
+            .filter(|(_, found)| found.is_none())
+            .map(|(markup, _)| ChangeType::of(&markup.kind))
+            .collect(),
     }
 }
 
