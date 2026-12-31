@@ -33,7 +33,8 @@
 //! An interrupted upgrade is finished by running it again: comment events the log already holds
 //! are not appended twice, and a legacy directory is read only while its `.v1-migrated` name is
 //! free. A sidecar whose name decodes to a path outside the project is left unread and reported.
-//! While a link stands where the upgrade would write, it writes nothing (FR-ED-1).
+//! While a symbolic or hard link stands where the upgrade would write, it writes nothing
+//! (FR-ED-1).
 //! The disk-facing pieces that don't depend on doc identity
 //! ([`read_v1_comments`]/[`read_v1_track_changes`], including the
 //! truncated/corrupt-JSON ugly case) remain usable standalone for a caller that
@@ -991,7 +992,8 @@ pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1Up
 }
 
 /// Whether a write of the upgrade could follow a link out of Emend's own files, and so into a
-/// document. A project can bring links with it. What cannot be examined counts as one.
+/// document: a symbolic link, or a file that has another name. A project can bring links with it.
+/// What cannot be examined counts as one.
 fn sidecar_outputs_hold_a_link(emend: &Path) -> bool {
     fn holds_a_link(path: &Path) -> io::Result<bool> {
         let kind = path.symlink_metadata()?.file_type();
@@ -1002,7 +1004,7 @@ fn sidecar_outputs_hold_a_link(emend: &Path) -> bool {
                 }
             }
         }
-        Ok(kind.is_symlink())
+        Ok(kind.is_symlink() || (kind.is_file() && name_count(path)? > 1))
     }
     let absent_or = |found: io::Result<bool>| {
         found.unwrap_or_else(|error| error.kind() != io::ErrorKind::NotFound)
@@ -1011,6 +1013,31 @@ fn sidecar_outputs_hold_a_link(emend: &Path) -> bool {
         || ["docs.json.tmp", "comments", "changes"]
             .iter()
             .any(|output| absent_or(holds_a_link(&emend.join(output))))
+}
+
+/// How many names (hard links) the file at `path` has.
+#[cfg(unix)]
+fn name_count(path: &Path) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(path.symlink_metadata()?.nlink())
+}
+
+/// How many names (hard links) the file at `path` has.
+#[cfg(windows)]
+fn name_count(path: &Path) -> io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let file = fs::File::open(path)?;
+    // SAFETY: the structure is plain integers, for which all zeroes is a value.
+    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open for the whole call, and `information` is a valid place to write.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(information.nNumberOfLinks.into())
 }
 
 /// Appends the events `doc_id`'s log does not already hold, so a run that follows an interrupted

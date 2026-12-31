@@ -149,11 +149,12 @@ rename or move updates only that map.
   names no document revision, with empty context, so a reader never trusts the
   offsets and places it only where the quote occurs exactly once, never on
   similar text (D17).
-- **The D22 importer writes through no link.** A project can bring symbolic links
-  with it, and a write through one could land in a document. While `.emend/`,
-  `.emend/docs.json.tmp` or anything under `.emend/comments/` or `.emend/changes/`
-  is a link, the importer writes nothing, names the version 1 files it left, and
-  tries again at the next open.
+- **The D22 importer writes through no link.** A project can bring symbolic or
+  hard links with it, and a write through one could land in a document. While
+  `.emend/`, `.emend/docs.json.tmp` or anything under `.emend/comments/` or
+  `.emend/changes/` is a symbolic link, or `.emend/docs.json.tmp` or a file under
+  those two folders has more than one name (a hard link), the importer writes
+  nothing, names the version 1 files it left, and tries again at the next open.
 - **A comment log's file name is its author with unsafe characters replaced.**
   Control characters and `/ \ : * ? " < > |` become `_` in `<author>.jsonl`, and
   an empty author is written to `_.jsonl`. The events keep the author as
