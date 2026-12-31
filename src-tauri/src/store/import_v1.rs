@@ -1384,6 +1384,7 @@ mod decode_stem_tests {
 #[cfg(test)]
 mod run_v1_upgrade_tests {
     use super::*;
+    use std::path::Component;
     use tempfile::TempDir;
 
     fn v1_comment(id: &str, text: &str) -> String {
@@ -1750,17 +1751,28 @@ mod run_v1_upgrade_tests {
     }
 
     /// A project folder beside a `secret.md` outside it, with legacy sidecars whose names decode
-    /// to that file by `..`, by an absolute path and through a symlinked folder.
+    /// to that file by `..`, by a path from the filesystem root and, on unix, through a symlinked
+    /// folder.
     fn project_with_escaping_sidecars() -> (TempDir, PathBuf, Vec<PathBuf>) {
         let outer = TempDir::new().unwrap();
         let root = outer.path().join("project");
         fs::create_dir(&root).unwrap();
         fs::write(outer.path().join("secret.md"), "{++secret++} text").unwrap();
-        let absolute = outer.path().canonicalize().unwrap().join("secret.md");
-        let mut stems = vec![
-            "..__secret.md".to_string(),
-            absolute.to_string_lossy().replace(['/', '\\'], "__"),
-        ];
+        // No drive prefix: a Windows filename cannot hold `:` or `?`, and a rooted path
+        // resolves on the project's own drive.
+        let from_root: String = outer
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("secret.md")
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(part) => Some(format!("__{}", part.to_string_lossy())),
+                _ => None,
+            })
+            .collect();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut stems = vec!["..__secret.md".to_string(), from_root];
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(outer.path(), root.join("link")).unwrap();
