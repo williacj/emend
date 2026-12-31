@@ -893,6 +893,8 @@ A review run of `cargo test --workspace` at `c210fb9` failed in the `emend` libr
 
 One full e2e run at that head also failed with `openProject` unanswered and `close_project` timing out; the file and the suite passed when rerun. Carded as #453.
 
+A review run at `0243497` saw `J7 script approval` exceed 30 s with an aborted driver request. It did not recur in full-suite runs, 40 repeats of that test or 5 repeats of the J7 tests beside `cargo test --workspace`. Carded as #459.
+
 ## 2026-12-30 — #325: a run reveal undone by tail-follow in a short feed
 
 The #2538 browser journey landed its run card at 329.55px, not 12px, in 6 of 30 repeats. A clearance reveal in a feed shorter than the viewport scrolls into its own trailing inset. Tail-follow computes the maximum scroll without that inset (0), so it read the reader as at the tail, and when the comment card above grew it wrote `scrollTop = 0`. `VirtualList` now holds such a reveal until the reader scrolls. Whether the growth came before or after the reveal was the race. Logging `scrollTop` state, the DOM `scrollTop` and the row offsets on each commit showed it.

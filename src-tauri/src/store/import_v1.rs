@@ -236,7 +236,8 @@ fn resolve_comment_anchor(doc: Option<&Document>, range: &V1TextRange) -> Commen
 
     for start in v1_offset_starts(text, range.start_offset) {
         if let Some(form) = forms.iter().find(|form| text[start..].starts_with(*form)) {
-            return CommentAnchorResolution::Resolved(Anchor::new(doc, start, form.len()));
+            let (start, length) = whole_line_ending(text, start, form.len());
+            return CommentAnchorResolution::Resolved(Anchor::new(doc, start, length));
         }
     }
 
@@ -317,6 +318,16 @@ fn line_ending_forms(quote: &str) -> [String; 3] {
     [quote.to_string(), lf, crlf]
 }
 
+/// The match at `start`, widened to take in the CR where it begins on the LF of a CRLF, so it
+/// never splits a line ending and one passage is one match whichever form found it.
+fn whole_line_ending(text: &str, start: usize, length: usize) -> (usize, usize) {
+    if text[start..].starts_with('\n') && text[..start].ends_with('\r') {
+        (start - 1, length + 1)
+    } else {
+        (start, length)
+    }
+}
+
 /// Every place any of `forms` occurs in `text`, overlapping ones included, as `(start, length)`.
 fn occurrences(text: &str, forms: &[String]) -> BTreeSet<(usize, usize)> {
     let mut found = BTreeSet::new();
@@ -326,7 +337,7 @@ fn occurrences(text: &str, forms: &[String]) -> BTreeSet<(usize, usize)> {
         };
         let mut from = 0;
         while let Some(at) = text[from..].find(form.as_str()) {
-            found.insert((from + at, form.len()));
+            found.insert(whole_line_ending(text, from + at, form.len()));
             from += at + first.len_utf8();
         }
     }

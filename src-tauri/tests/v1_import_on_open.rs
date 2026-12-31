@@ -179,20 +179,43 @@ fn a_v1_comment_stays_on_the_occurrence_its_utf16_offsets_name() {
 
 #[test]
 fn a_v1_quote_beside_punctuation_is_attached_after_text_was_added_before_it() {
-    let dir = TempDir::new().unwrap();
-    let document = "A new first line.\nWe went home, then slept.\n";
-    write(dir.path(), "notes.md", document);
-    write_comments(
-        dir.path(),
-        "notes.md.json",
-        &[comment("c1", "We went home, then slept.\n", "home", false)],
-    );
+    // Each case is the text v1 commented on, the quote, the text now and the passage expected.
+    for (commented, quote, document, passage) in [
+        (
+            "We went home, then slept.\n",
+            "home",
+            "A new first line.\nWe went home, then slept.\n",
+            "home",
+        ),
+        // A quote that starts at a line ending is still one passage when the endings are CRLF.
+        (
+            "before\nunique passage\n",
+            "\nunique passage",
+            "prefix before\r\nunique passage\r\n",
+            "\r\nunique passage",
+        ),
+        // Here the stored offset falls between the CR and the LF.
+        (
+            "before\nunique passage\n",
+            "\nunique passage",
+            "intro\r\nunique passage\r\n",
+            "\r\nunique passage",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "notes.md", document);
+        write_comments(
+            dir.path(),
+            "notes.md.json",
+            &[comment("c1", commented, quote, false)],
+        );
 
-    let (_session, root) = open(dir.path());
-    let thread = &threads(&root, "notes.md")["c1"];
+        let (_session, root) = open(dir.path());
+        let thread = &threads(&root, "notes.md")["c1"];
 
-    assert!(!thread.orphaned);
-    assert_eq!(quoted(document, thread), "home");
+        assert!(!thread.orphaned, "{document:?}");
+        assert_eq!(quoted(document, thread), passage, "{document:?}");
+    }
 }
 
 #[test]
