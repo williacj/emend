@@ -695,6 +695,44 @@ impl SidecarStore {
         )
     }
 
+    /// Clears the pending mark of every thread a normally completed run still holds (FR-CMT-2).
+    /// A thread the run delivered to, or defended, holds no mark for it any more.
+    pub fn conclude_completed_run(
+        &self,
+        run_id: &str,
+        claim: &dyn Fn() -> bool,
+    ) -> Result<(), SidecarError> {
+        let transaction = self.comment_transaction();
+        if !claim() {
+            return Ok(());
+        }
+        for doc_id in self.comment_doc_ids()? {
+            for thread in transaction.fold_comments(doc_id)?.threads.into_values() {
+                if !thread
+                    .pending_addresses
+                    .iter()
+                    .any(|address| address.run_id == run_id)
+                {
+                    continue;
+                }
+                transaction.append_comment_event(
+                    doc_id,
+                    &CommentEvent {
+                        schema_version: comments::SCHEMA_VERSION,
+                        id: Uuid::new_v4().to_string(),
+                        parent_id: Some(thread.id.clone()),
+                        author: comments::APP_AUTHOR.to_string(),
+                        timestamp: changes::now_millis().max(thread.last_activity_at + 1),
+                        kind: EventKind::AddressCompleted {
+                            run_id: run_id.to_string(),
+                        },
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Records what the user did to tracked changes on every comment thread that links one of
     /// them: `Some` for an accept or reject, `None` for an undone decision (FR-CMT-3/7). A change
     /// no thread links, or one already in the asked state, appends nothing. Returns whether any

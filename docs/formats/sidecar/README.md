@@ -87,9 +87,11 @@ rename or move updates only that map.
 - **The app's own author value is `emend`.** An event the app records as a
   system-observed fact, not an action a person or the agent took, carries
   `author: "emend"` and lands in `.emend/comments/<document-uuid>/emend.jsonl`.
-  Today that is the `address_failed` the app appends at load for an
-  "Address with AI" run that no longer exists. Under TD-29 nothing reads a
-  pre-rename `.cowrite/`, so no event with the old author value is ever folded.
+  Today those are the `address_failed` the app appends at load for an
+  "Address with AI" run that no longer exists, and the `address_completed` it
+  appends when such a run finishes normally with a thread still pending. Under
+  TD-29 nothing reads a pre-rename `.cowrite/`, so no event with the old author
+  value is ever folded.
 - **`change-record.schema.json` is strict** on the fields it declares — this is
   Emend's own single-writer attribution format (D19), not a
   forward-compatibility surface, so an unrecognized `kind` is a contract
