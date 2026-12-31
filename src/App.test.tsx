@@ -172,6 +172,7 @@ const listenForProjectFilesRefreshesMock = vi.fn();
 // TD-18's backend-owned visibility qualifier (#1444) — ordinary paths are enumerable unless a
 // test deliberately models a tooling path the scanner hides before it can produce a row.
 const isProjectPathEnumerableMock = vi.fn(async (_path: string) => true);
+const listRecentProjectsMock = vi.fn();
 vi.mock("./stores/project", async (importActual) => {
   const actual = await importActual<typeof import("./stores/project")>();
   return {
@@ -182,6 +183,7 @@ vi.mock("./stores/project", async (importActual) => {
       handler: (notice: import("./stores/project").ProjectRoutingNotice) => void,
     ) => listenForProjectRoutingMock(handler),
     currentProject: () => currentProjectMock(),
+    listRecentProjects: () => listRecentProjectsMock(),
     isProjectPathEnumerable: (path: string) => isProjectPathEnumerableMock(path),
     listenForProjectFilesRefreshes: (...args: unknown[]) =>
       listenForProjectFilesRefreshesMock(...args),
@@ -420,6 +422,7 @@ function resetAppMocks() {
       },
     });
     isProjectPathEnumerableMock.mockReset().mockResolvedValue(true);
+    listRecentProjectsMock.mockReset().mockResolvedValue([]);
     openExternalLinkMock.mockReset().mockResolvedValue(undefined);
     // Quiet default (zero providers) — individual tests override where the provider state matters.
     detectProvidersMock.mockResolvedValue([
@@ -2233,6 +2236,65 @@ describe("App", () => {
       );
       expect(screen.getByRole("button", { name: "Open a folder…" })).toBeInTheDocument();
       expect(loadTabSessionMock).not.toHaveBeenCalledWith("/missing-project");
+    });
+
+    const recentEntry = {
+      root: "/sermon-notes",
+      location: "~/sermon-notes",
+      openedAtMs: 0,
+    };
+
+    it("choosing a Recent entry opens that project here without a folder picker", async () => {
+      listRecentProjectsMock.mockResolvedValue([recentEntry]);
+      render(<App />);
+
+      fireEvent.click(await screen.findByRole("button", { name: /sermon-notes/ }));
+
+      await waitFor(() => expect(routeProjectOpenMock).toHaveBeenCalledWith("/sermon-notes"));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Open a folder…" })).not.toBeInTheDocument(),
+      );
+      expect(pickProjectFolderMock).not.toHaveBeenCalled();
+    });
+
+    it("choosing a Recent entry another window holds stays on welcome with J9's status line", async () => {
+      listRecentProjectsMock.mockResolvedValue([recentEntry]);
+      const outcome = { status: "focused_other" as const, root: "/sermon-notes" };
+      routeProjectOpenMock.mockResolvedValueOnce(outcome);
+      render(<App />);
+      await waitFor(() => expect(projectRoutingEmit).not.toBeNull());
+
+      fireEvent.click(await screen.findByRole("button", { name: /sermon-notes/ }));
+      await waitFor(() => expect(routeProjectOpenMock).toHaveBeenCalledWith("/sermon-notes"));
+      act(() => projectRoutingEmit?.({ status: "finished", request_id: "request-1", outcome }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "sermon-notes is open in another window — brought it to the front.",
+      );
+      expect(screen.getByRole("button", { name: "Open a folder…" })).toBeInTheDocument();
+    });
+
+    it("choosing a Recent entry whose folder is gone shows J9's failure line and Try again", async () => {
+      listRecentProjectsMock.mockResolvedValue([recentEntry]);
+      const outcome = {
+        status: "failed" as const,
+        root: "/sermon-notes",
+        reason: "project_unavailable" as const,
+        failureRoute: "undetermined" as const,
+      };
+      routeProjectOpenMock.mockResolvedValueOnce(outcome);
+      render(<App />);
+      await waitFor(() => expect(projectRoutingEmit).not.toBeNull());
+
+      fireEvent.click(await screen.findByRole("button", { name: /sermon-notes/ }));
+      await waitFor(() => expect(routeProjectOpenMock).toHaveBeenCalledWith("/sermon-notes"));
+      act(() => projectRoutingEmit?.({ status: "finished", request_id: "request-1", outcome }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "Emend couldn’t open sermon-notes. That folder isn’t available to Emend.",
+      );
+      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Open a folder…" })).toBeInTheDocument();
     });
 
     it("keeps a dismissed in-flight request hidden through queue updates and returns for its outcome", async () => {

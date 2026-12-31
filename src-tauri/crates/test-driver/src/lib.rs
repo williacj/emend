@@ -39,7 +39,7 @@ use emend_lib::commands::document::{
     save_document_keeping_records_on, AnchorPosition, CommandError,
 };
 use emend_lib::commands::project::{
-    close_project_on, current_project_on, new_session, open_project_on,
+    close_project_on, current_project_on, list_recent_projects_on, new_session, open_project_on,
     project_path_is_enumerable_on, refresh_project_files_on, PROJECT_FILES_EVENT,
     PROJECT_ROUTING_EVENT,
 };
@@ -52,11 +52,12 @@ use emend_lib::commands::tabs::{
     TabSessionCoordinator,
 };
 use emend_lib::commands::transcript::CommandError as TranscriptCommandError;
-use emend_lib::instances::{ProjectRouteOutcome, RouteFailure};
+use emend_lib::instances::{Clock, ProjectRouteOutcome, RouteFailure, SystemClock};
 use emend_lib::project_files::{
     ProjectFilesError, ProjectFilesObserver, ProjectFilesRefreshNotice, ProjectFilesSnapshot,
 };
 use emend_lib::store::comments::{LinkedChangeDecision, RunConclusion};
+use emend_lib::store::recent_projects;
 use emend_lib::store::settings::{
     self as settings_store, Settings, SettingsObserver, SettingsPatch, SettingsService,
 };
@@ -1615,6 +1616,7 @@ pub fn serve(listener: TcpListener) {
         queue,
         session,
         production_voice_transport_factory(),
+        production_provider_detector(),
     );
 }
 
@@ -1634,15 +1636,24 @@ pub fn serve(listener: TcpListener) {
 /// injecting a fake `Spawn`.
 ///
 /// The HTTP driver remains request/response (§3.7): run progress is read from `/run_state`, while
-/// production backend notices are long-polled from the cursor-backed `/events` log. Event waits are
-/// the sole route dispatched off the serial command lane, so they cannot stall an ordinary command.
+/// production backend notices are long-polled from the cursor-backed `/events` log. The slow routes
+/// — event waits, voice model download and provider detection — are dispatched off the serial command
+/// lane, so they cannot stall an ordinary command.
 pub fn serve_with_queue(listener: TcpListener, queue: RunQueue) {
     serve_with_queue_in(
         listener,
         queue,
         new_session(),
         production_voice_transport_factory(),
+        production_provider_detector(),
     );
+}
+
+/// Seam for `/detect_providers`: a detection held open proves the driver keeps serving meanwhile.
+type ProviderDetector = Arc<dyn Fn() -> Vec<ProviderStatusPayload> + Send + Sync>;
+
+fn production_provider_detector() -> ProviderDetector {
+    Arc::new(detect_provider_payloads)
 }
 
 /// Test-only transport seam for the real HTTP command route. A held fake stream proves the
@@ -1676,7 +1687,13 @@ pub fn serve_with_queue_and_voice_transport(
     queue: RunQueue,
     transport: VoiceTransportFactory,
 ) {
-    serve_with_queue_in(listener, queue, new_session(), transport);
+    serve_with_queue_in(
+        listener,
+        queue,
+        new_session(),
+        transport,
+        production_provider_detector(),
+    );
 }
 
 /// Every piece of server-lifetime state a connection may need, bundled behind one reference so
@@ -1692,6 +1709,7 @@ struct DriverState {
     settings: Arc<SettingsService>,
     voice: Arc<ProductionVoiceRuntime>,
     voice_transport: VoiceTransportFactory,
+    providers: ProviderDetector,
     reconciled: Arc<comments::ReconciledDocs>,
     data_dir: std::path::PathBuf,
     tab_sessions: Arc<TabSessionCoordinator>,
@@ -1706,6 +1724,7 @@ fn serve_with_queue_in(
     queue: RunQueue,
     session: SharedOpenProject,
     voice_transport: VoiceTransportFactory,
+    providers: ProviderDetector,
 ) {
     // Server-lifetime like `queue`, for the same reason: one project runs per app instance, so one
     // armed-fault cell is all a script can meaningfully address (it is consumed by the next batch
@@ -1739,6 +1758,7 @@ fn serve_with_queue_in(
         settings,
         voice: Arc::new(production_runtime(data_dir.path())),
         voice_transport,
+        providers,
         reconciled,
         data_dir: data_dir.path().to_path_buf(),
         tab_sessions,
@@ -1802,9 +1822,10 @@ fn handle(
             });
             return;
         }
-        Ok((_, path, body)) if path == "/download_voice_model" => {
-            // The response still completes when the command does, but this request cannot occupy
-            // the serial accept lane: Cancel and status must be callable during a slow stream.
+        Ok((_, path, body)) if path == "/download_voice_model" || path == "/detect_providers" => {
+            // The response still completes when the command does, but these requests cannot occupy
+            // the serial accept lane: Cancel and status must be callable during a slow stream, and
+            // the desktop command already runs provider detection off the main thread.
             let state = Arc::clone(state);
             std::thread::spawn(move || {
                 let (status, body) = dispatch(&path, &body, &state);
@@ -2070,6 +2091,7 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                         },
                     ) {
                         Ok(()) => {
+                            recent_projects::remember(data_dir, &canonical, SystemClock.now_ms());
                             events.project_opened(&canonical);
                             observer.activate();
                             ProjectRouteOutcome::AdoptedHere { root: root.clone() }
@@ -2114,6 +2136,8 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         "/current_project" => run(body, |_: NoArgs| {
             Ok::<_, String>(current_project_on(session))
         }),
+        // No home folder here, so the fixture's locations are shown in full.
+        "/list_recent_projects" => run(body, |_: NoArgs| list_recent_projects_on(data_dir, None)),
         "/refresh_project_files" => run(body, |_: NoArgs| refresh_project_files_on(session)),
         "/events" => run(body, |a: EventsArgs| Ok::<_, String>(events.poll(a))),
         "/request_open_document" => run(body, |_: NoArgs| {
@@ -2300,8 +2324,8 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         }),
         "/detect_providers" => run(body, |_: NoArgs| {
             // Calls the sync helper (not the async `#[tauri::command]`) — the driver has no Tauri
-            // async runtime and already runs off the main thread, so the offload isn't needed here.
-            Ok::<Vec<ProviderStatusPayload>, CommandError>(detect_provider_payloads())
+            // async runtime; `handle` gives this request its own thread instead.
+            Ok::<Vec<ProviderStatusPayload>, CommandError>((state.providers)())
         }),
         // `commands::agent::start_run`/`stop_run`/`run_state` all take a Tauri `State<RunQueue>`
         // extractor this driver has no runtime to produce — `start_run_on` is the extractor-free
@@ -2900,6 +2924,56 @@ mod head_of_line_tests {
                 "the later request waited for a silent connection: {answered:?}"
             );
         }
+    }
+
+    /// Provider detection searches `PATH` and may run a provider CLI, which a loaded host makes
+    /// slow. The desktop command runs it off the main thread; here it must not hold the lane that
+    /// the teardown's `close_project` waits on.
+    #[test]
+    fn a_slow_provider_detection_does_not_hold_a_later_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+        let address = listener.local_addr().expect("read the bound port");
+        let (entered, detecting) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let detector: ProviderDetector = Arc::new(move || {
+            entered.send(()).expect("report the detection");
+            released
+                .lock()
+                .expect("wait for release")
+                .recv()
+                .expect("be released");
+            Vec::new()
+        });
+        std::thread::spawn(move || {
+            serve_with_queue_in(
+                listener,
+                RunQueue::new(|_: &RunRequest| -> Result<AgentSession, SessionError> {
+                    unreachable!("no run is started")
+                }),
+                new_session(),
+                production_voice_transport_factory(),
+                detector,
+            )
+        });
+
+        let mut slow = TcpStream::connect(address).expect("open the detection connection");
+        slow.write_all(b"POST /detect_providers HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
+            .expect("request detection");
+        detecting.recv().expect("detection starts");
+
+        let mut client = TcpStream::connect(address).expect("open a later connection");
+        client
+            .set_read_timeout(Some(REQUEST_START_TIMEOUT))
+            .expect("bound this client's own wait");
+        let response = request(&mut client, "/close_project");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+        release.send(()).expect("release the detection");
+        let mut detected = String::new();
+        slow.read_to_string(&mut detected)
+            .expect("read the detection");
+        assert!(detected.starts_with("HTTP/1.1 200"), "{detected}");
     }
 
     /// The silent connection is answered too, and with the status that says what happened to it —
