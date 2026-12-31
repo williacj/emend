@@ -6,6 +6,13 @@ ABOUTME: Companion to docs/functional-spec.md (decisions cited as D#/FR-#). Buil
 **Status:** Complete (2026-07-05). All 8 journeys interviewed with CJ; fresh-eyes review findings incorporated. **UXR-Q5** (§5) ratified by CJ 2026-07-22 (DH-7). **J2 project rail** (#698) ratified by CJ 2026-07-30 (DH-7) — the entire document is ratified.
 **Fidelity:** deliberately lo-fi — ASCII wireframes, annotated. Pixel design now exists and lives in `docs/design/` (see below); this document does not duplicate it.
 
+**Amendment — where the user finds Emend's log files, 2026-12-31 (williacj/emend#342) — proposed until the owner's verdict:** `docs/tech-design.md` §3.6 asks for a way to reveal Emend's log files for support, and this document gave it no place. It is now a button, `Show log files`, in **Settings → General** on macOS and Windows. §2 gains *Log files control*, which holds the behaviour: what the user sees, the exact words, and where the button is absent. This entry also amends each of these passages:
+
+- **§4's *Settings* inventory.** It lists the button.
+- **J8's Screen 1.** It says that the Settings trigger is on the welcome screen, which J8-Q1's *"available anytime in Settings"* already implied.
+
+Reviewer mode does not have the button, and J6 is unchanged. **UXR-Q32** carries what this leaves for the owner, its appearance included. Generated `docs/design/` is unchanged. Traces FR-X-2, FR-X-5, Principles 4 and 7, J6 and J8.
+
 **Amendment — `Address all…` saves an untitled document first, and a folder takes a name, 2026-12-26 (williacj/emend#388; the owner's acceptance of 2026-12-26 on williacj/emend#385, questions 9 and 10; D40 as amended, FR-ED-10, FR-ED-11 and FR-ED-12 as amended 2026-12-26):** submitting `Address all…` on an untitled document is an ask, as a post naming an agent and `Ask agent` are. Emend saves the document, and submits the batch run only once the save has succeeded. Where the save fails or is cancelled no batch run starts, and the document pane says so, because a batch posts nothing (FR-CMT-24). A name a folder has is not free for an auto-save. This entry amends each of these passages:
 
 - **J4's *Batch*.** It gains the untitled case: what the user sees during the save, after it, and where it fails or is cancelled. A thread whose own ask waits for the save counts as already in an agent run on the sheet.
@@ -527,6 +534,47 @@ Deferrals that share a string are one reason here, so a skip that gives the same
 - One `Locked` or `CheckoutChanged` skip takes any other reason off the screen, although that reason may still hold. The author sees nothing about it until a later checkpoint is skipped for it. The line then shows, and is announced, again.
 - An unattributed failure that keeps recurring can show again after each dismissal, because this line returns to the region in between and clears that failure's memory. Dismissing this line as well ends that.
 - A versioning tool that stopped partway and left a lock looks the same as a busy one, so the author learns of it only at the third such skip in a row.
+
+### Log files control (§4; FR-X-5; `docs/tech-design.md` §3.6; williacj/emend#342) — **proposed 2026-12-31**
+
+When something goes wrong, the user may need to send Emend's log files to whoever is helping them. This control takes the user to the files. Emend itself sends nothing: the user chooses what to send, and to whom.
+
+**Where it is.** It is a button in **Settings → General**, reached from the Settings trigger, in the same place on macOS and on Windows. No menu carries it on either platform. It is a button and not a setting, so using it saves nothing.
+
+**Its label** is `Show log files` on both platforms.
+
+**What the user is told first.** This sentence always shows with the button, so the user can read it before they reach the files:
+
+`Log files record what Emend has done on this computer. They may include private details, such as the names of your files and projects. Check them before you send them to anyone.`
+
+The sentence never says that the files are safe to share, or that they leave something out. `docs/tech-design.md`'s logging decision (williacj/emend#340) owns what the files hold. If it admits document text, prompts or agent replies, this sentence must name them.
+
+**What using it does.**
+
+| Case | What the user sees |
+|---|---|
+| There are log files | The computer's own file manager, Finder on macOS or File Explorer on Windows, opens a window on the folder that holds them. Emend opens no file and shows no message, because that window is the outcome |
+| There are no log files yet, whether or not the folder exists | The file manager does not open. Emend says `There are no log files yet.` |
+| The folder cannot be shown | Emend says `Emend couldn’t show the log folder. You can try opening it yourself:`, then the folder's full path on its own line, then `<detail>` |
+
+- `<detail>` is the failure's own text, placed last and inserted verbatim, under *Unattributed internal failure*'s rules for a failure Emend can attribute. It is omitted when there is none.
+- A folder that Emend cannot look inside is a folder that cannot be shown. Emend never reports it as having no log files.
+- The user can select and copy the path.
+
+**Where the messages show.** Each one shows in Settings, with the button, because Settings covers the status region. Emend announces it once, and focus stays on the button. It goes when the user uses the button again or closes Settings. Settings stays open in every case.
+
+**When it is available.**
+
+- **With a project open:** yes, in authoring and in workshop mode.
+- **With no project open:** yes. The welcome screen has the Settings trigger (J8), because a project that will not open is itself a reason to need the files. The button shows the same folder with or without a project open.
+- **When Settings cannot load or save its values:** yes. The button depends on no stored setting.
+- **In reviewer mode:** no. The button and its sentence are absent, not disabled (J6, *Mode boundary*). Reviewer chrome exposes no folder or filesystem control (*Review workspace states*), and Principle 7 keeps local project paths from a reviewer.
+
+**The costs, stated rather than implied:**
+
+- A reviewer whose review fails cannot reach the files from that window. They need an Emend window in author mode or on the welcome screen. UXR-Q32 asks the owner whether that is acceptable.
+- J15's fallback offers only `[Reload window]`, so the user cannot reach the button until the window has recovered or they have opened Emend again.
+- Where Emend has never been able to write a log file, the user reads `There are no log files yet.`, which is true but does not say why.
 
 ### Render-failure fallback states (J15; FR-X-5; #2130) — **ratified by the owner 2026-12-26**
 
@@ -1384,6 +1432,7 @@ The author's explicit activation is navigation they requested: if necessary it e
 - Provider detection distinguishes **not installed** (link to get it) from **installed, signed out** (walk through the CLI's own login — FR-X-9); status re-checks live so finishing a login in the terminal updates the card without restart.
 - **GitHub sign-in is deferred by design** — first mention here, first *demand* only when J5 needs it (D12) — but `[Connect now]` on the welcome card lets you do it upfront (J8-Q1: also available anytime in Settings).
 - Zero providers → no nagging: full editor-only mode with one quiet status chip.
+- **The Settings trigger is on this screen** (J8-Q1), so the user can reach Settings, and `Show log files` in it, before any project is open (§2 *Log files control*; proposed 2026-12-31, williacj/emend#342).
 
 **Screen 2 — project open.** Grounding is visible from minute one: timeline shows a one-time project card — *"Found 9 skills, 5 workflows, claude.md"* (tap to list them; FR-SKILL-1) — then workshop mode (J2) if no doc, or restored tabs (FR-ED-3).
 
@@ -2109,7 +2158,7 @@ Submit does **not** change the active facet: a filter the user deliberately set 
 
 This paragraph scopes **submit** only. Whether the document→timeline deep-link (Principle 6) should likewise restore a facet that hides its target thread is the same silent-no-op shape one interaction over, and is deliberately **not** decided here.
 
-**Settings (inventory only — the MUSTs need an address, not a wireframe):** theme (FR-X-6) · autosave on/off + interval (FR-ED-2) · **Reveal markup at cursor (off by default; §2, #2389)** · provider default for this project (FR-X-7) · GitHub account connect/disconnect + status (FR-X-9) · voice: enable, model download/manage, input device (FR-ED-5) · notifications: completion toggle (J7) · feedback entry (FR-X-6). `Reveal markup at cursor` belongs in **General** and uses `docs/design/` `1m`'s existing switch-row pattern; it earns no authoring-chrome slot under the toolbar budget above. Placement note for FR-SKILL-3b when it lands: overflow action on the timeline header ("Distill lessons from this session…").
+**Settings (inventory only — the MUSTs need an address, not a wireframe):** theme (FR-X-6) · autosave on/off + interval (FR-ED-2) · **Reveal markup at cursor (off by default; §2, #2389)** · provider default for this project (FR-X-7) · GitHub account connect/disconnect + status (FR-X-9) · voice: enable, model download/manage, input device (FR-ED-5) · notifications: completion toggle (J7) · feedback entry (FR-X-6) · `Show log files`, a button in **General** (§2 *Log files control*; proposed 2026-12-31, williacj/emend#342). `Reveal markup at cursor` belongs in **General** and uses `docs/design/` `1m`'s existing switch-row pattern; it earns no authoring-chrome slot under the toolbar budget above. Placement note for FR-SKILL-3b when it lands: overflow action on the timeline header ("Distill lessons from this session…").
 
 ---
 
@@ -2246,5 +2295,11 @@ This paragraph scopes **submit** only. Whether the document→timeline deep-link
   1. **The line's appearance.** `docs/design/` draws the author's status region for project-open messages only (`13a`–`13h`). It draws no message there that stands for as long as a condition lasts. Whether this line takes the region's existing treatment unchanged or a quieter one, and how it looks when clipped, is the owner's to answer through the design project. Blocking for the card that builds the line, and for nothing else here.
   2. **A checkpoint that fails, or does not run, for a reason §3.2c (5)'s table does not list.** Examples are a disk error, and an ignore rule Emend cannot restore (`docs/tech-design.md` §3.2c, *Before each checkpoint*). §2 covers the listed deferrals only, so nothing yet says what the author sees. Non-blocking.
 - [ ] **UXR-Q31 — whether a batch run takes focus when the user has moved on during its save (raised 2026-12-26 by williacj/emend#388, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble). J4 gives focus to the run card once an `Address all…` run is admitted (CJ, 2026-10-04). On a saved document that follows the user's submission at once. On an untitled document the save comes between them, and the user may be typing in the document when the run is admitted (J12 Phase G). Principle 2 argues for leaving focus where it is then. Until the owner rules, the 2026-10-04 rule holds unchanged. Non-blocking.
+- [ ] **UXR-Q32 — the log files control: what §2's *Log files control* leaves for the owner (raised 2026-12-31 by williacj/emend#342, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble).
+  1. **Appearance, for the owner's design project.** `docs/design/` draws none of these. Blocking for the card that builds the control (williacj/emend#343), and for nothing else here.
+     - The button and its sentence in General: their order among the other rows, and how the sentence wraps in a narrow Settings dialog.
+     - The two messages that show with the button, and how a long folder path fits.
+     - The Settings trigger on the welcome screen, on macOS and on Windows.
+  2. **Whether a reviewer needs a route to the log files.** §2 gives reviewer mode none, because J6 and Principle 7 keep folders and local paths out of it. A reviewer who never opens a project may then have no easy way to send the files when a review fails. A route would need an exception to those rules. Until the owner rules, reviewer mode has none. Non-blocking.
 - [x] **Visual design layer (`docs/design/`) ratified by CJ 2026-08-04 (DH-7):** the pixel layer becomes a fifth peer constitution document, binding on appearance as this one is binding on behavior; conflicts and ambiguities between any two constitution documents escalate to the owner rather than being resolved by the reader. See the header note for the split of authority, the no-hand-edit rule, and the treatment of `specs/state.md` "Known gaps."
 - [x] **FR-ED-1 editor-view control:** replace the one-label pressed/unpressed `Source` toggle with an always-readable `Rich text | Markdown` segmented control; the adjacent `Display:` selector remains a separate axis. A dropdown was rejected because a binary switch should take one click and placing two dropdowns together would blur their distinct meanings. (CJ sign-off, 2026-07-31 — #1020; amends §4 Author mode.) **Placement superseded 2026-08-05 (UXR-Q7.2):** `Display:` moves to the status bar under §4 "Toolbar row budget." The two remain separate axes — that was this amendment's substance and it stands — but they are no longer adjacent, so the "two dropdowns together" reasoning no longer applies to their arrangement.
