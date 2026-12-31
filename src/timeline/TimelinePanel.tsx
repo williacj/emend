@@ -2020,10 +2020,16 @@ export function TimelinePanel({
 
   // @anchor:timeline-panel-handle-submit
   const handleSubmit = (text: string, quote: QuotedExcerpt | null) => {
+    // Read once, at the submit, so the card's J13 line and the turn it describes come from the same
+    // snapshot. A run queued behind an active one (FR-AGENT-7) therefore still names what the user
+    // was looking at when they pressed Send. Without a `root` nothing runs, so nothing is carried.
+    const submittedDocuments = root ? openDocuments() : null;
+    const outboundContext = submittedDocuments && activeDocumentOutboundDisclosure(submittedDocuments);
     const card = createChatMessageCard("user", text, {
       id: createId?.(),
       timestamp: now?.(),
       quote: quote ?? undefined,
+      outboundContext: outboundContext ?? undefined,
     });
     setCards((prev) => [...prev, card]);
     // UXR-Q2 (ux-design §4 "Scroll motion", §1 Principle 2's *auto-scrolls* verb: "the user's own
@@ -2075,13 +2081,11 @@ export function TimelinePanel({
     // only `CommandError::InvalidArguments`, a blank prompt neither `MessageInput` nor this module
     // ever actually sends) is never silently swallowed (FR-X-5, UX Principle 7) — it renders
     // through the identical honest terminal-state path a spawn/queue failure already does.
-    if (root) {
+    if (root && submittedDocuments) {
       void startRun(root, text, operationTargets ?? [], {
         // FR-CHAT-4 (ambient) and FR-CHAT-3 (the quote) both ride this turn; `startRun` composes
-        // them onto the prompt in that order — see `referenceData.ts`. Read *here*, at the submit,
-        // so a run queued behind an active one (FR-AGENT-7) still names what the user was looking
-        // at when they pressed Send rather than what happens to be open at dequeue.
-        openDocuments: openDocuments(),
+        // them onto the prompt in that order — see `referenceData.ts`.
+        openDocuments: submittedDocuments,
         quote,
       })
         .then((result) => {

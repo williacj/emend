@@ -3,6 +3,7 @@
 // ABOUTME: quoted editor excerpt that deep-links back to its anchored range (UX Principle 6).
 import type { Anchor } from "../comments/types";
 import { isMac } from "../editor/keymap";
+import { OutboundLine } from "./OutboundLine";
 import type { ChatMessageCard as ChatMessageCardData } from "./types";
 import { TimelineCard } from "./TimelineCard";
 
@@ -68,10 +69,13 @@ export function ChatMessageCard({
         </span>
       }
       footer={
+        // An agent reply is the only card with refs and a sent message the only one with J13's line.
         showRefs ? (
           <span className="chat-message-card__refs">
             refs: {card.filesRead} {card.filesRead === 1 ? "file" : "files"} read
           </span>
+        ) : card.outboundContext ? (
+          <OutboundLine text={card.outboundContext} />
         ) : undefined
       }
     >

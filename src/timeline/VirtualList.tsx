@@ -153,9 +153,10 @@ export function VirtualList<T>({
   // e.g. a background history rehydrate, a window resize, or a new card arriving under a different
   // facet, never re-scrolls the user: exactly the scroll-stealing UX Principle 2 forbids.
   const appliedScrollRequest = useRef<VirtualListScrollRequest | undefined>(undefined);
-  // A just-submitted run can gain status text after its first measurement. Keep its explicit 4g
-  // landing through that growth, but stop at the first reader scroll (UXR-Q2).
-  const bottomReveal = useRef<{
+  // A clearance reveal can outlive its first measurement: a just-submitted run gains status text
+  // (4g, UXR-Q2), or a card above a J9 run reveal grows. `isRevealHeld` below says when the request
+  // still owns the position through such growth; the reader's first scroll always ends that.
+  const heldReveal = useRef<{
     request: VirtualListScrollRequest;
     target: number;
     readerMoved: boolean;
@@ -275,7 +276,8 @@ export function VirtualList<T>({
       topClearance: scrollRequest.topClearance,
       bottomClearance: scrollRequest.bottomClearance,
     });
-    bottomReveal.current = scrollRequest.reveal === "bottom-with-clearance"
+    heldReveal.current = scrollRequest.reveal === "bottom-with-clearance"
+      || scrollRequest.reveal === "top-with-clearance"
       ? { request: scrollRequest, target, readerMoved: false }
       : null;
     setScrollTop(target);
@@ -285,6 +287,15 @@ export function VirtualList<T>({
     // (`appliedScrollRequest.current === scrollRequest`) makes every re-fire after the first a
     // no-op, exactly as it already did for `itemHeight`/`items.length` before rows were measured.
   }, [scrollRequest, offsets, totalHeight, containerHeight]);
+
+  // 4g's submitted-turn landing holds while its card is still being measured. J9's top reveal holds
+  // only while its position exists through its own trailing inset: the feed is too short to have a
+  // real tail there, so tail-follow would pull the reader back off the revealed card.
+  const isRevealHeld = () => {
+    const held = heldReveal.current;
+    if (!held || held.request !== scrollRequest || held.readerMoved) return false;
+    return held.request.reveal === "bottom-with-clearance" || requestedLayout.trailingInset > 0;
+  };
 
   // Identity of the measured-height-sensitive request the correction effect below has corrected —
   // that effect's own "already corrected once" guard (declared here, ahead of it, purely so the
@@ -405,9 +416,7 @@ export function VirtualList<T>({
       // suppress a later unrelated append.
       preservedScrollTop.current = null;
     }
-    if ((!grew && !containerShrank) || requestChanged || !atTailRef.current
-      || (bottomReveal.current !== null && bottomReveal.current.request === scrollRequest
-        && !bottomReveal.current.readerMoved)) return;
+    if ((!grew && !containerShrank) || requestChanged || !atTailRef.current || isRevealHeld()) return;
     // A reader typing in a row is not watching the tail: following would carry that row out of the
     // mounted window, discarding its draft and focus (#292, UX Principle 2).
     const focused = document.activeElement;
@@ -477,13 +486,15 @@ export function VirtualList<T>({
         && scrollRequest.reveal !== "bottom-with-clearance")
     ) return;
     if (appliedScrollRequest.current !== scrollRequest) return; // not applied (even provisionally) yet
+    // A held reveal is re-corrected on every measurement; any other applies once (#392/#504).
     if (scrollRequest.reveal === "bottom-with-clearance") {
-      if (bottomReveal.current?.readerMoved) return;
-    } else if (measuredRevealRef.current === scrollRequest) return; // apply-once (#392/#504)
+      if (heldReveal.current?.readerMoved) return;
+    } else if (measuredRevealRef.current === scrollRequest && !isRevealHeld()) return;
     if (containerHeight === 0) return;
     const item = items[scrollRequest.index];
     if (!item) return;
     if (!(itemKey(item) in measuredHeights)) return; // still just the estimate
+    const corrected = measuredRevealRef.current === scrollRequest;
     if (scrollRequest.reveal !== "bottom-with-clearance") measuredRevealRef.current = scrollRequest;
     const target = scrollTargetForReveal({
       offsets,
@@ -493,9 +504,12 @@ export function VirtualList<T>({
       topClearance: scrollRequest.topClearance,
       bottomClearance: scrollRequest.bottomClearance,
     });
-    if (scrollRequest.reveal === "bottom-with-clearance" && bottomReveal.current) {
-      if (bottomReveal.current.target === target) return;
-      bottomReveal.current.target = target;
+    // A held reveal rewrites the position only when its target moves; `handleScroll` compares reader
+    // scrolls against that target.
+    if (heldReveal.current) {
+      const unmoved = heldReveal.current.target === target;
+      if (unmoved && (corrected || scrollRequest.reveal === "bottom-with-clearance")) return;
+      heldReveal.current.target = target;
     }
     setScrollTop(target);
     if (containerRef.current) containerRef.current.scrollTop = target;
@@ -517,8 +531,8 @@ export function VirtualList<T>({
 
   const handleScroll = (event: UIEvent<HTMLDivElement>) => {
     const nextScrollTop = event.currentTarget.scrollTop;
-    if (bottomReveal.current && Math.abs(nextScrollTop - bottomReveal.current.target) > TAIL_EPSILON) {
-      bottomReveal.current.readerMoved = true;
+    if (heldReveal.current && Math.abs(nextScrollTop - heldReveal.current.target) > TAIL_EPSILON) {
+      heldReveal.current.readerMoved = true;
     }
     if (
       pendingTailFollowRef.current !== null &&
