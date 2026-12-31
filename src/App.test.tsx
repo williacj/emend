@@ -4284,6 +4284,147 @@ describe("App", () => {
       });
     });
 
+    describe("J13's standing line in the Timeline message box (#324)", () => {
+      const WITHIN = "outline.md goes as edited, not as saved";
+      const OVER = "outline.md goes by name only — over Emend’s size limit; save it so the agent can read it";
+      const UNTITLED = "Untitled — recovered from notes/seed.md";
+      const BIG = "é".repeat(131_073);
+
+      const composer = () => document.querySelector<HTMLElement>(".message-composer")!;
+      const standingLine = () => composer().querySelector<HTMLElement>(".message-composer__standing-line");
+
+      function activeView(): EditorView {
+        const host = [...document.querySelectorAll<HTMLElement>(".cm-editor")]
+          .find((editor) => !editor.closest("[hidden]"))!;
+        return EditorView.findFromDOM(host)!;
+      }
+
+      async function type(insert: string) {
+        const view = activeView();
+        await act(async () => {
+          view.dispatch({ changes: { from: view.state.doc.length, insert }, userEvent: "input.type" });
+        });
+      }
+
+      async function openOutline() {
+        openDocumentMock.mockResolvedValue({ content: "# Outline\n", revision: "r0" });
+        saveDocumentMock.mockResolvedValue("r1");
+        render(<App />);
+        await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+        await waitForActiveEditorView();
+        window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
+      }
+
+      async function restore(tabs: { path: string; unsavedContent: string | null; recoveredFrom: string | null }[]) {
+        loadTabSessionMock.mockResolvedValue({ tabs, activePath: tabs[0]!.path });
+        openDocumentMock.mockResolvedValue({ content: "# Saved\n", revision: "r0" });
+        render(<App />);
+        window.__EMEND_E2E__?.openProjectFolder("/project");
+        await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(tabs.length));
+      }
+
+      it("appears as typing makes a saved document unsaved, above the input, and moves no focus", async () => {
+        await openOutline();
+        expect(standingLine()).toBeNull();
+        activeView().focus();
+        const focused = document.activeElement;
+
+        await type(" unsaved");
+
+        await waitFor(() => expect(standingLine()?.textContent).toBe(WITHIN));
+        expect(standingLine()!.nextElementSibling).toBe(composer().querySelector(".message-input"));
+        expect(standingLine()!.querySelector("button, a, input, select, textarea, [tabindex]")).toBeNull();
+        expect(document.activeElement).toBe(focused);
+      });
+
+      it("follows the size limit while the document stays unsaved, and agrees with what a send carries", async () => {
+        await openOutline();
+        await type(" unsaved");
+        await waitFor(() => expect(standingLine()?.textContent).toBe(WITHIN));
+
+        await type(BIG);
+        await waitFor(() => expect(standingLine()?.textContent).toBe(OVER));
+        sendMessage("tighten this");
+        await waitFor(() => expect(startRunMock).toHaveBeenCalledTimes(1));
+        expect(submittedContext().openDocuments.active).toMatchObject({ path: "notes/outline.md", dirty: true });
+        expect(new TextEncoder().encode(submittedContext().openDocuments.active!.content as string).byteLength)
+          .toBeGreaterThan(256 * 1024);
+
+        const view = activeView();
+        await act(async () => { view.dispatch({ changes: { from: 10, to: view.state.doc.length } }); });
+        await waitFor(() => expect(standingLine()).toBeNull());
+      });
+
+      it.each(["autosave", "a save by hand"])("disappears, with no row left, on %s", async (how) => {
+        await openOutline();
+        await type(" unsaved");
+        await waitFor(() => expect(standingLine()).not.toBeNull());
+
+        if (how === "autosave") {
+          await act(async () => { window.__EMEND_E2E__?.setAutosaveIntervalMs(1); });
+        } else {
+          fireEvent.keyDown(activeView().contentDOM, { key: "s", code: "KeyS", ctrlKey: true });
+        }
+
+        await waitFor(() => expect(saveDocumentMock).toHaveBeenCalled());
+        await waitFor(() => expect(standingLine()).toBeNull());
+        expect(composer().children).toHaveLength(1);
+      });
+
+      it("describes the newly active tab, and shows nothing for a clean one beside an unsaved one", async () => {
+        await restore([
+          { path: "notes/outline.md", unsavedContent: null, recoveredFrom: null },
+          { path: "drafts/kenosis.md", unsavedContent: "UNSAVED", recoveredFrom: null },
+          { path: "untitled:1:notes/seed.md", unsavedContent: "SCRATCH", recoveredFrom: "notes/seed.md" },
+        ]);
+        await waitForActiveEditorView();
+        expect(standingLine()).toBeNull();
+
+        fireEvent.click(screen.getByRole("tab", { name: /kenosis\.md/ }));
+        await waitFor(() => expect(standingLine()?.textContent).toBe("kenosis.md goes as edited, not as saved"));
+        fireEvent.click(screen.getByRole("tab", { name: /recovered from/ }));
+        await waitFor(() => expect(standingLine()?.textContent).toBe(`“${UNTITLED}” goes in full — it has no file to read`));
+        fireEvent.click(screen.getByRole("tab", { name: /outline\.md/ }));
+        await waitFor(() => expect(standingLine()).toBeNull());
+      });
+
+      it.each([
+        ["within", "SCRATCH", `“${UNTITLED}” goes in full — it has no file to read`],
+        ["over", BIG, `“${UNTITLED}” goes by name only — over Emend’s size limit; Save As… so the agent can read it`],
+      ])("names an untitled document %s the size limit by its tab's label", async (_size, content, line) => {
+        await restore([{ path: "untitled:1:notes/seed.md", unsavedContent: content, recoveredFrom: "notes/seed.md" }]);
+
+        await waitFor(() => expect(standingLine()?.textContent).toBe(line));
+      });
+
+      it("shows nothing with no document open", async () => {
+        render(<App />);
+        window.__EMEND_E2E__?.openProjectFolder("/fresh-project");
+        await waitFor(() => expect(screen.getByLabelText("Message")).toBeInTheDocument());
+
+        expect(standingLine()).toBeNull();
+        expect(composer().children).toHaveLength(1);
+      });
+
+      it("stays the same as a quoted passage is attached and dismissed", async () => {
+        captureAnchorMock.mockResolvedValueOnce({
+          offset: 0, length: 1, text_snapshot: "#", context_before: "", context_after: " Outline", base_revision: "r0",
+        });
+        await openOutline();
+        await type(" unsaved");
+        await waitFor(() => expect(standingLine()?.textContent).toBe(WITHIN));
+
+        act(() => capturedOnSelectionChange?.({ offset: 0, length: 1, text: "#" }));
+        fireEvent.click(screen.getByRole("button", { name: "Quote to chat" }));
+        await waitFor(() => expect(screen.getByLabelText("Quoted selection")).toBeInTheDocument());
+        expect(standingLine()?.textContent).toBe(WITHIN);
+
+        fireEvent.click(within(screen.getByLabelText("Quoted selection")).getByRole("button"));
+        expect(screen.queryByLabelText("Quoted selection")).toBeNull();
+        expect(standingLine()?.textContent).toBe(WITHIN);
+      });
+    });
+
     it("supplies the set from a timeline comment card's [Address with AI] — not only the composer", async () => {
       const target = thread("c1", { body: "please clarify" });
       openDocumentMock.mockResolvedValue({ content: "hello world\n", revision: "r0" });

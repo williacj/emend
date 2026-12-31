@@ -5862,6 +5862,55 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(page.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
   });
 
+  test("#324 the message box says unsaved text will go, in the mock's type, wrapping at 372px", async ({ page }) => {
+    // Enough lines to scroll, and past D31's bound once the padding is typed: the longest of J13's
+    // four lines is the over-bound untitled one, but the over-bound file line is the longest a
+    // fixture-backed file reaches.
+    project = createFixtureProject(`${"A line of the draft.\n".repeat(200)}${"é".repeat(131_073)}\n`);
+    await page.setViewportSize({ width: 1400, height: 800 });
+    await openDoc(page, { pauseAutosave: true });
+    const line = page.locator(".message-composer__standing-line");
+    await expect(line).toHaveCount(0);
+
+    await page.locator(".cm-content:visible").click();
+    const scroller = page.locator(".editor-shell__host:visible .cm-scroller");
+    await scroller.evaluate((element) => { element.scrollTop = 600; });
+    await page.locator(".cm-content:visible .cm-line").nth(35).click();
+    const scrollTop = await scroller.evaluate((element) => element.scrollTop);
+    await page.keyboard.type("x");
+
+    await expect(line).toHaveText("notes.md goes by name only — over Emend’s size limit; save it so the agent can read it");
+    expect(await scroller.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+    await expect(page.locator(".cm-content:visible")).toBeFocused();
+    await expect(line).toHaveCSS("font-size", "11.5px");
+    await expect(line).toHaveCSS("color", "rgb(107, 102, 92)");
+    expect(await page.getByRole("region", { name: "Timeline" })
+      .evaluate((element) => element.getBoundingClientRect().width)).toBe(372);
+    const lineBox = await line.boundingBox();
+    const inputBox = await page.locator(".message-input").boundingBox();
+    expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(inputBox.y);
+
+    // The longest of the four: the untitled over-bound line, with a long label. It is set directly
+    // to measure layout, which is all this measures; App's tests prove when it is shown.
+    const longest = "“Untitled — recovered from notes/a-long-sermon-draft-for-the-third-sunday.md” goes by name only — over Emend’s size limit; Save As… so the agent can read it";
+    await line.evaluate((element, text) => { element.textContent = text; }, longest);
+    const layout = await line.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const box = element.getBoundingClientRect();
+      return {
+        overflows: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
+        rows: range.getClientRects().length,
+        inside: [...range.getClientRects()].every((rect) =>
+          rect.left >= box.left - 0.5 && rect.right <= box.right + 0.5),
+      };
+    });
+    expect(layout.overflows).toBe(false);
+    expect(layout.rows).toBeGreaterThan(1);
+    expect(layout.inside).toBe(true);
+    await expect(line).toBeInViewport({ ratio: 1 });
+  });
+
   test("#325 a sent message records that it carried unsaved text, and still does after a restart", async ({ page }) => {
     project = createFixtureProject("Hello brave world.\n");
     await openDoc(page, { pauseAutosave: true });
