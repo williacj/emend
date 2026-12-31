@@ -38,8 +38,13 @@ use crate::store::atomic;
 
 /// Bumped whenever the settings shape changes (TD-4: "every file carries `schema_version`").
 /// Version 3 adds FR-ED-5's app-local voice preference; version 4 retains the selected device's
-/// display name so an unplugged microphone can still be named after restart.
-pub const SCHEMA_VERSION: u32 = 4;
+/// display name so an unplugged microphone can still be named after restart; version 5 marks a
+/// completion-notification value as one that may be kept (see [`migrate`]).
+pub const SCHEMA_VERSION: u32 = 5;
+
+/// Files older than this carry a completion-notification value no user could have chosen: it was
+/// written on by default, with no control to change it. J7-Q1 has completions off.
+const FIRST_VERSION_KEEPING_COMPLETION: u64 = 5;
 
 /// The whole `settings.json` file. Every field carries a serde default so an older/partial blob
 /// upgrades cleanly (see [`migrate`]); the struct is intentionally fixed and credential-free so no
@@ -52,7 +57,7 @@ pub struct Settings {
     /// autosave reads this instead of its hardcoded stub).
     #[serde(default)]
     pub autosave: AutosaveSettings,
-    /// Reserved (J7 completion toggle) — persisted with a sensible default so its consumer lands
+    /// Reserved (J7 completion toggle) — persisted, off by default (J7-Q1), so its consumer lands
     /// without a breaking migration. Not wired in P2a-9.
     #[serde(default)]
     pub notifications: NotificationSettings,
@@ -102,9 +107,9 @@ pub struct AutosaveSettings {
 }
 
 /// Notification preferences (J7). Reserved; only the completion toggle is named so far.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NotificationSettings {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub completion: bool,
 }
 
@@ -174,12 +179,6 @@ impl Default for AutosaveSettings {
     }
 }
 
-impl Default for NotificationSettings {
-    fn default() -> Self {
-        NotificationSettings { completion: true }
-    }
-}
-
 /// A settings blob could not be migrated to the current schema.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MigrationError {
@@ -211,8 +210,9 @@ impl std::error::Error for MigrationError {}
 /// newer than [`SCHEMA_VERSION`] is a [`MigrationError::NewerThanSupported`]. Otherwise deserializes
 /// leniently — pervasive `#[serde(default)]` fills every absent field (so older/partial blobs
 /// upgrade field-by-field, preserving values they carry), and any unknown (incl. secret-shaped)
-/// field is dropped — then stamps the current version. Idempotent: migrating an already-current
-/// value yields an equal value.
+/// field is dropped — then stamps the current version. The one carried value that is not preserved
+/// is a completion notification saved before version 5, which reads as off. Idempotent: migrating
+/// an already-current value yields an equal value.
 pub fn migrate(raw: serde_json::Value) -> Result<Settings, MigrationError> {
     let found = raw
         .get("schema_version")
@@ -227,6 +227,9 @@ pub fn migrate(raw: serde_json::Value) -> Result<Settings, MigrationError> {
 
     let mut settings: Settings =
         serde_json::from_value(raw).map_err(|e| MigrationError::Invalid(e.to_string()))?;
+    if found < FIRST_VERSION_KEEPING_COMPLETION {
+        settings.notifications.completion = false;
+    }
     settings.schema_version = SCHEMA_VERSION;
     Ok(settings)
 }
@@ -538,7 +541,7 @@ mod migration_tests {
                 interval_ms: 1000
             }
         );
-        assert!(s.notifications.completion);
+        assert!(!s.notifications.completion);
         assert_eq!(s.provider_default, None);
         assert!(!s.reveal_markup_at_cursor);
     }
@@ -562,7 +565,7 @@ mod migration_tests {
         assert_eq!(migrated.schema_version, SCHEMA_VERSION); // bumped
         assert!(!migrated.autosave.enabled); // still-valid field preserved
         assert_eq!(migrated.autosave.interval_ms, 1000); // absent field defaulted
-        assert!(migrated.notifications.completion); // absent field defaulted
+        assert!(!migrated.notifications.completion); // absent field defaulted
         assert!(!migrated.reveal_markup_at_cursor); // v2 preference defaults off
     }
 
@@ -577,12 +580,55 @@ mod migration_tests {
 
         let migrated = migrate(old).unwrap();
 
-        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(migrated.schema_version, SCHEMA_VERSION);
         assert!(!migrated.autosave.enabled);
         assert_eq!(migrated.autosave.interval_ms, 4500);
         assert!(!migrated.notifications.completion);
         assert_eq!(migrated.provider_default.as_deref(), Some("claude"));
         assert!(!migrated.reveal_markup_at_cursor);
+    }
+
+    #[test]
+    fn a_blob_with_no_completion_value_reads_completion_notifications_as_off() {
+        for notifications in [None, Some(json!({}))] {
+            let mut blob = json!({ "schema_version": SCHEMA_VERSION });
+            if let Some(value) = notifications {
+                blob["notifications"] = value;
+            }
+            assert!(!migrate(blob).unwrap().notifications.completion);
+        }
+    }
+
+    #[test]
+    fn a_completion_value_saved_on_by_an_earlier_version_reads_as_off() {
+        // Every earlier build wrote `true` itself, with no control to choose it.
+        for version in [None, Some(1), Some(2), Some(3), Some(4)] {
+            let mut old = json!({
+                "autosave": { "enabled": false, "interval_ms": 4500 },
+                "notifications": { "completion": true },
+                "provider_default": "claude",
+                "reveal_markup_at_cursor": true,
+                "voice": {
+                    "enabled": false,
+                    "input_device_id": "mic-2",
+                    "input_device_name": "USB microphone"
+                }
+            });
+            if let Some(version) = version {
+                old["schema_version"] = json!(version);
+            }
+
+            let migrated = migrate(old.clone()).unwrap();
+
+            let mut expected = old;
+            expected["schema_version"] = json!(SCHEMA_VERSION);
+            expected["notifications"]["completion"] = json!(false);
+            assert_eq!(
+                serde_json::to_value(&migrated).unwrap(),
+                expected,
+                "from schema version {version:?}"
+            );
+        }
     }
 
     #[test]
@@ -705,7 +751,7 @@ mod migration_tests {
         )
         .unwrap();
         let migrated = load(&path).unwrap();
-        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(migrated.schema_version, SCHEMA_VERSION);
         assert!(migrated.voice.enabled);
         assert_eq!(migrated.voice.input_device_id, None);
         assert_eq!(migrated.voice.input_device_name, None);
@@ -743,7 +789,7 @@ mod migration_tests {
         .unwrap();
 
         let migrated = load(&path).unwrap();
-        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(migrated.schema_version, SCHEMA_VERSION);
         assert_eq!(migrated.voice.input_device_id.as_deref(), Some("mic-old"));
         assert_eq!(migrated.voice.input_device_name, None);
 
@@ -807,6 +853,30 @@ mod io_tests {
         let dir = TempDir::new().unwrap();
         let s = load(&dir.path().join("settings.json")).unwrap();
         assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn completion_notifications_turned_on_stay_on_after_a_restart() {
+        let dir = TempDir::new().unwrap();
+        let path = settings_file(dir.path());
+        fs::write(
+            &path,
+            json!({ "schema_version": 4, "notifications": { "completion": true } }).to_string(),
+        )
+        .unwrap();
+        let service = SettingsService::degraded(&path, Arc::new(RecordingObserver::default()));
+        assert!(!service.current().unwrap().notifications.completion);
+
+        service
+            .patch(SettingsPatch {
+                notifications: Some(NotificationPatch { completion: true }),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        drop(service);
+
+        let restarted = SettingsService::degraded(&path, Arc::new(RecordingObserver::default()));
+        assert!(restarted.current().unwrap().notifications.completion);
     }
 
     #[test]
@@ -1035,7 +1105,7 @@ mod io_tests {
         assert_eq!(service.current().unwrap(), saved);
         let committed = service
             .patch(SettingsPatch {
-                notifications: Some(NotificationPatch { completion: false }),
+                notifications: Some(NotificationPatch { completion: true }),
                 ..SettingsPatch::default()
             })
             .unwrap();
@@ -1043,7 +1113,7 @@ mod io_tests {
         assert!(committed.reveal_markup_at_cursor);
         assert!(!committed.autosave.enabled);
         assert_eq!(committed.autosave.interval_ms, 3600);
-        assert!(!committed.notifications.completion);
+        assert!(committed.notifications.completion);
         assert_eq!(service.current().unwrap(), committed);
         assert_eq!(observer.wait_for(1), vec![committed]);
     }
