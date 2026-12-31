@@ -2783,6 +2783,33 @@ describe("editor/TabbedEditor — untitled document adoption (D12, FR-ED-8, #137
     expect(prepareAdoptionMock.mock.calls[0][4]).toBe("4c7be32a-45f8-476f-a175-8fd48cab51d3");
   });
 
+  it("keeps a change made while the untitled identity checkpoint is still being written", async () => {
+    let releaseCheckpoint: (() => void) | undefined;
+    saveTabSessionMock.mockImplementation((_root: string, payload: { tabs: { docId?: string }[] }) => {
+      if (releaseCheckpoint || !payload.tabs.some((tab) => tab.docId)) {
+        return Promise.resolve(undefined);
+      }
+      return new Promise<void>((resolve) => { releaseCheckpoint = resolve; });
+    });
+    await openOverCapUntitledDocument();
+    await waitFor(() => expect(releaseCheckpoint).toBeTypeOf("function"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide message" }));
+    await act(async () => releaseCheckpoint!());
+
+    await waitFor(() =>
+      expect(saveTabSessionMock.mock.lastCall?.[1].tabs).toEqual([
+        expect.objectContaining({
+          docId: "4c7be32a-45f8-476f-a175-8fd48cab51d3",
+          lossNoticeCollapsed: true,
+        }),
+      ]),
+    );
+    expect(
+      screen.getByRole("button", { name: "Earlier unsaved work not preserved — show details" }),
+    ).toBeInTheDocument();
+  });
+
   it("restores 9c.2 from the explicit outcome and persists Hide message plus later edits", async () => {
     await openOverCapUntitledDocument();
     expect(

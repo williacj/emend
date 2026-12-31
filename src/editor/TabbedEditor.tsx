@@ -925,10 +925,13 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           const payload = sessionPayloadOf(next);
           const receipt = await saveRecoverySession(projectRoot, payload);
           if (receipt?.session) lastPersistedSession.current = receipt.session;
-          tabsRef.current = next;
-          setTabs(next);
+          // The tabs may have changed while that was written, so the id joins them as they are now.
+          if (rootRef.current === projectRoot) {
+            tabsRef.current = setUntitledDocId(tabsRef.current, tab.path, docId);
+            setTabs((current) => setUntitledDocId(current, tab.path, docId));
+          }
         }
-        return next.tabs.find((candidate) => candidate.path === tab.path)?.docId ?? docId;
+        return docId;
       }))
       .finally(() => untitledIdentityInFlight.current.delete(tab.path));
     untitledIdentityInFlight.current.set(tab.path, operation);
