@@ -76,26 +76,96 @@ export function definedLabels(state: EditorState, from: number): ReadonlySet<str
   return labels;
 }
 
-/**
- * Whether a `Link` node really is a link: the parser calls any bracketed text one, so a reference
- * form counts only when the document defines its label. A footnote (`[^1]`) is not a link.
- */
-export function isLink(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): boolean {
+/** A link label (`[name]`), or the `[]` of a collapsed reference, at the start of the text. */
+const LABEL = /^\[((?:\\[\s\S]|[^\\[\]]){0,999})\]/;
+
+/** Where a `Link` node's brackets stand, and whether an address follows them. */
+function linkMarks(node: SyntaxNode) {
   const [open, close, paren] = node.getChildren("LinkMark");
-  if (!open || !close) return false;
-  if (paren && doc.sliceString(paren.from, paren.to) === "(") return true;
-  const label = node.getChild("LinkLabel");
-  // `[text][]` and `[text]` take their label from the text.
-  const reference = label && label.to - label.from > 2
-    ? doc.sliceString(label.from + 1, label.to - 1)
-    : doc.sliceString(open.to, close.from);
-  return !reference.startsWith("^") && defined().has(normalizeLabel(reference));
+  return { open, close, address: paren !== undefined && paren.from === close.to };
+}
+
+/** How the bracket pair of a `Link` node without an address reads as a reference: the label it names,
+ * and where the label or `[]` after it ends, if one belongs to it. */
+function reference(node: SyntaxNode, doc: Text) {
+  const { open, close } = linkMarks(node);
+  const following = LABEL.exec(doc.sliceString(close.to, Math.min(node.parent!.to, close.to + 1001)));
+  // A label of nothing but whitespace is not one.
+  const belongs = following && (following[1] === "" || following[1].trim() !== "");
+  return {
+    label: (belongs && following[1]) || doc.sliceString(open.to, close.from),
+    to: close.to + (belongs ? following[0].length : 0),
+  };
+}
+
+function isDefined(label: string, defined: () => ReadonlySet<string>): boolean {
+  // A footnote (`[^1]`) is not a link.
+  return !label.startsWith("^") && defined().has(normalizeLabel(label));
+}
+
+/** Whether a reference link before this pair takes its brackets as the label. As in CommonMark,
+ * adjacent pairs are read from the left. */
+function isTakenAsLabel(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): boolean {
+  const run = [node];
+  for (let before = node.prevSibling; before?.name === "Link"; before = before.prevSibling) {
+    const { close, address } = linkMarks(before);
+    if (address || close.to !== run[0].from) break;
+    run.unshift(before);
+  }
+  let takenTo = 0;
+  for (const pair of run.slice(0, -1)) {
+    if (pair.from >= takenTo) takenTo = ownLinkEnd(pair, doc, defined) ?? takenTo;
+  }
+  return node.from < takenTo;
+}
+
+/** Every node under `node`, at any depth, in document order. */
+export function* descendants(node: SyntaxNode): Generator<SyntaxNode> {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    yield child;
+    yield* descendants(child);
+  }
+}
+
+/** `ownLinkEnd` answers by where a pair starts, kept for as long as one reading of the definitions
+ * is, so that nested brackets are not judged again at every level around them. */
+const ownEnds = new WeakMap<() => ReadonlySet<string>, Map<number, number | null>>();
+
+/** `linkEnd`, for a pair known not to be the label of an earlier one. */
+function ownLinkEnd(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): number | null {
+  let known = ownEnds.get(defined);
+  if (!known) ownEnds.set(defined, (known = new Map()));
+  let end = known.get(node.from);
+  if (end === undefined) known.set(node.from, (end = judgeLinkEnd(node, doc, defined)));
+  return end;
+}
+
+function judgeLinkEnd(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): number | null {
+  const { open, close, address } = linkMarks(node);
+  if (!open || !close) return null;
+  // Links do not nest: brackets around a link, however deep it sits, are ordinary text.
+  for (const inner of descendants(node)) {
+    if (inner.name === "Link" && linkEnd(inner, doc, defined) !== null) return null;
+  }
+  if (address) return node.to;
+  const { label, to } = reference(node, doc);
+  return isDefined(label, defined) ? to : null;
+}
+
+/**
+ * Where the link a `Link` node opens ends, or `null` if it is none: the parser calls any bracketed
+ * text one, so a reference form counts only when the document defines its label.
+ */
+export function linkEnd(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): number | null {
+  return isTakenAsLabel(node, doc, defined) ? null : ownLinkEnd(node, doc, defined);
 }
 
 /** The syntax parts of a `Link` node, or `null` where it must be shown as written: it is no link, or
  * it has no text, so that hiding its syntax would leave nothing to see. */
 export function linkParts(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): LinkParts | null {
-  const [open, close] = node.getChildren("LinkMark");
-  if (!isLink(node, doc, defined) || close.from === open.to) return null;
-  return { open: { from: open.from, to: open.to }, close: { from: close.from, to: node.to } };
+  const to = linkEnd(node, doc, defined);
+  if (to === null) return null;
+  const { open, close } = linkMarks(node);
+  if (close.from === open.to) return null;
+  return { open: { from: open.from, to: open.to }, close: { from: close.from, to } };
 }

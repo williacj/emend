@@ -26,40 +26,38 @@ function linkTail(rest: string): number {
 }
 
 /**
- * Brackets inside link text (`[the [draft] guide](guide.md)`). The stock parser closes `[draft]` or
- * `[draft][none]` as a link of its own and, links not nesting, gives up on the outer one. This closes
- * such a pair without that, so the outer `[` can still open the link. Only the document's definitions
- * say whether a reference form is a link, so the decorations decide that.
+ * Closes a bracket pair on its own, taking no label, where the stock parser would decide too much.
+ * Which of `[a][b][c]` pair up depends on the document's definitions, which a parser never sees, and
+ * brackets inside link text (`[the [draft] guide](guide.md)`) must not stop the outer `[` opening the
+ * link: the stock parser gives up on it once an inner pair is a link. The decorations decide both.
+ * Image text is left to the stock parser.
  */
-const bracketsInLinkText: InlineParser = {
-  name: "BracketsInLinkText",
+const bareBrackets: InlineParser = {
+  name: "BareBrackets",
   before: "LinkEnd",
   parse(cx, next, pos) {
     if (next !== 93 /* ] */) return -1;
     const inner = cx.findOpeningDelimiter(InlineContext.linkStart);
-    if (inner === null || (cx.findOpeningDelimiter(InlineContext.imageStart) ?? -1) > inner) return -1;
+    const image = cx.findOpeningDelimiter(InlineContext.imageStart);
+    if (inner === null || (image ?? -1) > inner) return -1;
     let outer = inner - 1;
     while (outer >= 0 && cx.getDelimiterAt(outer)?.type !== InlineContext.linkStart) outer--;
-    if (outer < 0) return -1;
     const after = cx.char(pos + 1);
-    let tail = linkTail(cx.slice(pos + 1, cx.end));
+    // With no link text around it, only a pair that another bracket follows is in question.
+    if (outer < 0 && (after !== 91 /* [ */ || image !== null)) return -1;
     // A pair with an address is a link in its own right.
-    if (after === 40 /* ( */ && tail > 0) return -1;
-    // A "label" that has an address of its own is that link instead.
-    const labelEnd = pos + 1 + tail;
-    if (tail > 0 && cx.char(labelEnd) === 40 && linkTail(cx.slice(labelEnd, cx.end)) > 0) tail = 0;
+    if (after === 40 /* ( */ && linkTail(cx.slice(pos + 1, cx.end)) > 0) return -1;
     const { from, to } = cx.getDelimiterAt(inner)!;
     // The stock parser leaves a lone `[]` as text.
-    if (pos === to && after !== 40 && after !== 91 /* [ */) return -1;
+    if (pos === to && after !== 40 && after !== 91) return -1;
     const content = cx.takeContent(inner);
     const children = [cx.elt("LinkMark", from, to), ...content, cx.elt("LinkMark", pos, pos + 1)];
-    if (tail > 0) children.push(cx.elt("LinkLabel", pos + 1, pos + 1 + tail));
-    return cx.addElement(cx.elt("Link", from, pos + 1 + tail, children));
+    return cx.addElement(cx.elt("Link", from, pos + 1, children));
   },
 };
 const markdownParser = parser.configure([
   GFM,
-  { parseInline: [bracketsInLinkText] },
+  { parseInline: [bareBrackets] },
   { props: [languageDataProp.add((type) => (type.isTop ? markdownLanguageData : undefined))] },
 ]);
 export const markdownLanguage = new Language(markdownLanguageData, markdownParser, [], "markdown");

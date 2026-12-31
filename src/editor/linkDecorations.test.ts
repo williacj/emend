@@ -119,6 +119,26 @@ describe("editor/linkDecorations — what a link shows (#328)", () => {
     const view = mount(`[the guide][g], [g][] and [the notes].\n\n${definitions}${END}`);
     expect(shown(view)).toBe(`the guide, g and the notes.\n\n${definitions}${END}`);
     expect(coloured(view)).toEqual(["the guide", "g", "the notes"]);
+
+    // Adjacent brackets pair by what the document defines, not by which come first.
+    for (const [source, read, link] of [
+      ["[foo][bar][baz]", "[foo]bar", "bar"],
+      ["[a][b][bar][baz]", "[a][b]bar", "bar"],
+      ["[foo][baz][bar]", "foo[bar]", "foo"],
+      ["[foo][bar][baz][]", "[foo]bar[]", "bar"],
+      // `[][baz]` is a reference with no text to show, so it stays as written.
+      ["[foo][][baz]", "[foo][][baz]", ""],
+      ["[foo][bar][baz](u.md)", "[foo]bar(u.md)", "bar"],
+      ["[foo][bar](u.md)", "[foo]bar", "bar"],
+      ["[foo][**bar**][baz]", "[foo]bar", "bar"],
+      // Brackets around a link are no link, so they take no label.
+      ["[[baz]][baz]", "[baz]baz", "baz baz"],
+      ["[see [foo][bar][baz] here](u.md)", "[see [foo]bar here](u.md)", "bar"],
+    ]) {
+      const chained = mount(`${source}\n\n[baz]: /url${END}`);
+      expect({ source, shown: shown(chained).split("\n")[0], coloured: coloured(chained).join(" ") })
+        .toEqual({ source, shown: read, coloured: link });
+    }
   });
 
   it("finds a definition inside a quote and follows it being added and removed", () => {

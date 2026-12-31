@@ -25,7 +25,7 @@ import {
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { isMac } from "./keymap";
-import { definedLabels, definitionCandidatesField, isLink, linkParts, WEB_ADDRESS } from "./linkDecorations";
+import { definedLabels, definitionCandidatesField, descendants, linkParts, WEB_ADDRESS } from "./linkDecorations";
 import { headingHighlightStyle, markdownLanguage } from "./markdownLanguage";
 import {
   decorationsEnabled,
@@ -420,14 +420,6 @@ interface OffsetRange {
   to: number;
 }
 
-/** Every node under `node`, at any depth, in document order. */
-function* descendants(node: SyntaxNode): Generator<SyntaxNode> {
-  for (let child = node.firstChild; child; child = child.nextSibling) {
-    yield child;
-    yield* descendants(child);
-  }
-}
-
 /**
  * Walks `state`'s `@lezer/markdown` parse (TD-13) once and collects both decoration sets above — a
  * pure function of the document string and its parse: it only ever *reads* `state`, never dispatches
@@ -506,12 +498,11 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const decorateLink = (node: SyntaxNode) => {
     const parts = linkParts(node, doc, defined);
     if (!parts) return;
-    const inside = [...descendants(node)];
-    // Links do not nest: brackets around a link, however deep it sits, are ordinary text.
-    if (inside.some((inner) => inner.name === "Link" && isLink(inner, doc, defined))) return;
+    // A reference link runs past its node, over the label.
+    const { to } = parts.close;
     let textFrom = parts.open.to;
     // An image inside the text keeps its own appearance, and so do any images inside that one.
-    for (const image of inside) {
+    for (const image of descendants(node)) {
       if (image.name !== "Image" || image.from < textFrom) continue;
       if (image.from > textFrom) all.push(LINK.range(textFrom, image.from));
       textFrom = image.to;
@@ -520,10 +511,10 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
 
     const revealed = revealEnabled
       && doc.lineAt(node.from).number <= activeLine
-      && doc.lineAt(node.to).number >= activeLine;
+      && doc.lineAt(to).number >= activeLine;
     const partlyChanged = reviewed.some(
       (change) =>
-        !(change.from <= node.from && change.to >= node.to)
+        !(change.from <= node.from && change.to >= to)
         && [parts.open, parts.close].some((syntax) => change.from < syntax.to && change.to > syntax.from),
     );
     if (revealed || partlyChanged) return;
