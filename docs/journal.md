@@ -874,6 +874,8 @@ Review found that a refused script grant correctly left the callback pending but
 
 Retyping two changes so one ends up with the other's text looks, from the old and new file alone, the same as moving them. No rule over the diff settles it. The editor knows, so each save sends where it has tracked every pending marker (`LiveChange.marker`), and `tracked_starts` uses it only when exactly one marker of the same kind sits there. `LiveChange.full` cannot serve: it grows over text typed against a marker. A position mapped through a deletion does not come back on undo, so the inverted effect restores it.
 
+Nor does it come back when the text is inserted again (cut and paste, a drag, a line move), and the save's fallback by text then gave one change's decision to another. `followMovedMarkers` keeps what was removed with a marker (`LiveChange.lifted`) and sets the change down where that is inserted. It lives in editor memory, so a reload between the cut and the paste loses it.
+
 ## 2026-12-30 — #361: what to read when a fixture folder removal stalls
 
 The cause is still unknown. The next stall prints `fixture cleanup evidence:` lines (`e2e/support/removalStallEvidence.mjs`); put them on a new card with the test output. The write-and-delete probe uses the same libuv threadpool as the removal, so a slow probe can mean a busy pool as well as a slow disk. The event-loop delay tells a blocked process from a blocked file system call.

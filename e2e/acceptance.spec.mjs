@@ -3766,39 +3766,26 @@ test.describe("P2a-5 redline decorations + accept/reject triage", () => {
     for (let i = 0; i < length; i++) await page.keyboard.press("Shift+ArrowRight");
   };
 
-  const retypings = [
-    {
-      name: "retyped into each other's text",
-      decision: "Enter",
-      outcome: "accepted",
-      retype: async (page, editor) => {
-        await editor.getByText("blue", { exact: true }).dblclick();
-        await page.keyboard.type("green");
-        await editor.getByText("red", { exact: true }).dblclick();
-        await page.keyboard.type("blue");
-      },
-    },
-    ...[["Enter", "accepted"], ["Backspace", "rejected"]].map(([decision, outcome]) => ({
-      name: `cut, inserted again, then retyped and ${outcome}`,
-      decision,
-      outcome,
-      retype: async (page, editor) => {
-        await page.getByRole("button", { name: "Markdown", exact: true }).click();
-        await editor.click();
-        await page.keyboard.press(`${mod}+a`);
-        await page.keyboard.press(`${mod}+x`);
-        await expect(editor).not.toContainText("red");
-        await page.keyboard.insertText("{++red++}one {++blue++}two\n");
-        await selectFromStart(page, "{++red++}one {++".length, "blue".length);
-        await page.keyboard.type("green");
-        await selectFromStart(page, "{++".length, "red".length);
-        await page.keyboard.type("blue");
-      },
-    })),
-  ];
+  /** Cuts the whole text, puts it back with `insert`, then retypes each change into new text. */
+  const cutInsertAndRetype = (insert) => async (page, editor) => {
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await editor.click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.press(`${mod}+x`);
+    await expect(editor).not.toContainText("red");
+    await insert(page);
+    await expect(editor).toContainText("{++red++}one {++blue++}two");
+    await selectFromStart(page, "{++red++}one {++".length, "blue".length);
+    await page.keyboard.type("green");
+    await selectFromStart(page, "{++".length, "red".length);
+    await page.keyboard.type("blue");
+  };
 
-  for (const { name, decision, outcome, retype } of retypings) {
-    test(`changes ${name} keep their own records after a reopen (FR-AGENT-9)`, async ({ page }) => {
+  /**
+   * Retypes two insertions with `retype`, saves, reopens, decides the first with `key` and saves.
+   * That change's record must hold `outcome`, and the other's none.
+   */
+  const keepsOwnRecords = (retype, key, outcome) => async ({ page }) => {
       await page.setViewportSize({ width: 1600, height: 720 });
       project = createFixtureProject("one two\n");
       const insertions = [[0, "red"], [4, "blue"]].map(([offset, replacement]) => (
@@ -3832,14 +3819,36 @@ test.describe("P2a-5 redline decorations + accept/reject triage", () => {
       await open();
       await editor.click();
       await page.keyboard.press(`${mod}+Home`);
-      await page.keyboard.press(`${mod}+${decision}`);
+      await page.keyboard.press(`${mod}+${key}`);
       await expect(review).toContainText("1 of 1");
       await save();
 
       const outcomes = Object.fromEntries(records().map((record) => [record.id, record.outcome]));
       expect(outcomes).toEqual({ [first]: outcome, [second]: null });
-    });
-  }
+  };
+
+  test("changes retyped into each other's text keep their own records after a reopen (FR-AGENT-9)", keepsOwnRecords(
+    async (page, editor) => {
+      await editor.getByText("blue", { exact: true }).dblclick();
+      await page.keyboard.type("green");
+      await editor.getByText("red", { exact: true }).dblclick();
+      await page.keyboard.type("blue");
+    },
+    "Enter",
+    "accepted",
+  ));
+
+  test("changes cut and pasted back, then retyped, keep their own records when one is accepted (FR-AGENT-9)", keepsOwnRecords(
+    cutInsertAndRetype((page) => page.keyboard.press(`${mod}+v`)),
+    "Enter",
+    "accepted",
+  ));
+
+  test("changes cut and inserted again, then retyped, keep their own records when one is rejected (FR-AGENT-9)", keepsOwnRecords(
+    cutInsertAndRetype((page) => page.keyboard.insertText("{++red++}one {++blue++}two\n")),
+    "Backspace",
+    "rejected",
+  ));
 });
 
 test.describe("P2a-22 J8 zero-provider editor-only mode", () => {
