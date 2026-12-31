@@ -58,6 +58,9 @@ export interface ChatMessageCard extends TimelineCardBase {
    * question instead of drafting (normal chat, no special UI)" edge state needs no special-casing
    * because a clarifying question ordinarily reads nothing either. */
   filesRead?: number;
+  /** J13's line for a sent user message, worded from the documents as they were at Send and
+   * persisted with the card. Omitted when the turn carried no unsaved text to report. */
+  outboundContext?: string;
 }
 
 /** A comment-thread card (the P2a-18 extension of the base card). `root`/`path` name the thread's
@@ -347,6 +350,8 @@ export interface CreateChatMessageCardOptions {
   quote?: QuotedExcerpt;
   /** See `ChatMessageCard.filesRead`'s own docs (#1391). */
   filesRead?: number;
+  /** See `ChatMessageCard.outboundContext`. */
+  outboundContext?: string;
 }
 
 /** Builds a `ChatMessageCard` — the one factory the message input and any future agent-reply path
@@ -354,7 +359,7 @@ export interface CreateChatMessageCardOptions {
 export function createChatMessageCard(
   author: ChatMessageCard["author"],
   body: string,
-  { id, timestamp, quote, filesRead }: CreateChatMessageCardOptions = {},
+  { id, timestamp, quote, filesRead, outboundContext }: CreateChatMessageCardOptions = {},
 ): ChatMessageCard {
   return {
     id: id ?? nextId("chat-message"),
@@ -363,6 +368,7 @@ export function createChatMessageCard(
     body,
     quote,
     filesRead,
+    outboundContext,
     timestamp: timestamp ?? new Date().toISOString(),
   };
 }

@@ -8,6 +8,7 @@ import { ChevronDown, ChevronRight, Pause, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefCallback } from "react";
 import { summarizeRunActivity, type ActivityLine } from "./agentActivity";
 import { isAgentWorkingCollapsedByDefault } from "./collapse";
+import { OutboundLine } from "./OutboundLine";
 import type { PermissionDecision, PermissionRequest, PermissionState } from "./permission";
 import { TimelineCard } from "./TimelineCard";
 import type { AgentWorkingCard as AgentWorkingCardData } from "./types";
@@ -349,7 +350,7 @@ export function AgentWorkingCard({
           {" "}
           <span className="agent-working-card__collapsed-summary">· {card.outboundContext && <span className="agent-working-card__inbound-marker">↓ IN </span>}{completedSummary(card)}</span>
         </button>
-        {card.outboundContext && <p className="agent-working-card__outbound"><span className="agent-working-card__outbound-marker">↑ OUT</span>{card.outboundContext}</p>}
+        {card.outboundContext && <OutboundLine text={card.outboundContext} />}
         {batchAccounting && <BatchAddressStatus {...batchAccounting} />}
       </TimelineCard>
     );
@@ -416,7 +417,7 @@ export function AgentWorkingCard({
         })}
       </ul>
       {batchAccounting && <BatchAddressStatus {...batchAccounting} />}
-      {card.outboundContext && <p className="agent-working-card__outbound"><span className="agent-working-card__outbound-marker">↑ OUT</span>{card.outboundContext}</p>}
+      {card.outboundContext && <OutboundLine text={card.outboundContext} />}
       <div
         ref={permissionContainerRef}
         className="agent-working-card__permissions"
