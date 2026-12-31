@@ -705,16 +705,67 @@ describe("editor/EditorShell — ref.decideChanges(): the ids-in seam for a call
       return saveDocumentMock.mock.lastCall?.[5];
     };
 
-    expect(await decisionsSaved()).toEqual({ "chg-7": null });
+    const marker = { from: 6, to: 18 };
+    expect(await decisionsSaved()).toEqual({ "chg-7": marker });
     act(() => { ref.current?.decideChanges(["chg-7"], "accept"); });
     expect(await decisionsSaved()).toEqual({ "chg-7": "accept" });
     act(() => { undo(view); });
-    expect(await decisionsSaved()).toEqual({ "chg-7": null });
+    expect(await decisionsSaved()).toEqual({ "chg-7": marker });
     act(() => { redo(view); });
     expect(await decisionsSaved()).toEqual({ "chg-7": "accept" });
     act(() => { undo(view); });
     act(() => { ref.current?.decideChanges(["chg-7"], "reject"); });
     expect(await decisionsSaved()).toEqual({ "chg-7": "reject" });
+  });
+
+  it("sends each pending change's marker through retyping, in the saved text's offsets (FR-AGENT-9)", async () => {
+    const content = "Intro\r\n{++red++} {++blue++}\r\n";
+    openDocumentMock.mockResolvedValueOnce({ content, revision: "blake3:abc" });
+    // The parse reports offsets in the editor's text, where a line break is one unit.
+    parseChangesMock.mockResolvedValueOnce([
+      { id: "chg-1", full: { from: 6, to: 15 }, kind: "insertion", text: { from: 9, to: 12 } },
+      { id: "chg-2", full: { from: 16, to: 26 }, kind: "insertion", text: { from: 19, to: 23 } },
+    ]);
+    const ref = createRef<EditorShellHandle>();
+    const { container } = render(<EditorShell ref={ref} root="/project" path="a.md" />);
+    await waitFor(() => expect(screen.getByText("1 of 2")).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+
+    act(() => {
+      view.dispatch({ changes: { from: 19, to: 23, insert: "green" } });
+      view.dispatch({ changes: { from: 9, to: 12, insert: "blue" } });
+      // Text typed against either end of a marker is not part of it.
+      view.dispatch({ changes: { from: 6, insert: "a " } });
+    });
+    await act(async () => { await ref.current!.save(); });
+
+    const sent = saveDocumentMock.mock.lastCall!;
+    expect(sent[2]).toBe("Intro\r\na {++blue++} {++green++}\r\n");
+    expect(sent[5]).toEqual({
+      "chg-1": { from: 9, to: 19 },
+      "chg-2": { from: 20, to: 31 },
+    });
+  });
+
+  it("sends a marker's place again once an undo brings back the text it was deleted with (FR-AGENT-9)", async () => {
+    const content = "Hello {++brave ++}world\n";
+    openDocumentMock.mockResolvedValueOnce({ content, revision: "blake3:abc" });
+    parseChangesMock.mockResolvedValueOnce([
+      { id: "chg-7", full: { from: 6, to: 18 }, kind: "insertion", text: { from: 9, to: 15 } },
+    ]);
+    const ref = createRef<EditorShellHandle>();
+    const { container } = render(<EditorShell ref={ref} root="/project" path="a.md" />);
+    await waitFor(() => expect(screen.getByText("1 of 1")).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    const positionSaved = async () => {
+      await act(async () => { await ref.current!.save(); });
+      return saveDocumentMock.mock.lastCall?.[5]?.["chg-7"];
+    };
+
+    act(() => { view.dispatch({ changes: { from: 2, to: 20 }, userEvent: "delete.cut" }); });
+    expect(await positionSaved()).toBeNull();
+    act(() => { undo(view); });
+    expect(await positionSaved()).toEqual({ from: 6, to: 18 });
   });
 
   it("sends no decision made over text a Reload threw away unsaved (FR-AGENT-9)", async () => {

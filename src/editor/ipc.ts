@@ -131,9 +131,13 @@ export async function saveDocument(
   });
 }
 
-/** What a buffer holds for each recorded tracked change: the author's decision, or `null` while it
- * is undecided there. Mirrors the backend's `BufferDecisions`; a save records it (FR-AGENT-9). */
-export type ChangeDecisions = Record<string, "accept" | "reject" | null>;
+/** What a buffer holds for each recorded tracked change: the author's decision, or, while it is
+ * undecided there, where its marker is in the saved content (`null` when the buffer cannot say).
+ * Mirrors the backend's `BufferDecisions`; a save records it (FR-AGENT-9). */
+export type ChangeDecisions = Record<
+  string,
+  "accept" | "reject" | { from: number; to: number } | null
+>;
 
 /**
  * Writes `content` to `toPath` and carries the document's history (comments, change records, D21

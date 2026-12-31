@@ -214,6 +214,7 @@ pub fn land_adoption_deciding_on(
                 // An untitled buffer has no file whose markers these could have moved from.
                 None,
                 &written,
+                &written,
                 decisions,
                 || {
                     super::document::save_held_document_on(

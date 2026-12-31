@@ -5,7 +5,7 @@ use emend_lib::agent::state::McpContext;
 use emend_lib::commands::changes::{parse_changes, DocRef};
 use emend_lib::commands::document::{save_document_deciding_on, save_document_over_on};
 use emend_lib::commands::project::new_session;
-use emend_lib::store::changes::BufferDecisions;
+use emend_lib::store::changes::{BufferChange, BufferDecisions};
 use emend_lib::store::comments::LinkedChangeDecision;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -84,7 +84,10 @@ fn decide_one_of_two_retyped_changes(decision: LinkedChangeDecision, texts: [&st
         };
         let mut held: BufferDecisions = pending(&dir)
             .iter()
-            .map(|change| (change["id"].as_str().unwrap().to_string(), None))
+            .map(|change| {
+                let id = change["id"].as_str().unwrap().to_string();
+                (id, BufferChange::Pending(None))
+            })
             .collect();
         let retyped = content.replace("dog", "hound").replace("fish", "whale");
         save_deciding(&retyped, &held);
@@ -94,7 +97,10 @@ fn decide_one_of_two_retyped_changes(decision: LinkedChangeDecision, texts: [&st
             path: DOC.to_string(),
         };
         let reopened = parse_changes(Some(document), retyped.clone()).unwrap();
-        held.insert(reopened[decided].id.clone(), Some(decision));
+        held.insert(
+            reopened[decided].id.clone(),
+            BufferChange::Decided(decision),
+        );
         save_deciding(&retyped.replace(marker, texts[decided]), &held);
 
         let listed = pending(&dir);

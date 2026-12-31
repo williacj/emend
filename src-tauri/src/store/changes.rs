@@ -331,15 +331,87 @@ pub fn pending_ids(content: &str, records: &[&ChangeRecord]) -> BTreeSet<String>
         .collect()
 }
 
-/// What the editor's buffer holds for each change it knows: `None` while the change is undecided
-/// there, else the author's decision.
-pub type BufferDecisions = BTreeMap<String, Option<LinkedChangeDecision>>;
+/// Where the editor's buffer has a change's marker, as UTF-16 offsets into the content it saves.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct MarkerSpan {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// What the editor's buffer holds for one change it knows.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum BufferChange {
+    /// The author's decision.
+    Decided(LinkedChangeDecision),
+    /// Undecided there, with the place the editor has tracked its marker to.
+    Pending(Option<MarkerSpan>),
+}
+
+impl BufferChange {
+    fn decision(self) -> Option<LinkedChangeDecision> {
+        match self {
+            BufferChange::Decided(decision) => Some(decision),
+            BufferChange::Pending(_) => None,
+        }
+    }
+}
+
+impl From<Option<LinkedChangeDecision>> for BufferChange {
+    fn from(decision: Option<LinkedChangeDecision>) -> Self {
+        decision.map_or(BufferChange::Pending(None), BufferChange::Decided)
+    }
+}
+
+/// What the editor's buffer holds for each change it knows.
+pub type BufferDecisions = BTreeMap<String, BufferChange>;
+
+/// Where each pending change's marker starts in `written`, for those the buffer tracked to exactly
+/// one marker of the change's kind in `buffered`, the content it sent. `written` is that content
+/// as it goes to disk: the same markers, under possibly different line endings.
+pub fn tracked_starts<'a>(
+    buffered: &str,
+    written: &str,
+    records: &[&'a ChangeRecord],
+    decisions: &BufferDecisions,
+) -> BTreeMap<&'a str, usize> {
+    let markups = parse(buffered);
+    let convert = textops::Utf16Offsets::new(
+        buffered,
+        markups
+            .iter()
+            .flat_map(|markup| [markup.full.start, markup.full.end])
+            .collect(),
+    );
+    let slots: BTreeMap<(usize, usize), usize> = markups
+        .iter()
+        .enumerate()
+        .map(|(slot, markup)| {
+            let span = (convert.at(markup.full.start), convert.at(markup.full.end));
+            (span, slot)
+        })
+        .collect();
+    let written = parse(written);
+    records
+        .iter()
+        .filter_map(|record| {
+            let Some(BufferChange::Pending(Some(span))) = decisions.get(&record.id) else {
+                return None;
+            };
+            let slot = *slots.get(&(span.from, span.to))?;
+            let same_kind = ChangeType::of(&markups[slot].kind) == record.kind;
+            let start = written.get(slot)?.full.start;
+            same_kind.then_some((record.id.as_str(), start))
+        })
+        .collect()
+}
 
 /// The new anchors of the records whose markers move or are edited when `old`, a document's text,
 /// is rewritten as `new` (the tech design's anchor maintenance). A record can only be told apart
 /// while its position and text are recorded, so every write of a document keeps both current.
 ///
-/// Only a record that already joins `old` is followed: through the unchanged text before or after
+/// A record in `tracked` goes to the marker the editor tracked it to. Of the others,
+/// only a record that already joins `old` is followed: through the unchanged text before or after
 /// the edit, else by its order among the markers of the same text, when as many of them remain.
 /// A change the buffer holds as undecided again (an undone decision) takes the one new marker of its
 /// text left over. A marker edited inside is followed by where the diff of the two texts puts its
@@ -349,6 +421,7 @@ pub fn carried_anchors(
     new: &str,
     records: &[&ChangeRecord],
     decisions: &BufferDecisions,
+    tracked: &BTreeMap<&str, usize>,
     taken: &[usize],
 ) -> BTreeMap<String, Anchor> {
     let mut carried = BTreeMap::new();
@@ -369,11 +442,21 @@ pub fn carried_anchors(
 
     // Where each old marker that has not been decided went; `found` is its record, if it joins one.
     let mut placed: Vec<(usize, usize)> = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        if let Some(&start) = tracked.get(record.id.as_str()) {
+            if free.remove(&start).is_some() {
+                placed.push((index, start));
+            }
+        }
+    }
+    let is_tracked = |index: usize| tracked.contains_key(records[index].id.as_str());
     let mut moved: BTreeMap<&str, Vec<(&Markup, Option<usize>)>> = BTreeMap::new();
     for (markup, found) in old_markups.iter().zip(&matched) {
-        let decided =
-            found.is_some_and(|index| matches!(decisions.get(&records[index].id), Some(Some(_))));
-        if decided {
+        let settled = found.is_some_and(|index| {
+            let held = decisions.get(&records[index].id);
+            matches!(held, Some(BufferChange::Decided(_))) || is_tracked(index)
+        });
+        if settled {
             continue;
         }
         let text = &old[markup.full.clone()];
@@ -415,7 +498,11 @@ pub fn carried_anchors(
 
     let returned: Vec<usize> = (0..records.len())
         .filter(|&index| {
-            decisions.get(&records[index].id) == Some(&None) && !matched.contains(&Some(index))
+            matches!(
+                decisions.get(&records[index].id),
+                Some(BufferChange::Pending(_))
+            ) && !matched.contains(&Some(index))
+                && !is_tracked(index)
         })
         .collect();
     for &index in &returned {
@@ -514,13 +601,13 @@ pub fn implied_outcomes(
     decisions: &BufferDecisions,
 ) -> BTreeMap<String, Option<Outcome>> {
     let state = liveness(content, records, |record| match decisions.get(&record.id) {
-        Some(decision) => decision.is_none(),
+        Some(held) => held.decision().is_none(),
         None => record.decided().is_none(),
     });
     records
         .iter()
         .filter_map(|record| {
-            let held = decisions.get(&record.id).copied();
+            let held = decisions.get(&record.id).map(|held| held.decision());
             let implied = if held == Some(None) || state.live.contains(record.id.as_str()) {
                 None
             } else {
@@ -610,15 +697,21 @@ mod carried_anchor_tests {
         }
     }
 
+    /// A write that no editor tracked positions for.
+    fn carry(old: &str, new: &str, held: &ChangeRecord) -> BTreeMap<String, Anchor> {
+        let (decisions, tracked) = (BufferDecisions::new(), BTreeMap::new());
+        carried_anchors(old, new, &[held], &decisions, &tracked, &[])
+    }
+
     #[test]
     fn an_anchor_follows_its_marker_past_edits_that_share_a_leading_byte() {
         // `é` and `è` differ only in their second byte, so the shared ends stop inside a character.
         let (old, new) = ("é {++a++} é", "è {++a++} è");
         let held = record(old, 3, 7);
-        assert!(carried_anchors(old, new, &[&held], &BufferDecisions::new(), &[]).is_empty());
+        assert!(carry(old, new, &held).is_empty());
 
         let longer = "éè {++a++} é";
-        let carried = carried_anchors(old, longer, &[&held], &BufferDecisions::new(), &[]);
+        let carried = carry(old, longer, &held);
         assert_eq!(carried["chg-1"].offset, longer.find('{').unwrap());
     }
 
@@ -627,7 +720,7 @@ mod carried_anchor_tests {
         let old = "{++blue++}";
         let held = record(old, 0, old.len());
         for new in ["é {++bluest++} é", "é{++red++}é"] {
-            let carried = carried_anchors(old, new, &[&held], &BufferDecisions::new(), &[]);
+            let carried = carry(old, new, &held);
             let start = new.find('{').unwrap();
             let marker = &new[start..new.rfind('}').unwrap() + 1];
             assert_eq!(carried["chg-1"].offset, start);
@@ -636,7 +729,7 @@ mod carried_anchor_tests {
 
         // A marker of another kind left in its place is not the change.
         let other = "{--blue--}";
-        assert!(carried_anchors(old, other, &[&held], &BufferDecisions::new(), &[]).is_empty());
+        assert!(carry(old, other, &held).is_empty());
     }
 
     #[test]
@@ -644,7 +737,7 @@ mod carried_anchor_tests {
         let old = "{++a++} {++a++}";
         let stale = record(old, 1, 7);
         let new = format!("more {old}");
-        assert!(carried_anchors(old, &new, &[&stale], &BufferDecisions::new(), &[]).is_empty());
+        assert!(carry(old, &new, &stale).is_empty());
     }
 }
 

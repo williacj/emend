@@ -692,8 +692,15 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
             if (decision) held[id] = decision;
           }
           // A change still live in the buffer is undecided there, whatever an undone decision said.
-          for (const change of trackedChanges(view.state)) {
-            if (change.id.startsWith("chg-")) held[change.id] = null;
+          // Its marker's place goes with it, in the offsets of the text the save sends.
+          const { doc, lineBreak } = view.state;
+          const saved = (position: number) =>
+            position + (doc.lineAt(position).number - 1) * (lineBreak.length - 1);
+          for (const { id, marker } of trackedChanges(view.state)) {
+            if (!id.startsWith("chg-")) continue;
+            held[id] = marker && marker.from < marker.to
+              ? { from: saved(marker.from), to: saved(marker.to) }
+              : null;
           }
           return Object.keys(held).length > 0 ? held : undefined;
         },

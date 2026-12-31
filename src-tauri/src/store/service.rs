@@ -914,8 +914,14 @@ impl SidecarStore {
             .iter()
             .map(|record| record.anchor.offset)
             .collect();
-        let anchors =
-            changes::carried_anchors(old, new, &earlier, &changes::BufferDecisions::new(), &taken);
+        let anchors = changes::carried_anchors(
+            old,
+            new,
+            &earlier,
+            &changes::BufferDecisions::new(),
+            &Default::default(),
+            &taken,
+        );
         self.write_change_anchors(id, &anchors)
     }
 

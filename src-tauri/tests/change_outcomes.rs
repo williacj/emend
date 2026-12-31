@@ -11,7 +11,7 @@ use emend_lib::commands::document::{
     save_document_as_deciding_on, save_document_deciding_on, CommandError,
 };
 use emend_lib::commands::project::{new_session, open_project_on};
-use emend_lib::store::changes::{BufferDecisions, Outcome};
+use emend_lib::store::changes::{BufferChange, BufferDecisions, MarkerSpan, Outcome};
 use emend_lib::store::comments::LinkedChangeDecision::{self, Accept, Reject};
 use emend_lib::store::service::SidecarStore;
 use serde_json::{json, Value};
@@ -66,7 +66,7 @@ fn pending_ids(dir: &TempDir) -> Vec<String> {
 
 fn buffer(held: &[(&String, Option<LinkedChangeDecision>)]) -> BufferDecisions {
     held.iter()
-        .map(|(id, decision)| ((*id).clone(), *decision))
+        .map(|(id, decision)| ((*id).clone(), BufferChange::from(*decision)))
         .collect()
 }
 
@@ -402,4 +402,87 @@ fn save_as_records_decisions_on_the_history_at_its_new_path() {
         stored(&dir, "renamed.md", &ids[0]),
         Some(Some(Outcome::Accepted))
     );
+}
+
+/// What an editor holds for the pending changes `ids` of `content`, given in document order: where
+/// each one's marker is, in UTF-16 units.
+fn pending_at_markers(content: &str, ids: &[String]) -> BufferDecisions {
+    let units = |byte: usize| content[..byte].encode_utf16().count();
+    ids.iter()
+        .zip(textops::critic::parse(content))
+        .map(|(id, markup)| {
+            let span = MarkerSpan {
+                from: units(markup.full.start),
+                to: units(markup.full.end),
+            };
+            (id.clone(), BufferChange::Pending(Some(span)))
+        })
+        .collect()
+}
+
+/// Two insertions retyped within their markers so that the first ends up with the text the second
+/// had. One save carries both edits.
+#[test]
+fn changes_retyped_into_each_others_text_keep_their_identities_after_reopening() {
+    for (decided, decision) in [(0, Accept), (0, Reject), (1, Accept), (1, Reject)] {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(DOC), "one two\n").unwrap();
+        let context = McpContext::new(dir.path(), vec![DOC.to_string()]);
+        let revision = context.get_document_state(DOC).unwrap()["revision"].clone();
+        context
+            .propose_changes(&json!({
+                "doc": DOC,
+                "revision": revision,
+                "edits": [
+                    { "range": { "offset": 0, "length": 0 }, "replacement": "red" },
+                    { "range": { "offset": 4, "length": 0 }, "replacement": "blue" }
+                ],
+                "summary": "two insertions"
+            }))
+            .unwrap();
+        let mut listed = pending(&dir);
+        listed.sort_by_key(|change| change["anchor"]["offset"].as_u64());
+        let ids = [0, 1].map(|index: usize| listed[index]["id"].as_str().unwrap().to_string());
+
+        // A character outside the Basic Multilingual Plane, so units and bytes differ.
+        let retyped = "\u{1F389} {++blue++}one {++green++}two\n";
+        save(&dir, retyped, &pending_at_markers(retyped, &ids)).unwrap();
+        let held = reopened_ids(&dir, retyped);
+        assert_eq!(held, ids);
+
+        let marker = ["{++blue++}", "{++green++}"][decided];
+        let text = match decision {
+            Accept => &marker[3..marker.len() - 3],
+            Reject => "",
+        };
+        let resolved = retyped.replacen(marker, text, 1);
+        let other = 1 - decided;
+        let mut buffered = pending_at_markers(&resolved, std::slice::from_ref(&held[other]));
+        buffered.insert(held[decided].clone(), BufferChange::Decided(decision));
+        save(&dir, &resolved, &buffered).unwrap();
+
+        assert_eq!(pending_ids(&dir), [ids[other].clone()]);
+        assert_eq!(
+            stored(&dir, DOC, &ids[decided]),
+            Some(Some(decision.into()))
+        );
+        assert_eq!(stored(&dir, DOC, &ids[other]), Some(None));
+    }
+}
+
+/// A change cut and pasted elsewhere has no marker left where the buffer tracked it, and is still
+/// found by its text.
+#[test]
+fn a_change_whose_tracked_position_holds_no_marker_is_still_followed_by_its_text() {
+    let (dir, content, ids) = twins();
+    let moved = format!("A new first line.\n{content}");
+    let nowhere = MarkerSpan { from: 0, to: 0 };
+    let buffered: BufferDecisions = ids
+        .iter()
+        .map(|id| (id.clone(), BufferChange::Pending(Some(nowhere))))
+        .collect();
+
+    save(&dir, &moved, &buffered).unwrap();
+
+    assert_eq!(reopened_ids(&dir, &moved), ids);
 }

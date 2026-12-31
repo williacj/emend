@@ -15,7 +15,7 @@ use textops::{Anchor, Document, Revision, Utf16Offsets};
 
 use crate::store::atomic;
 use crate::store::changes::{
-    carried_anchors, implied_outcomes, BufferDecisions, ChangeRecord, Outcome,
+    carried_anchors, implied_outcomes, tracked_starts, BufferDecisions, ChangeRecord, Outcome,
 };
 use crate::store::service::{SidecarError, SidecarStore};
 use crate::{
@@ -219,7 +219,7 @@ fn sidecar_doc_id(root: &str, path: &str) -> Option<Uuid> {
     SidecarStore::new(root).doc_id_for_path(&key).ok().flatten()
 }
 
-/// Publishes `content` through `publish`, recording on `doc_id`'s change records what that content
+/// Publishes `content`, the bytes on disk for the editor's `buffered` text, through `publish`, recording on `doc_id`'s change records what that content
 /// and the buffer's `decisions` imply (TD-1 amendment #92 (4)), and moving the anchors of the
 /// records whose markers move from `previous`, the text being replaced. The caller holds TD-7's
 /// write-hold throughout, so no delivery can add a record in between.
@@ -227,6 +227,7 @@ pub(crate) fn publish_recording_decisions<T, E>(
     root: &Path,
     doc_id: Option<Uuid>,
     previous: Option<&str>,
+    buffered: &str,
     content: &str,
     decisions: &BufferDecisions,
     publish: impl FnOnce() -> Result<T, E>,
@@ -246,10 +247,15 @@ where
     let Some((id, mut records)) = records else {
         return publish();
     };
-    let anchors = previous.map_or_else(BTreeMap::new, |previous| {
-        let held: Vec<&ChangeRecord> = records.values().collect();
-        carried_anchors(previous, content, &held, decisions, &[])
-    });
+    let held: Vec<&ChangeRecord> = records.values().collect();
+    let tracked = tracked_starts(buffered, content, &held, decisions);
+    // With no file to replace, only the positions the editor tracked say where a marker is.
+    let anchors = if previous.is_some() || !tracked.is_empty() {
+        let previous = previous.unwrap_or_default();
+        carried_anchors(previous, content, &held, decisions, &tracked, &[])
+    } else {
+        BTreeMap::new()
+    };
     // The outcomes are read off the new text, so against where its markers now are.
     for (change_id, anchor) in &anchors {
         if let Some(record) = records.get_mut(change_id) {
@@ -441,6 +447,7 @@ fn save_replacing_on(
     let delivered = atomic::hold_document_writes();
     let doc_id = sidecar_doc_id(&root, &path);
     let written = as_written(&content, normalize_line_endings).into_owned();
+    let buffered = content.clone();
     let project = PathBuf::from(&root);
     // Read only for a document with records, and never needed for the save itself.
     let previous = doc_id
@@ -450,6 +457,7 @@ fn save_replacing_on(
         &project,
         doc_id,
         previous.as_deref(),
+        &buffered,
         &written,
         decisions,
         || {
@@ -857,7 +865,9 @@ mod tests {
         let records = BTreeMap::from([(record.id.clone(), record)]);
         let decisions = BufferDecisions::from([(
             "chg-1".to_string(),
-            Some(crate::store::comments::LinkedChangeDecision::Accept),
+            crate::store::changes::BufferChange::Decided(
+                crate::store::comments::LinkedChangeDecision::Accept,
+            ),
         )]);
         let mut written = Vec::new();
         let mut attempts = 0;

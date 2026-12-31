@@ -81,6 +81,9 @@ export interface LiveChange {
   full: ChangeSpan;
   underline?: ChangeSpan;
   strike?: ChangeSpan;
+  /** Where the marker itself is now. Unlike `full`, it does not grow to take in text typed against
+   * either end, so a save can say which marker is this change's (FR-AGENT-9). */
+  marker?: ChangeSpan;
   /** Optional agent note (from the delivery metadata, not the marker) shown in the popover. */
   note?: string;
 }
@@ -139,6 +142,8 @@ export interface TrackedChangeGeometry {
   full: ChangeSpan;
   underline?: ChangeSpan;
   strike?: ChangeSpan;
+  /** Given only to bring back a marker's place; otherwise it follows the text by its own mapping. */
+  marker?: ChangeSpan;
 }
 
 /** Replace only the mapped spans of existing live changes. The effect is position-aware because
@@ -218,7 +223,7 @@ function autoGroups(changes: ParsedChange[]): string[][] {
  * adjacency among themselves — so `textops::apply::Grouping`'s disjointness holds by construction.
  * A caller's explicit `seed.groups` is applied last, on top of both. */
 export function seedToLiveChanges(seed: TrackedChangesSeed): LiveChange[] {
-  const live = seed.changes.map(toLiveChange);
+  const live = seed.changes.map((change) => ({ ...toLiveChange(change), marker: change.full }));
   const byId = new Map(live.map((c) => [c.id, c]));
   // Document-order index per id, used only to pick a group's canonical member (below) — never to
   // compare or sort ids themselves, since an id is opaque (TD-16 ruling 1).
@@ -258,7 +263,14 @@ function mapLiveChange(change: LiveChange, mapping: ChangeDesc): LiveChange {
     full: mapSpan(change.full, mapping),
     underline: change.underline && mapSpan(change.underline, mapping),
     strike: change.strike && mapSpan(change.strike, mapping),
+    marker: change.marker && mapMarker(change.marker, mapping),
   };
+}
+
+/** Maps a marker's span inward, so it takes in nothing typed against either end. Deleting the
+ * marker leaves it empty or inverted. */
+function mapMarker(marker: ChangeSpan, mapping: ChangeDesc): ChangeSpan {
+  return { from: mapping.mapPos(marker.from, 1), to: mapping.mapPos(marker.to, -1) };
 }
 
 function geometryOf(change: LiveChange): TrackedChangeGeometry {
@@ -267,6 +279,7 @@ function geometryOf(change: LiveChange): TrackedChangeGeometry {
     full: change.full,
     underline: change.underline,
     strike: change.strike,
+    marker: change.marker,
   };
 }
 
@@ -279,6 +292,7 @@ function mapGeometry(
     full: mapSpan(geometry.full, mapping),
     underline: geometry.underline && mapSpan(geometry.underline, mapping),
     strike: geometry.strike && mapSpan(geometry.strike, mapping),
+    marker: geometry.marker && mapMarker(geometry.marker, mapping),
   };
 }
 
@@ -352,6 +366,7 @@ export const trackedChangesField = StateField.define<LiveChange[]>({
               full: replacement.full,
               underline: replacement.underline,
               strike: replacement.strike,
+              marker: replacement.marker ?? change.marker,
             }
           : change;
       });
@@ -420,6 +435,18 @@ function invertTrackedChangeEffects(tr: Transaction): readonly StateEffect<unkno
       for (const geometry of effect.value) {
         const change = before.get(geometry.id);
         if (change) (priorGeometry ??= []).push(geometryOf(change));
+      }
+    }
+  }
+  // Positions cannot be mapped back into deleted text, so undoing a cut has to restore them.
+  if (tr.docChanged) {
+    for (const change of trackedChanges(tr.startState)) {
+      if (!change.marker || tr.effects.some((e) => e.is(dropTrackedChanges) && e.value.includes(change.id))) {
+        continue;
+      }
+      const after = mapMarker(change.marker, tr.changes);
+      if (change.marker.from < change.marker.to && after.from >= after.to) {
+        (priorGeometry ??= []).push(geometryOf(change));
       }
     }
   }

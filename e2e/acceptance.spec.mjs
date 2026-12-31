@@ -3758,6 +3758,53 @@ test.describe("P2a-5 redline decorations + accept/reject triage", () => {
     await save();
     expect(recordedOutcomes()).toEqual([null, null]);
   });
+
+  test("changes retyped into each other's text keep their own records after a reopen (FR-AGENT-9)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 720 });
+    project = createFixtureProject("one two\n");
+    const insertions = [[0, "red"], [4, "blue"]].map(([offset, replacement]) => (
+      { range: { offset, length: 0 }, replacement }
+    ));
+    await proposeChanges(project.root, project.path, "one two\n", insertions, "two insertions");
+    const records = () => {
+      const changes = join(project.root, ".emend", "changes");
+      return Object.values(JSON.parse(readFileSync(join(changes, readdirSync(changes)[0]), "utf8")));
+    };
+    const [first, second] = records().sort((a, b) => a.anchor.offset - b.anchor.offset).map((record) => record.id);
+    const editor = page.locator(".cm-content");
+    const review = page.getByRole("group", { name: "Review changes" });
+    const open = async () => {
+      await page.goto("/");
+      await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+      await openDoc(page, project.root, project.path);
+      await expect(review).toContainText("1 of 2");
+    };
+    const save = async () => {
+      const saved = page.waitForResponse("**/save_document");
+      await page.keyboard.press(`${mod}+s`);
+      expect((await saved).ok()).toBe(true);
+    };
+
+    await open();
+    await editor.getByText("blue", { exact: true }).dblclick();
+    await page.keyboard.type("green");
+    await editor.getByText("red", { exact: true }).dblclick();
+    await page.keyboard.type("blue");
+    await save();
+    expect(project.readSaved()).toBe("{++blue++}one {++green++}two\n");
+
+    await open();
+    await editor.click();
+    await page.keyboard.press(`${mod}+Home`);
+    await page.keyboard.press(`${mod}+Enter`);
+    await expect(review).toContainText("1 of 1");
+    await save();
+
+    const outcomes = Object.fromEntries(records().map((record) => [record.id, record.outcome]));
+    expect(outcomes).toEqual({ [first]: "accepted", [second]: null });
+  });
 });
 
 test.describe("P2a-22 J8 zero-provider editor-only mode", () => {
