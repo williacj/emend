@@ -21,7 +21,6 @@ import { concludeAddressRun } from "../comments/ipc";
 import { mintRunId } from "../comments/runId";
 import { type RunConclusionOutcome } from "../comments/types";
 import {
-  admittedCommentRun,
   distinctFilesRead,
   failedRunStatus,
   listenToAgentActivity,
@@ -56,7 +55,7 @@ import {
 } from "./permission";
 import { ProjectGroundingCard } from "./ProjectGroundingCard";
 import { TimelineHostAction } from "./TimelineHostAction";
-import { NO_OPEN_DOCUMENTS_READER, type OpenDocumentsSnapshot } from "./referenceData";
+import { NO_OPEN_DOCUMENTS_READER, withOutboundContext, type OpenDocumentsSnapshot } from "./referenceData";
 import {
   createAgentWorkingCard,
   createChatMessageCard,
@@ -2182,7 +2181,7 @@ export function TimelinePanel({
         // result so the user can cancel it immediately.
         const admittedRun = result.run;
         if (admittedRun) {
-          const acknowledged = admittedCommentRun(admittedRun, submittedDocuments);
+          const acknowledged = withOutboundContext(admittedRun, submittedDocuments);
           setCards((prev) => acknowledgeAddressRun(prev, acknowledged, now?.()));
           onBatchRunAccepted?.(admittedRun.id);
           if (cancelledRunIdsRef.current.has(admittedRun.id)) {

@@ -7,12 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { callBackend, errorDetail } from "../backend";
 import { mintRunId } from "../comments/runId";
 import type { CommentThread } from "../comments/types";
-import {
-  activeDocumentOutboundDisclosure,
-  promptWithReferenceData,
-  type OpenDocumentsSnapshot,
-  type TurnContext,
-} from "./referenceData";
+import { promptWithReferenceData, type TurnContext } from "./referenceData";
 import type { AgentRunCardStatus } from "./types";
 
 /** Mirrors Rust `commands::agent::ACTIVITY_EVENT` — the one channel `TauriActivityEmitter` pushes
@@ -160,14 +155,8 @@ export interface StartRunResult {
 }
 
 /** An admitted comment run as its starter reports it to the Timeline: the backend's
- * acknowledgement, plus J13's line for the documents captured at submit. The line is absent when
- * the active document carried no unsaved text. */
+ * acknowledgement, plus J13's line for the documents captured at submit (`withOutboundContext`). */
 export type AdmittedCommentRun = StartRunResult & { outboundContext?: string };
-
-export function admittedCommentRun(run: StartRunResult, submitted: OpenDocumentsSnapshot): AdmittedCommentRun {
-  const outboundContext = activeDocumentOutboundDisclosure(submitted);
-  return outboundContext ? { ...run, outboundContext } : run;
-}
 
 /** One atomic Address admission: the thread reservation and run queue acceptance share the
  * backend's comment write lane (FR-CMT-10). `progress` is J4's batch accounting, including the

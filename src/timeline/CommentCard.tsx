@@ -17,8 +17,13 @@ import {
   withdrawComment,
 } from "../comments/ipc";
 import type { Anchor, CommentDocumentOwner, CommentThread, LinkedChangeDecision } from "../comments/types";
-import { admittedCommentRun, startAddressRun, type AdmittedCommentRun, type StartRunResult } from "./agentActivity";
-import { activeDocumentContentSent, NO_OPEN_DOCUMENTS_READER, type OpenDocumentsSnapshot } from "./referenceData";
+import { startAddressRun, type AdmittedCommentRun, type StartRunResult } from "./agentActivity";
+import {
+  activeDocumentContentSent,
+  NO_OPEN_DOCUMENTS_READER,
+  withOutboundContext,
+  type OpenDocumentsSnapshot,
+} from "./referenceData";
 import type { CommentCard as CommentCardData } from "./types";
 
 export interface CommentCardProps {
@@ -202,7 +207,7 @@ export function CommentCard({
       setAdmittingRun(false);
     }
     if (admittedRun) {
-      onAddressRunStarted?.(card.root, admittedCommentRun(admittedRun, submittedDocuments));
+      onAddressRunStarted?.(card.root, withOutboundContext(admittedRun, submittedDocuments));
       onRunLink?.({ runId: admittedRun.id, sentText: activeDocumentContentSent(submittedDocuments) });
     }
     applyUpdated(updated);

@@ -582,3 +582,104 @@ describe("timeline/TimelinePanel — agent activity streaming (P2a integration #
     expect(list.scrollTop).toBe(newMaxScrollTop);
   });
 });
+
+describe("timeline/TimelinePanel — a comment run's outbound line (#326, J13)", () => {
+  const LINE = "carried doc.md as edited";
+  const dirty = () => ({ active: { path: "doc.md", dirty: true, content: "edited" }, alsoOpen: [] });
+
+  beforeEach(() => {
+    invokeMock.mockReset();
+    listenMock.mockReset();
+    listenMock.mockResolvedValue(vi.fn());
+  });
+
+  /** Wires the backend boundary: `start_address_run` answers only when the test says so, and every
+   * transcript append is kept, so a later mount can rehydrate exactly what was stored. */
+  function backend() {
+    const stored: unknown[] = [];
+    let admit!: (response: unknown) => void;
+    invokeMock.mockImplementation((command: string, args?: { event?: unknown }) => {
+      if (command === "load_transcript") return Promise.resolve([...stored]);
+      if (command === "append_transcript_event") stored.push(args!.event);
+      if (command === "start_address_run") return new Promise((resolve) => { admit = resolve; });
+      return Promise.resolve(undefined);
+    });
+    return {
+      stored,
+      admit: (queuedPosition: number | null) => act(async () => admit({
+        run: { id: "comment-run", queuedPosition },
+        progress: { addressed: ["a"], skipped: [], untouched: [], interrupted: null },
+        threads: [],
+      })),
+    };
+  }
+
+  async function addressOneComment(openDocuments = dirty) {
+    const view = render(<TimelinePanel root="/project" commentPath="doc.md" commentThreads={[thread("a")]}
+      openDocuments={openDocuments} />);
+    await waitFor(() => expect(listenMock).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole("button", { name: "Address with AI" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_address_run", expect.anything()));
+    return view;
+  }
+
+  const push = (phase: RunStatus["phase"]) => pushStatus(running({ id: "comment-run", phase }));
+
+  async function reopen(view: ReturnType<typeof render>) {
+    view.unmount();
+    render(<TimelinePanel root="/project" />);
+    await screen.findByText(LINE);
+  }
+
+  it("#326 describes the document as submitted, for a run that waits in the queue", async () => {
+    const host = backend();
+    let current = dirty();
+    await addressOneComment(() => current);
+    current = { active: { path: "doc.md", dirty: false, content: "" }, alsoOpen: [] };
+    await host.admit(1);
+    expect(screen.getByText(LINE)).toBeTruthy();
+    push({ phase: "running" });
+    expect(screen.getByText(LINE)).toBeTruthy();
+  });
+
+  it.each([
+    ["succeeds and collapses", { phase: "completed", reply: null }],
+    ["fails", { phase: "failed", message: "boom" }],
+    ["is stopped", { phase: "stopped", delivered: false }],
+  ] as const)("#326 keeps the line when the run %s, and after a restart", async (_name, phase) => {
+    const host = backend();
+    const view = await addressOneComment();
+    await host.admit(null);
+    push(phase);
+    expect(screen.getByText(LINE)).toBeTruthy();
+    await reopen(view);
+  });
+
+  it.each([
+    ["succeeds", { phase: "completed", reply: null }],
+    ["fails", { phase: "failed", message: "boom" }],
+  ] as const)("#326 shows and stores the line when the run %s before its admission answers", async (_name, phase) => {
+    const host = backend();
+    const view = await addressOneComment();
+    push(phase);
+    await host.admit(null);
+    expect(screen.getByText(LINE)).toBeTruthy();
+    await reopen(view);
+  });
+
+  it("#326 stores the line for a run another surface started and that had already ended", async () => {
+    const host = backend();
+    const view = render(<TimelinePanel root="/project" />);
+    await waitFor(() => expect(listenMock).toHaveBeenCalled());
+    push({ phase: "completed", reply: null });
+    // The comments column and the editor popover report their run through `incomingCards`.
+    view.rerender(<TimelinePanel root="/project" incomingCards={[{
+      id: "comment-run", runId: "comment-run", kind: "agent-working", phase: { phase: "running" },
+      activity: [], elapsedSecs: 0, timestamp: "2026-09-14T00:00:00.000Z", outboundContext: LINE,
+    }]} />);
+    await screen.findByText(LINE);
+    expect(host.stored).not.toContainEqual(expect.objectContaining({ phase: { phase: "running" } }));
+    await reopen(view);
+    expect(screen.getByText(/Completed/)).toBeTruthy();
+  });
+});

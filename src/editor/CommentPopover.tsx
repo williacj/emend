@@ -19,13 +19,13 @@ import {
 } from "../comments/ipc";
 import type { Anchor, CommentDocumentOwner, CommentRunLink, CommentThread, LinkedChangeDecision } from "../comments/types";
 import { isMac } from "./keymap";
+import { startAddressRun, type AdmittedCommentRun, type StartRunResult } from "../timeline/agentActivity";
 import {
-  admittedCommentRun,
-  startAddressRun,
-  type AdmittedCommentRun,
-  type StartRunResult,
-} from "../timeline/agentActivity";
-import { activeDocumentContentSent, NO_OPEN_DOCUMENTS_READER, type OpenDocumentsSnapshot } from "../timeline/referenceData";
+  activeDocumentContentSent,
+  NO_OPEN_DOCUMENTS_READER,
+  withOutboundContext,
+  type OpenDocumentsSnapshot,
+} from "../timeline/referenceData";
 
 /**
  * What the popover is showing: a not-yet-created thread anchored at (or, with `selection: null`,
@@ -220,7 +220,7 @@ export function CommentPopover({
       setAdmittingRun(false);
     }
     if (admittedRun) {
-      onAddressRunStarted?.(root, admittedCommentRun(admittedRun, submittedDocuments));
+      onAddressRunStarted?.(root, withOutboundContext(admittedRun, submittedDocuments));
       onCommentRunLink?.(root, owner, activeThread.id, {
         runId: admittedRun.id,
         sentText: activeDocumentContentSent(submittedDocuments),
