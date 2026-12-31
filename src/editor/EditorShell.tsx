@@ -142,6 +142,9 @@ export interface EditorShellProps {
    * the FR-ED-3 dirty-close guard.
    */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Called on every change to the buffer's text, whatever made it, so an owner can restate what
+   * depends on the text's size (J13's standing line). */
+  onBufferChange?: () => void;
   /**
    * Reports this file-backed pane's existing save/recovery presentation state to its tab owner.
    * The owner selects only the active document for window chrome; persistence still stays in this
@@ -443,6 +446,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     onError,
     onCrlfDetected,
     onDirtyChange,
+    onBufferChange,
     onSaveStateChange,
     onChangesDecided,
     onChangesReversed,
@@ -678,6 +682,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   const onCrlfDetectedRef = useRef(onCrlfDetected);
   const onDirtyChangeRef = useRef(onDirtyChange);
   const onSaveStateChangeRef = useRef(onSaveStateChange);
+  const onBufferChangeRef = useRef(onBufferChange);
   const onChangesDecidedRef = useRef(onChangesDecided);
   const onChangesReversedRef = useRef(onChangesReversed);
   const onChangeGenerationChangeRef = useRef(onChangeGenerationChange);
@@ -693,6 +698,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   onCrlfDetectedRef.current = onCrlfDetected;
   onDirtyChangeRef.current = onDirtyChange;
   onSaveStateChangeRef.current = onSaveStateChange;
+  onBufferChangeRef.current = onBufferChange;
   onChangesDecidedRef.current = onChangesDecided;
   onChangesReversedRef.current = onChangesReversed;
   onChangeOutcomesRef.current = onChangeOutcomes;
@@ -1324,6 +1330,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             if (update.docChanged && autosaveEnabledRef.current && !isAgentDelivery(update)) {
               scheduler?.schedule();
             }
+            if (update.docChanged) onBufferChangeRef.current?.();
           },
           onChangesDecided: (ids, source) => onChangesDecidedRef.current?.(ids, source),
           onChangesReversed: (ids) => onChangesReversedRef.current?.(ids),

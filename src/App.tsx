@@ -335,6 +335,7 @@ function AuthorWorkspace({
   // chrome. Only macOS consumes ordinary Saved here; pending/failure remain document-status facts.
   const [activeDocumentSaveState, setActiveDocumentSaveState] =
     useState<DocumentSaveState | null>(null);
+  const [standingDisclosure, setStandingDisclosure] = useState<string | null>(null);
   // J2's rail marks only the path the editor confirms active. A request is merely an attempt: if
   // opening races with deletion or permission loss, this value stays on the current document and
   // the shell status reports the failure instead of moving the rail marker optimistically.
@@ -1654,6 +1655,7 @@ function AuthorWorkspace({
               onActiveUnsupportedRecoveryTitleChange={setActiveUnsupportedRecoveryTitle}
               onActiveCommentOwnerChange={setActiveCommentOwner}
               onActiveSaveStateChange={setActiveDocumentSaveState}
+              onStandingDisclosureChange={setStandingDisclosure}
               onConfirmedActivePathChange={setConfirmedActiveDocumentPath}
               commentThreads={commentThreads}
               onColumnThreadSelected={timelineCollapsed ? selectColumnThread : undefined}
@@ -1735,6 +1737,7 @@ function AuthorWorkspace({
           }}
           operationTargets={activeDocumentPath ? [activeDocumentPath] : []}
           openDocuments={readOpenDocuments}
+          standingDisclosure={standingDisclosure}
           onCommentRunLink={recordCommentRunLink}
           onChangeSetDecide={handleChangeSetDecide}
           onDecideInDocument={handleDecideInDocument}

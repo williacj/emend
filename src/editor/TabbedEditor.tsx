@@ -68,7 +68,12 @@ import { MissingDocumentGuard } from "./MissingDocumentGuard";
 import { closeWindow, installQuitGuard } from "../stores/appLifecycle";
 import type { Anchor, CommentThread } from "../comments/types";
 import type { DocumentReAnchorSelection } from "../comments/CommentThreadCard";
-import { isUnsaved, type OpenDocument, type OpenDocumentsSnapshot } from "../timeline/referenceData";
+import {
+  activeDocumentStandingDisclosure,
+  isUnsaved,
+  type OpenDocument,
+  type OpenDocumentsSnapshot,
+} from "../timeline/referenceData";
 import { errorDetail, UnsupportedRestoreRefusalError, UserFacingError } from "../backend";
 import { createAutosaveScheduler, isRevisionConflict, type AutosaveScheduler } from "./autosave";
 import {
@@ -240,6 +245,9 @@ export interface TabbedEditorProps {
    * `null` for no active project document, including an untitled recovery tab.
    */
   onActiveSaveStateChange?: (state: DocumentSaveState | null) => void;
+  /** Reports J13's standing composer line for the active document, or `null` when none applies, each
+   * time it changes. */
+  onStandingDisclosureChange?: (line: string | null) => void;
   /**
    * Reports the active path only after that document's initial load succeeds — same "project
    * document, or `null`" contract as `onActivePathChange` above. A requested path that fails to
@@ -530,6 +538,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     commentNow,
     onActiveCommentOwnerChange,
     onReAnchorSelectionChange,
+    onStandingDisclosureChange,
   },
   ref,
 ) {
@@ -754,6 +763,21 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       alsoOpen: tabs.filter((tab) => tab !== active).map(describe),
     };
   };
+  const reportedDisclosure = useRef<string | null>(null);
+  const reportStandingDisclosure = () => {
+    const line = activeDocumentStandingDisclosure(openDocumentsSnapshot());
+    if (line === reportedDisclosure.current) return;
+    reportedDisclosure.current = line;
+    onStandingDisclosureChange?.(line);
+  };
+  // After every commit, which covers tab switches, saves and untitled edits. A file-backed pane's
+  // typing commits nothing here, so those panes also report through `onBufferChange`.
+  useEffect(reportStandingDisclosure);
+  useEffect(() => () => {
+    reportedDisclosure.current = null;
+    onStandingDisclosureChange?.(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- unmount only.
+  }, []);
   /**
    * Adds one already-materialized snapshot to the authoritative session-write lane. The IPC facade
    * serializes it and carries the backend receipt revision into the next write; callers capture
@@ -2343,6 +2367,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                   if (dirty) restoredCleanPaths.current.delete(tab.path);
                   setTabs((current) => setTabDirty(current, tab.path, dirty));
                 }}
+                onBufferChange={reportStandingDisclosure}
                 onSaveStateChange={(state) => recordSaveState(tab.path, state)}
                 onError={onError}
                 onChangesDecided={tab.path === tabs.activePath ? onChangesDecided : undefined}
