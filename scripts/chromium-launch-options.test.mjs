@@ -1,9 +1,9 @@
-// ABOUTME: Regression coverage for the e2e Chromium launch options that disable TCP port randomization on Windows (#72).
-// ABOUTME: Reads the argv Playwright really builds, by launching Node as the "browser" so it exits at once and logs it.
+// ABOUTME: Coverage for the e2e Chromium launch options: Windows port randomization (#72), Linux desktop variables (#360).
+// ABOUTME: Reads what Playwright really passes a browser, by launching a stand-in executable that exits at once.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -48,9 +48,13 @@ function namesOf(featureSwitch) {
   return featureSwitch.slice("--disable-features=".length).split(",");
 }
 
-/** The resolved Playwright config's chromium launch options, with `process.platform` forced. */
-function configLaunchOptions(platform) {
-  const env = { ...process.env };
+/**
+ * The resolved Playwright config's chromium launch options, with `process.platform` forced. `args` are
+ * added to the runner's command line, and `startedWith` is the environment the config load sees.
+ * `marked` is the environment the load leaves behind, which Playwright's workers inherit.
+ */
+function loadConfig(platform, { args = [], startedWith = process.env } = {}) {
+  const env = { ...startedWith };
   delete env.EMEND_E2E_VITE_PORT;
   delete env.EMEND_E2E_TEST_DRIVER_PORT;
   delete env.EMEND_E2E_TEST_DRIVER_URL;
@@ -60,14 +64,20 @@ function configLaunchOptions(platform) {
       "--input-type=module",
       "--eval",
       `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
+       process.argv.push(...${JSON.stringify(args)});
        const config = (await import("./playwright.config.mjs")).default;
        const project = config.projects.find((p) => p.name === "chromium");
-       process.stdout.write(JSON.stringify(project.use.launchOptions ?? {}));`,
+       const launchOptions = project.use.launchOptions ?? {};
+       process.stdout.write(JSON.stringify({ launchOptions, marked: process.env }));`,
     ],
     { cwd: repoRoot, encoding: "utf8", env },
   );
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
+}
+
+function configLaunchOptions(platform) {
+  return loadConfig(platform).launchOptions;
 }
 
 test("on Windows the e2e Chromium gets one disable-features switch holding Playwright's list and TcpPortRandomizationWin (#72)", async () => {
@@ -111,8 +121,81 @@ test("off Windows the launch options never read Playwright's source (#72)", () =
   const unreadable = () => {
     throw new Error("read off Windows");
   };
-  for (const platform of ["darwin", "linux"]) {
-    assert.deepEqual(chromiumLaunchOptions({ platform, readPlaywrightSource: unreadable }), {});
+  assert.deepEqual(chromiumLaunchOptions({ platform: "darwin", readPlaywrightSource: unreadable }), {});
+  const linux = chromiumLaunchOptions({ platform: "linux", readPlaywrightSource: unreadable });
+  assert.deepEqual(Object.keys(linux), ["env"]);
+});
+
+const WITHHELD = ["DISPLAY", "WAYLAND_DISPLAY", "PULSE_SERVER"];
+
+/** A small environment holding the three withheld variables and others the browser must still get. */
+function startedEnvironment(extra = {}) {
+  return {
+    PATH: process.env.PATH,
+    HOME: os.homedir(),
+    DISPLAY: ":0",
+    WAYLAND_DISPLAY: "wayland-0",
+    PULSE_SERVER: "unix:/mnt/wslg/PulseServer",
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    EMEND_PROBE: "kept, with spaces = and equals",
+    EMEND_PROBE_EMPTY: "",
+    ...extra,
+  };
+}
+
+/** The environment of the process Playwright starts as the browser: a script that records its own. */
+async function browserProcessEnvironment(launchOptions) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "emend-browser-env-"));
+  try {
+    const executable = path.join(directory, "browser.sh");
+    const record = path.join(directory, "environment");
+    writeFileSync(executable, `#!/bin/sh\nenv > '${record}'\n`);
+    chmodSync(executable, 0o755);
+    await assert.rejects(chromium.launch({ ...launchOptions, executablePath: executable, timeout: 30_000 }));
+    const lines = readFileSync(record, "utf8").split("\n").filter(Boolean);
+    return Object.fromEntries(
+      lines.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test(
+  "on Linux the headless browser gets every variable but the three desktop server ones (#360)",
+  { skip: process.platform === "win32" && "the stand-in browser is a shell script" },
+  async () => {
+    const startedWith = startedEnvironment();
+    const { launchOptions } = loadConfig("linux", { startedWith });
+
+    const received = await browserProcessEnvironment(launchOptions);
+
+    for (const [name, value] of Object.entries(startedWith)) {
+      assert.equal(received[name], WITHHELD.includes(name) ? undefined : value, name);
+    }
+  },
+);
+
+test("on macOS and Windows the e2e Chromium is given no environment of its own (#360)", () => {
+  for (const platform of ["darwin", "win32"]) {
+    const { launchOptions } = loadConfig(platform, { startedWith: startedEnvironment() });
+    assert.equal("env" in launchOptions, false, platform);
+  }
+});
+
+test("on Linux a visible browser keeps the variables it needs to open a window (#360)", () => {
+  const headedRunner = loadConfig("linux", { args: ["--headed"], startedWith: startedEnvironment() });
+  assert.equal("env" in headedRunner.launchOptions, false, "--headed, in the runner");
+  // A worker loads the config again, without the runner's command line.
+  const headedWorker = loadConfig("linux", { startedWith: headedRunner.marked });
+  assert.equal("env" in headedWorker.launchOptions, false, "--headed, in a worker");
+
+  // PWDEBUG opens the Inspector beside a visible browser, and `--debug` sets it before the config loads.
+  const inspected = loadConfig("linux", { startedWith: startedEnvironment({ PWDEBUG: "1" }) });
+  assert.equal("env" in inspected.launchOptions, false, "PWDEBUG=1");
+  for (const PWDEBUG of ["0", "false", "console"]) {
+    const headless = loadConfig("linux", { startedWith: startedEnvironment({ PWDEBUG }) });
+    assert.equal("env" in headless.launchOptions, true, `PWDEBUG=${PWDEBUG} stays headless`);
   }
 });
 
