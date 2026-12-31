@@ -1662,6 +1662,18 @@ fn a_checkpoint_reads_attributes_as_git_does() {
         (&[(ROOT, "# \0\n*.md filter=x\n")], "b.md"),
         (&[(ROOT, &longest)], "b.md"),
         (&[(ROOT, &long_after_nul)], "b.md"),
+        // Git reads a quoted pattern only up to a NUL it decodes.
+        (&[(ROOT, "\"*.md\\000\" filter=x\n")], "b.md"),
+        (
+            &[(ROOT, "\"*.json\\000\" filter=x\n")],
+            ".emend/changes/a.json",
+        ),
+        // A quoted line may define a macro, and `[attr]` on its own is a pattern.
+        (&[(ROOT, "\"[attr]crypt\" filter=x\n*.md crypt\n")], "b.md"),
+        (&[(ROOT, "[attr] crypt filter=x\n*.md crypt\n")], "b.md"),
+        // Git's own names and macro.
+        (&[(ROOT, "*.md filter=x builtin_x\n")], "b.md"),
+        (&[(ROOT, "[attr]diff filter=x\n*.md diff binary\n")], "b.md"),
     ];
     let mut differences = Vec::new();
     for (files, document) in cases {

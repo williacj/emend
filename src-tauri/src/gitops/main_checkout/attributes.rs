@@ -16,6 +16,8 @@ const MACRO_PREFIX: &[u8] = b"[attr]";
 const FILTER: &[u8] = b"filter";
 const MAX_LINE: usize = 2048;
 const MAX_FILE: usize = 100 * 1024 * 1024;
+/// The macro Git defines itself, which any file's definition replaces.
+const BUILT_IN: &[u8] = b"[attr]binary -diff -merge -text";
 
 /// Git's blank characters.
 fn is_blank(byte: u8) -> bool {
@@ -97,24 +99,28 @@ fn parse_line(line: &[u8]) -> Option<Line> {
         return None;
     }
     let quoted = (line[0] == b'"').then(|| unquote(line)).flatten();
-    if quoted.is_none() {
-        if let Some(definition) = line.strip_prefix(MACRO_PREFIX) {
-            let (name, rest) = first_word(definition);
+    let (name, rest) = quoted.unwrap_or_else(|| {
+        let (name, rest) = first_word(line);
+        (name.to_vec(), rest)
+    });
+    // Git measures a quoted name as decoded, and then reads it only up to a NUL.
+    let decoded = name.len();
+    let name = before_nul(&name);
+    // A quoted line may define a macro too, and `[attr]` on its own is a pattern.
+    if decoded > MACRO_PREFIX.len() {
+        if let Some(definition) = name.strip_prefix(MACRO_PREFIX) {
+            let (name, _) = first_word(definition);
             return is_attribute_name(name)
                 .then(|| assignments(rest))
                 .flatten()
                 .map(|assigned| Line::Macro(name.to_vec(), assigned));
         }
     }
-    let (name, rest) = quoted.unwrap_or_else(|| {
-        let (name, rest) = first_word(line);
-        (name.to_vec(), rest)
-    });
     // Git ignores a negative pattern, and one that only a folder can match.
     if name.starts_with(b"!") || name.ends_with(b"/") {
         return None;
     }
-    Some(Line::Pattern(name, assignments(rest)?))
+    Some(Line::Pattern(name.to_vec(), assignments(rest)?))
 }
 
 /// The first blank-delimited word of `text`, and what follows it.
@@ -172,6 +178,8 @@ fn unquote(line: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 fn is_attribute_name(name: &[u8]) -> bool {
     !name.is_empty()
         && name[0] != b'-'
+        // Git keeps these names for itself.
+        && !name.starts_with(b"builtin_")
         && name
             .iter()
             .all(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
@@ -226,7 +234,7 @@ impl<'a> Attributes<'a> {
         commit: &BTreeMap<String, Blob>,
         rules: NameRules,
     ) -> Result<Attributes<'a>, CheckpointError> {
-        let mut outside = Vec::new();
+        let mut outside = vec![Source::from_blob(BUILT_IN)];
         for file in outside_files(repo, workdir)? {
             outside.extend(read_attributes(&file)?.and_then(|bytes| Source::from_file(&bytes)));
         }

@@ -887,6 +887,8 @@ Git has two readers, and the evaluator needs both (`Source::from_file`, `Source:
 
 Hand-picked cases did not find every difference in that evaluator. Comparing it with `git check-attr` over generated patterns and lines found more: `**\/`, a `**/` that matched in the middle of a name, the character before `-` in a class, case folding inside a class, and a `-name=value` word. Run that comparison again before changing the matcher or the parser: write many patterns into one `.gitattributes`, each with its own attribute name, and read them with one `check-attr -a`. Git also does not follow a symbolic-linked `.gitattributes` in the checkout, and reads the index's copy instead.
 
+Vary the lines too, not only the patterns: a comparison over whole generated files (quoting, NUL escapes, macros, odd attribute names) found that Git reads a quoted name only up to a decoded NUL, takes `"[attr]x"` as a macro but a bare `[attr]` as a pattern, drops a line naming a `builtin_` attribute, and defines `binary` itself. Git older than the one compared may treat a `**` straight after a pattern's literal start differently; the Git here and on CI did not.
+
 ## 2026-12-30 — #361: what to read when a fixture folder removal stalls
 
 The cause is still unknown. The next stall prints `fixture cleanup evidence:` lines (`e2e/support/removalStallEvidence.mjs`); put them on a new card with the test output. The write-and-delete probe uses the same libuv threadpool as the removal, so a slow probe can mean a busy pool as well as a slow disk. The event-loop delay tells a blocked process from a blocked file system call.
