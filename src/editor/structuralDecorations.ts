@@ -420,6 +420,14 @@ interface OffsetRange {
   to: number;
 }
 
+/** Every node under `node`, at any depth, in document order. */
+function* descendants(node: SyntaxNode): Generator<SyntaxNode> {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    yield child;
+    yield* descendants(child);
+  }
+}
+
 /**
  * Walks `state`'s `@lezer/markdown` parse (TD-13) once and collects both decoration sets above — a
  * pure function of the document string and its parse: it only ever *reads* `state`, never dispatches
@@ -497,11 +505,14 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   // link syntax takes no revealed mark: an address must wrap with its line, not sit in a capped box.
   const decorateLink = (node: SyntaxNode) => {
     const parts = linkParts(node, doc, defined);
-    // Links do not nest: brackets around a link are ordinary text.
-    if (!parts || node.getChildren("Link").some((inner) => linkParts(inner, doc, defined))) return;
+    if (!parts) return;
+    const inside = [...descendants(node)];
+    // Links do not nest: brackets around a link, however deep it sits, are ordinary text.
+    if (inside.some((inner) => inner.name === "Link" && linkParts(inner, doc, defined))) return;
     let textFrom = parts.open.to;
-    // An image inside the text keeps its own appearance.
-    for (const image of node.getChildren("Image")) {
+    // An image inside the text keeps its own appearance, and so do any images inside that one.
+    for (const image of inside) {
+      if (image.name !== "Image" || image.from < textFrom) continue;
       if (image.from > textFrom) all.push(LINK.range(textFrom, image.from));
       textFrom = image.to;
     }

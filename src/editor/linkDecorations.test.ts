@@ -53,6 +53,7 @@ function shown(view: EditorView): string {
 /** The text drawn in the link colour, one entry per rendered span. */
 function coloured(view: EditorView): string[] {
   return Array.from(view.contentDOM.querySelectorAll(".cm-link"), (span) => {
+    if (span.closest(".cm-markupHidden")) return "";
     const copy = span.cloneNode(true) as HTMLElement;
     for (const collapsed of copy.querySelectorAll(".cm-markupHidden")) collapsed.remove();
     return copy.textContent ?? "";
@@ -74,8 +75,16 @@ describe("editor/linkDecorations — what a link shows (#328)", () => {
   });
 
   it("leaves the outer brackets as written when the inner pair is itself a defined link", () => {
-    const view = mount(`[see [g] here](u.md)\n\n[g]: g.md${END}`);
-    expect(shown(view).split("\n")[0]).toBe("[see g here](u.md)");
+    for (const [inner, read] of [
+      ["[g]", "g"],
+      ["**[g]**", "g"],
+      ["*~~**[g]**~~*", "~~g~~"],
+      ["[a **[g]** b]", "[a g b]"],
+      ["![a [g]](i.png)", "![a [g]](i.png)"],
+    ]) {
+      const view = mount(`[see ${inner} here](u.md)\n\n[g]: g.md${END}`);
+      expect(shown(view).split("\n")[0]).toBe(`[see ${read} here](u.md)`);
+    }
   });
 
   it("shows a defined reference link's text in its full, collapsed and shortcut forms", () => {
@@ -133,6 +142,10 @@ describe("editor/linkDecorations — what a link shows (#328)", () => {
     const view = mount(`![a chart](chart.png) ![w](https://x.example/c.png) [![i](i.png)](to.md)${END}`);
     expect(shown(view)).toBe(`![a chart](chart.png) ![w](https://x.example/c.png) ![i](i.png)${END}`);
     expect(coloured(view)).toEqual([]);
+
+    const wrapped = mount(`[**![a](a.png)** and *![b](b.png)![c](c.png)*](to.md)${END}`);
+    expect(shown(wrapped)).toBe(`![a](a.png) and ![b](b.png)![c](c.png)${END}`);
+    expect(coloured(wrapped)).toEqual([" and "]);
   });
 });
 
