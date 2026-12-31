@@ -84,8 +84,21 @@ export interface LiveChange {
   /** Where the marker itself is now. Unlike `full`, it does not grow to take in text typed against
    * either end, so a save can say which marker is this change's (FR-AGENT-9). */
   marker?: ChangeSpan;
+  /** Set while the marker is gone from the text, so the change can follow it back. */
+  lifted?: Lifted;
   /** Optional agent note (from the delivery metadata, not the marker) shown in the popover. */
   note?: string;
+}
+
+/** What was removed with a marker: enough to know it again when it is inserted elsewhere. */
+interface Lifted {
+  /** The marker's own text. */
+  text: string;
+  /** The text removed with it, without outer line breaks, and where the marker sat in that. */
+  chunk: string;
+  at: number;
+  /** The change as it was, to be shifted to wherever the marker returns. */
+  change: LiveChange;
 }
 
 /** Payload seeding the field from a fresh backend parse — plus optional grouping/notes overrides. */
@@ -273,6 +286,108 @@ function mapMarker(marker: ChangeSpan, mapping: ChangeDesc): ChangeSpan {
   return { from: mapping.mapPos(marker.from, 1), to: mapping.mapPos(marker.to, -1) };
 }
 
+function hasMarker(marker: ChangeSpan | undefined): marker is ChangeSpan {
+  return !!marker && marker.from < marker.to;
+}
+
+/** What to look for to find `change` again, when `tr` removes its whole marker. */
+function lift(change: LiveChange, tr: Transaction): Lifted | undefined {
+  const { marker } = change;
+  if (!hasMarker(marker)) return undefined;
+  let lifted: Lifted | undefined;
+  tr.changes.iterChangedRanges((from, to) => {
+    if (from > marker.from || to < marker.to) return;
+    const removed = tr.startState.sliceDoc(from, to);
+    const leading = removed.length - removed.replace(/^\n+/, "").length;
+    lifted = {
+      text: tr.startState.sliceDoc(marker.from, marker.to),
+      chunk: removed.slice(leading).replace(/\n+$/, ""),
+      at: marker.from - from - leading,
+      change,
+    };
+  });
+  return lifted;
+}
+
+/** The lifted change, with its marker now starting at `at`. */
+function setDown({ change }: Lifted, at: number): LiveChange {
+  const by = at - change.marker!.from;
+  const shift = (span: ChangeSpan) => ({ from: span.from + by, to: span.to + by });
+  return {
+    ...change,
+    full: shift(change.full),
+    underline: change.underline && shift(change.underline),
+    strike: change.strike && shift(change.strike),
+    marker: shift(change.marker!),
+    lifted: undefined,
+  };
+}
+
+/**
+ * Keeps a change with its marker when the marker is moved: cut and pasted, dragged, or carried by a
+ * line move. A save says which marker is each change's (FR-AGENT-9), and mapping positions cannot
+ * follow text out of the document and back. A marker returns where text holding what was removed
+ * with it is inserted, or else where its own text is, if only one lifted change has that text. One
+ * copied before it was deleted is found at the copy. Where two changes could be the same marker,
+ * neither is.
+ */
+function followMovedMarkers(
+  before: readonly LiveChange[],
+  after: LiveChange[],
+  tr: Transaction,
+): LiveChange[] {
+  const previous = new Map(before.map((change) => [change.id, change]));
+  const taken = new Set<number>();
+  const lost: { index: number; lifted: Lifted; justNow: boolean }[] = [];
+  const next = after.map((change, index) => {
+    if (hasMarker(change.marker)) {
+      taken.add(change.marker.from);
+      return change.lifted ? { ...change, lifted: undefined } : change;
+    }
+    const was = previous.get(change.id);
+    const justNow = was && lift(was, tr);
+    const lifted = justNow || change.lifted;
+    if (!lifted) return change;
+    lost.push({ index, lifted, justNow: !!justNow });
+    return { ...change, lifted };
+  });
+  if (lost.length === 0) return next;
+
+  const inserted: { from: number; text: string }[] = [];
+  tr.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+    if (to > from) inserted.push({ from, text: tr.state.sliceDoc(from, to) });
+  });
+  const insertedAt = (needle: string, offset: number) => {
+    for (const { from, text } of inserted) {
+      const at = text.indexOf(needle);
+      if (at >= 0) return from + at + offset;
+    }
+    return undefined;
+  };
+  const onlyCopyAt = (text: string) => {
+    const doc = tr.state.sliceDoc();
+    const found: number[] = [];
+    for (let at = doc.indexOf(text); at >= 0; at = doc.indexOf(text, at + 1)) {
+      if (!taken.has(at)) found.push(at);
+    }
+    return found.length === 1 ? found[0] : undefined;
+  };
+  const claims = new Map<number, typeof lost>();
+  for (const entry of lost) {
+    const { text, chunk, at } = entry.lifted;
+    let start = insertedAt(chunk, at);
+    if (start === undefined && lost.filter((other) => other.lifted.text === text).length === 1) {
+      start = insertedAt(text, 0) ?? (entry.justNow ? onlyCopyAt(text) : undefined);
+    }
+    if (start === undefined || taken.has(start)) continue;
+    claims.set(start, [...(claims.get(start) ?? []), entry]);
+  }
+  for (const [start, [claimant, ...rivals]] of claims) {
+    if (rivals.length === 0) next[claimant.index] = setDown(claimant.lifted, start);
+  }
+  return next;
+}
+
 function geometryOf(change: LiveChange): TrackedChangeGeometry {
   return {
     id: change.id,
@@ -371,7 +486,7 @@ export const trackedChangesField = StateField.define<LiveChange[]>({
           : change;
       });
     }
-    return next;
+    return tr.docChanged ? followMovedMarkers(value, next, tr) : next;
   },
 });
 

@@ -696,3 +696,105 @@ describe("editor/trackedChanges — decideByType: type-filtered bulk ops (P2b-2,
     expect(view.state.doc.toString()).toBe("A i1 B {--d2--} C n3 D");
   });
 });
+
+describe("editor/trackedChanges — a moved marker keeps its change (FR-AGENT-9)", () => {
+  const doc = "{++red++}one\n{++blue++}two\n";
+  const redLine = "{++red++}one\n";
+  const seeded = () =>
+    viewWith(doc, [recordedAs(ins(doc, "a", "red")), recordedAs(ins(doc, "b", "blue"))]);
+  const twinDoc = "{++a++} and {++a++}\n";
+  const twins = () =>
+    viewWith(twinDoc, [
+      recordedAs(ins(twinDoc, "first", "a")),
+      recordedAs(ins(twinDoc, "second", "a", 1)),
+    ]);
+  /** The marker text each live change now holds, or `null` where its place is lost. */
+  const held = (view: EditorView) =>
+    Object.fromEntries(
+      trackedChanges(view.state).map(({ id, marker }) => [
+        id,
+        marker && marker.from < marker.to ? view.state.sliceDoc(marker.from, marker.to) : null,
+      ]),
+    );
+  const cut = (view: EditorView, from: number, to: number) => {
+    const text = view.state.sliceDoc(from, to);
+    view.dispatch({ changes: { from, to }, userEvent: "delete.cut" });
+    return text;
+  };
+  const paste = (view: EditorView, at: number, text: string) =>
+    view.dispatch({ changes: { from: at, insert: text }, userEvent: "input.paste" });
+  const retype = (view: EditorView, from: string, to: string) => {
+    const at = view.state.doc.toString().indexOf(from);
+    view.dispatch({ changes: { from: at, to: at + from.length, insert: to }, userEvent: "input.type" });
+  };
+
+  it("after the whole text is cut, inserted again, and each retyped into the other's text", () => {
+    const view = seeded();
+    const text = cut(view, 0, doc.length);
+    expect(held(view)).toEqual({ a: null, b: null });
+    paste(view, 0, text);
+    retype(view, "blue", "green");
+    retype(view, "red", "blue");
+    expect(held(view)).toEqual({ a: "{++blue++}", b: "{++green++}" });
+    const [a] = trackedChanges(view.state);
+    expect(view.state.sliceDoc(a.full.from, a.full.to)).toBe("{++blue++}");
+    expect(view.state.sliceDoc(a.underline!.from, a.underline!.to)).toBe("blue");
+  });
+
+  it("when a marker is pasted elsewhere after other edits, with only part of what was cut", () => {
+    const view = seeded();
+    cut(view, 0, redLine.length);
+    retype(view, "two", "2");
+    paste(view, view.state.doc.length, "and {++red++}");
+    expect(held(view)).toEqual({ a: "{++red++}", b: "{++blue++}" });
+  });
+
+  it("when one transaction moves its line", () => {
+    const view = seeded();
+    view.dispatch({
+      changes: [
+        { from: 0, to: redLine.length },
+        { from: doc.length, insert: redLine },
+      ],
+      userEvent: "move.line",
+    });
+    expect(held(view)).toEqual({ a: "{++red++}", b: "{++blue++}" });
+  });
+
+  it("when a copy is pasted before the original is deleted", () => {
+    const view = seeded();
+    paste(view, doc.length, "{++red++}");
+    cut(view, 0, "{++red++}".length);
+    retype(view, "{++red++}", "{++rust++}");
+    expect(held(view)).toEqual({ a: "{++rust++}", b: "{++blue++}" });
+  });
+
+  it("tells two identical markers apart by where each sat in what was cut", () => {
+    const view = twins();
+    paste(view, 0, cut(view, 0, twinDoc.length));
+    expect(trackedChanges(view.state).map(({ id, marker }) => [id, marker])).toEqual([
+      ["first", { from: 0, to: 7 }],
+      ["second", { from: 12, to: 19 }],
+    ]);
+  });
+
+  it("does not guess which of two identical markers cut apart was pasted", () => {
+    const view = twins();
+    cut(view, 12, 19);
+    cut(view, 0, 7);
+    paste(view, 0, "{++a++}");
+    expect(held(view)).toEqual({ first: null, second: null });
+  });
+
+  it("through undo and redo of the cut and the paste", () => {
+    const view = seeded();
+    paste(view, 0, cut(view, 0, doc.length));
+    undo(view);
+    expect(held(view)).toEqual({ a: null, b: null });
+    undo(view);
+    expect(held(view)).toEqual({ a: "{++red++}", b: "{++blue++}" });
+    redo(view);
+    redo(view);
+    expect(held(view)).toEqual({ a: "{++red++}", b: "{++blue++}" });
+  });
+});
