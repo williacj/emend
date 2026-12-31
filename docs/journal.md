@@ -877,7 +877,7 @@ Review found that a refused script grant correctly left the callback pending but
 
 ## 2026-12-31 — #338: one attributes file per folder spelling multiplies
 
-A commit can hold one folder's `.gitattributes` in several spellings, and listing every choice of one per folder ran out of memory with 24 nested folders. `gives_filter_a_value` walks the ranks from the highest down instead, and keeps only the distinct sets of macro names that can still change `filter`. Macros that two spellings assign differently keep those sets apart, so it defers past `MAX_WAYS` of them.
+A commit can hold one folder's `.gitattributes` in several spellings, and listing every choice of one per folder ran out of memory with 24 nested folders. `gives_filter_a_value` walks the ranks from the highest down instead, and keeps only the distinct sets of macro names that can still change `filter`. A macro that no matching line sets never expands, so it does not count. Macros that are set, and that two spellings assign differently, keep the sets apart, so it defers past `MAX_WAYS` of them. That limit cannot simply be dropped: choosing one file per folder so that `filter` gets a value can encode SAT.
 
 ## 2026-12-30 — #325: a run reveal undone by tail-follow in a short feed
 

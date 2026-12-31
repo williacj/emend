@@ -1459,13 +1459,14 @@ fn a_filter_in_either_spelling_of_a_committed_folder_defers() {
     }
 }
 
-#[test]
-fn spellings_that_leave_too_many_ways_to_read_the_attributes_defer() {
+/// A repository that holds 11 nested folders twice each, where one spelling of each settles a
+/// macro of that folder's own, which leads to `filter`, and the other leaves it open. `root`
+/// follows the macros' definitions in the root's attributes. Returns a new document in the deepest
+/// folder too.
+fn macros_settled_by_one_spelling(root: &str) -> (Repo, String) {
     let repo = Repo::with_literal_names();
     let mut macros = String::new();
     let mut folder = String::new();
-    // One spelling of each folder settles a macro of that folder's own without expanding it, and
-    // the other leaves it open, so no two of the 2^11 ways read what is above them alike.
     for level in 0..11 {
         macros.push_str(&format!("[attr]m{level} filter=emend-undefined\n"));
         repo.stage_only(
@@ -1475,12 +1476,31 @@ fn spellings_that_leave_too_many_ways_to_read_the_attributes_defer() {
         repo.stage_only(&format!("{folder}d/.gitattributes"), "*.md text\n");
         folder.push_str("d/");
     }
-    repo.stage_only(".gitattributes", &macros);
+    repo.stage_only(".gitattributes", &format!("{macros}{root}"));
     repo.git(&["commit", "--quiet", "-m", "attributes"]);
-    repo.write(&format!("{folder}a.md"), "draft\n");
+    let document = format!("{folder}a.md");
+    repo.write(&document, "draft\n");
+    (repo, document)
+}
 
-    // No way gives a filter, but Emend stops reading them before it can tell.
+#[test]
+fn macros_that_no_line_sets_leave_one_way_to_read_the_attributes() {
+    let (repo, document) = macros_settled_by_one_spelling("");
+
+    assert_committed(repo.checkpoint_under(CASELESS, ""));
+
+    assert_eq!(repo.changed(), statuses(&[(&document, "A")]));
+}
+
+#[test]
+fn a_filter_among_too_many_ways_to_read_the_attributes_defers() {
+    // A reading that leaves any one of the macros open gives its filter to the document.
+    let every: String = (0..11).map(|level| format!(" m{level}")).collect();
+    let (repo, document) = macros_settled_by_one_spelling(&format!("*.md{every}\n"));
+
     repo.assert_defers_under(CASELESS, "", Deferral::ExternalFilter);
+
+    assert!(!repo.holds_plain_text_of(&document));
 }
 
 #[test]

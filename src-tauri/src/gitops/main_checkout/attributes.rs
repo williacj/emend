@@ -17,7 +17,8 @@ const FILTER: &[u8] = b"filter";
 const MAX_LINE: usize = 2048;
 const MAX_FILE: usize = 100 * 1024 * 1024;
 /// How many different ways of reading a commit's spellings are followed before giving up. It takes
-/// macros that lead to `filter`, assigned differently by two spellings, to have more than one.
+/// macros that lead to `filter`, set by some line and assigned differently by two spellings, to
+/// have more than one.
 const MAX_WAYS: usize = 1024;
 /// The macro Git defines itself, which any file's definition replaces.
 const BUILT_IN: &[u8] = b"[attr]binary -diff -merge -text";
@@ -86,6 +87,22 @@ impl Source {
                 .filter_map(parse_line)
                 .collect(),
         )
+    }
+
+    /// What the lines that match `path` assign, the last line first.
+    fn matched(&self, path: &str, ignores_case: bool) -> Vec<&Assignments> {
+        self.0
+            .iter()
+            .rev()
+            .filter_map(|line| match line {
+                Line::Pattern(pattern, assigned)
+                    if matches_path(pattern, path.as_bytes(), ignores_case) =>
+                {
+                    Some(assigned)
+                }
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -408,7 +425,7 @@ type Macros<'a> = HashMap<&'a [u8], &'a Assignments>;
 /// attribute stands, and a macro that is set assigns its own attributes in its place.
 ///
 /// The ways are never listed, as their number is the product of the levels' choices. Ways that
-/// have assigned the same names that bear on `filter` are one way from there down.
+/// have assigned the same names that can still change `filter` are one way from there down.
 fn gives_filter_a_value(levels: &[Level], path: &str, ignores_case: bool) -> bool {
     let mut macros = Macros::new();
     // A file below the working directory's own may not define a macro. Its patterns match against
@@ -420,29 +437,29 @@ fn gives_filter_a_value(levels: &[Level], path: &str, ignores_case: bool) -> boo
             }
         }
     }
-    let bearing = bearing_on_filter(&macros);
+    // What the lines that match the path assign, for each file of each level.
+    let matched: Vec<Vec<Vec<&Assignments>>> = levels
+        .iter()
+        .map(|level| {
+            let sources = level.sources.iter();
+            sources
+                .map(|source| source.matched(level.below, ignores_case))
+                .collect()
+        })
+        .collect();
+    // A macro that no line sets never expands, so which ways have assigned it changes nothing.
+    let mut bearing = bearing_on_filter(&macros);
+    let settable = settable(matched.iter().flatten().flatten().copied(), &macros);
+    bearing.retain(|name| settable.contains(name));
     // The bearing names assigned by each way that leaves `filter` open.
     let mut open = BTreeSet::from([BTreeSet::new()]);
-    for level in levels.iter().rev() {
+    for files in matched.iter().rev() {
         let mut next = BTreeSet::new();
-        for source in &level.sources {
-            let matched: Vec<&Assignments> = source
-                .0
-                .iter()
-                .rev()
-                .filter_map(|line| match line {
-                    Line::Pattern(pattern, assigned)
-                        if matches_path(pattern, level.below.as_bytes(), ignores_case) =>
-                    {
-                        Some(assigned)
-                    }
-                    _ => None,
-                })
-                .collect();
+        for lines in files {
             for way in &open {
                 let mut known = way.clone();
                 let mut filter = None;
-                for assigned in &matched {
+                for assigned in lines {
                     assign(assigned, &macros, &bearing, &mut known, &mut filter);
                 }
                 match filter {
@@ -460,6 +477,23 @@ fn gives_filter_a_value(levels: &[Level], path: &str, ignores_case: bool) -> boo
         open = next;
     }
     false
+}
+
+/// The names that some line among `matched` sets, itself or through the macros it sets.
+fn settable<'a>(
+    matched: impl Iterator<Item = &'a Assignments>,
+    macros: &Macros<'a>,
+) -> HashSet<&'a [u8]> {
+    let mut found = HashSet::new();
+    let mut pending: Vec<&Assignments> = matched.collect();
+    while let Some(assigned) = pending.pop() {
+        for (name, state) in assigned {
+            if *state == State::Set && found.insert(name.as_slice()) {
+                pending.extend(macros.get(name.as_slice()).copied());
+            }
+        }
+    }
+    found
 }
 
 /// `filter`, and each macro that assigns it or another such name. No other name can change what
