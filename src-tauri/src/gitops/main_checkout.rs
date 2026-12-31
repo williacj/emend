@@ -1,10 +1,13 @@
 // ABOUTME: Owns every Emend write to the main checkout's index and branch ref: the TD-8 automatic
 // ABOUTME: checkpoint commit of documents and sidecars on `main`, never pushed (tech-design §3.2c).
 
+mod attributes;
 mod locks;
 mod scope;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_hold_tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,12 +21,15 @@ use std::time::SystemTime;
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Tree};
 use sha2::{Digest, Sha256};
 
+use attributes::Attributes;
 #[doc(hidden)]
 pub use locks::Reflog;
 use locks::{Branch, Checkout, Journal, ReflogLength, BRANCH};
 #[doc(hidden)]
 pub use scope::NameRules;
 use scope::Scope;
+
+use crate::store::atomic;
 
 const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
@@ -79,6 +85,9 @@ pub enum Deferral {
     /// `main` is itself a symbolic ref, which publishing a checkpoint would replace.
     SymbolicBranch,
     LinksUnsupported,
+    /// Git's attributes put an external filter, such as git-crypt's, on a file in scope. libgit2
+    /// would not run it, so a commit would hold the file's plain text.
+    ExternalFilter,
 }
 
 #[derive(Debug)]
@@ -196,6 +205,9 @@ impl MainCheckout {
 
     /// Commits the project's documents and sidecars onto `main` when they changed. It never
     /// pushes, and never commits or unstages anything the author staged.
+    ///
+    /// It takes TD-7's write hold under the checkout's lane, so a caller must not already have the
+    /// hold.
     pub fn checkpoint(
         &self,
         identity: &CommitIdentity,
@@ -316,7 +328,12 @@ impl Transaction<'_> {
 
         // Step 3. Its blobs are the checkpoint's first objects, and step 5 needs them flushed too.
         enable_object_fsync()?;
-        let changes = self.snapshot(&index, &parent_files, observer)?;
+        // A delivery is a document and its change record, so TD-7's write hold spans the listing
+        // and every read, and nothing after them (§3.2c (8)).
+        let changes = {
+            let _hold = atomic::hold_document_writes();
+            self.snapshot(&index, &parent_files, observer)?
+        };
 
         // Step 4.
         if changes.is_empty() {
@@ -462,8 +479,6 @@ impl Transaction<'_> {
                 .is_some_and(|entry| entry.flags_extended & SKIP_WORKTREE != 0)
         };
         let sidecar_rules = self.sidecar_rules(parent)?;
-        let mut changes = BTreeMap::new();
-
         let staged: Vec<IndexEntry> = index.iter().collect();
         let held = staged
             .iter()
@@ -473,6 +488,9 @@ impl Transaction<'_> {
             .files_as_recorded(held)
             .ok_or(Stop::Defer(Deferral::AmbiguousSpelling))?;
 
+        // Every file is chosen, and its attributes read, before the first blob is written: a
+        // filtered file's plain text must not reach the object database.
+        let mut chosen = Vec::new();
         for (read, (path, &file)) in files.iter().enumerate() {
             let committed = parent.get(path);
             if skipped(path) {
@@ -483,11 +501,31 @@ impl Transaction<'_> {
             if committed.is_none() && self.repo.is_path_ignored(path)? {
                 continue;
             }
-            if let (Some(sidecar), Some(rules)) = (self.scope.sidecar_path(path), &sidecar_rules) {
-                if rules.ignores(sidecar)? {
-                    continue;
-                }
+            if self.leaves_out(path, sidecar_rules.as_ref())? {
+                continue;
             }
+            chosen.push((read, path, file, committed));
+        }
+        let workdir = self
+            .repo
+            .workdir()
+            .ok_or_else(|| io::Error::other("a bare repository has no checkout"))?;
+        let mut attributes =
+            Attributes::load(self.repo, workdir, index, parent, self.scope.rules())?;
+        // Those on disk, and those the last commit holds, deleted ones included.
+        for &(_, path, ..) in &chosen {
+            if attributes.filters(path)? {
+                return Err(Stop::Defer(Deferral::ExternalFilter));
+            }
+        }
+        for path in parent.keys().filter(|path| self.scope.contains(path)) {
+            if !self.leaves_out(path, sidecar_rules.as_ref())? && attributes.filters(path)? {
+                return Err(Stop::Defer(Deferral::ExternalFilter));
+            }
+        }
+
+        let mut changes = BTreeMap::new();
+        for (read, path, file, committed) in chosen {
             let mode = match committed {
                 Some(blob) if !trusts_modes => blob.mode,
                 _ if trusts_modes && is_executable(file)? => EXECUTABLE,
@@ -517,10 +555,25 @@ impl Transaction<'_> {
         Ok(changes)
     }
 
+    /// Whether `path` is a sidecar that `.emend/.gitignore` keeps out of the checkpoint.
+    fn leaves_out(
+        &self,
+        path: &str,
+        rules: Option<&crate::store::gitignore::IgnoreProbe>,
+    ) -> Result<bool, Stop> {
+        match (self.scope.sidecar_path(path), rules) {
+            (Some(sidecar), Some(rules)) => Ok(rules.ignores(sidecar)?),
+            _ => Ok(false),
+        }
+    }
+
     /// The `.emend/.gitignore` on disk and the last commit's, or `None` where neither exists. An
     /// edit or a deletion that no commit holds yet must not let a file the committed rules ignore
     /// into this commit (TD-12).
-    fn sidecar_rules(&self, parent: &BTreeMap<String, Blob>) -> Result<Option<SidecarRules>, Stop> {
+    fn sidecar_rules(
+        &self,
+        parent: &BTreeMap<String, Blob>,
+    ) -> Result<Option<crate::store::gitignore::IgnoreProbe>, Stop> {
         let mut sources = Vec::new();
         for (path, blob) in parent {
             if self.scope.is_emend_gitignore(path) {
@@ -532,7 +585,10 @@ impl Transaction<'_> {
             return Ok(None);
         }
         let directory = self.checkout.ignore_probe(&self.nonce);
-        Ok(Some(SidecarRules::load(directory, &sources)?))
+        // In the Git directory, so no watcher sees it.
+        Ok(Some(crate::store::gitignore::IgnoreProbe::load(
+            directory, &sources,
+        )?))
     }
 
     fn write_tree(
@@ -718,57 +774,6 @@ fn take_lock(pin: &Path, lock: &Path) -> Result<(), Stop> {
         Err(error) => {
             eprintln!("Emend's checkpoint could not link a Git lock: {error}");
             Err(Stop::Defer(Deferral::LinksUnsupported))
-        }
-    }
-}
-
-/// Versions of `.emend/.gitignore` alone, asked through a scratch repository so that none of the
-/// author's other ignore rules answer for them. Each version has a folder of its own there, so that
-/// none can negate another's rule.
-struct SidecarRules {
-    directory: PathBuf,
-    repo: Repository,
-    versions: usize,
-}
-
-impl SidecarRules {
-    /// `directory` is in the Git directory, so no watcher sees it.
-    fn load(directory: PathBuf, versions: &[Vec<u8>]) -> Result<SidecarRules, CheckpointError> {
-        let repo = Repository::init(&directory)?;
-        let rules = SidecarRules {
-            directory,
-            repo,
-            versions: versions.len(),
-        };
-        let mut config = rules.repo.config()?;
-        config.set_str(
-            "core.excludesfile",
-            &rules.directory.join("no-excludes").to_string_lossy(),
-        )?;
-        locks::remove_if_present(&rules.repo.path().join("info").join("exclude"))?;
-        for (version, bytes) in versions.iter().enumerate() {
-            let folder = rules.directory.join(version.to_string());
-            fs::create_dir(&folder)?;
-            fs::write(folder.join(".gitignore"), bytes)?;
-        }
-        Ok(rules)
-    }
-
-    /// Whether any version ignores `sidecar`, a path inside `.emend/`.
-    fn ignores(&self, sidecar: &str) -> Result<bool, git2::Error> {
-        for version in 0..self.versions {
-            if self.repo.is_path_ignored(format!("{version}/{sidecar}"))? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-}
-
-impl Drop for SidecarRules {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.directory) {
-            eprintln!("Emend could not remove its ignore-rule probe: {error}");
         }
     }
 }

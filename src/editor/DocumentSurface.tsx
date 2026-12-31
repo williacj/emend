@@ -22,7 +22,7 @@ import {
   setUserAppStatus,
   type OwnedUserAppStatus,
 } from "../stores/appStatus";
-import { captureAnchor, parseChanges, type ChangeDecisions, type DocIdRef, type DocRef } from "./ipc";
+import { captureAnchor, parseChanges, type DocIdRef, type DocRef } from "./ipc";
 import { createDocumentState, editorOffsetText, serializeDocumentState } from "./document";
 import {
   formatCommandExtensions,
@@ -53,7 +53,12 @@ import {
   type DecisionSource,
   type ParsedChange,
   redlineExtensions,
+  restoreUnsavedChanges,
+  unsavedAttribution,
+  attributionFor,
+  forgetDecisions,
 } from "./trackedChanges";
+import type { UnsavedAttribution } from "./sessionPersistence";
 import {
   commentHighlightExtensions,
   commentThreadSeedFromDisk,
@@ -124,17 +129,18 @@ export interface DocumentSurfaceMountOptions {
   };
   /** Reports canonical parse failures without converting unavailable truth into an empty parse. */
   onParseError?: (error: unknown) => void;
+  /** Who made the changes, as another buffer had it; applies only if it described `content`. */
+  restoredAttribution?: UnsavedAttribution;
 }
 
 export interface DocumentSurfaceHandle {
   mount(options: DocumentSurfaceMountOptions): EditorView;
+  /** The attribution to carry with this buffer; `undefined` while unknown. */
+  unsavedAttribution(): UnsavedAttribution | undefined;
   destroy(): void;
   view(): EditorView | null;
   /** Reconciles a controlled owner value without replacing the CM6 instance. */
   replaceContent(content: string): void;
-  /** What this buffer holds for each recorded tracked change, for a save to record; `undefined`
-   * when it knows none. */
-  changeDecisions(): ChangeDecisions | undefined;
   /** Forgets decisions made over text the buffer has thrown away unsaved. */
   discardDecisions(): void;
   projectComments(projection: DocumentSurfaceMountOptions["commentProjection"]): void;
@@ -231,8 +237,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
     } | null>(null);
     const parseRequestRef = useRef(0);
     const parsePendingRef = useRef(false);
-    const decisionsRef = useRef(new Map<string, Decision>());
-    const decidedRef = useRef(new Set<string>());
+    const restoredAttributionRef = useRef<UnsavedAttribution | null>(null);
     const parseErrorRef = useRef<((error: unknown) => void) | undefined>(undefined);
     const [reviewView, setReviewView] = useState<EditorView | null>(null);
     const [version, setVersion] = useState(0);
@@ -425,8 +430,15 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
           // later seeds can resume status projection. A superseded request never clears the latch.
           parsePendingRef.current = false;
           if (editorOffsetText(view.state) !== content) return;
+          const restored = restoredAttributionRef.current;
+          restoredAttributionRef.current = null;
           view.dispatch({
-            effects: seedTrackedChanges.of({ changes, generation: policy.generation }),
+            effects: seedTrackedChanges.of({
+              changes: restored ? restoreUnsavedChanges(changes, restored) : changes,
+              generation: policy.generation,
+              decided: restored?.decided,
+              rejected: restored?.rejected,
+            }),
           });
         })
         .catch((error: unknown) => {
@@ -469,8 +481,6 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
           // A redo transaction does not say which decision it repeats, so keep each one for as
           // long as this view's history can replay it.
           const decisions = new Map<string, Decision>();
-          decisionsRef.current = decisions;
-          decidedRef.current.clear();
           const view = new EditorView({
             state: createDocumentState(options.content, [
               history(),
@@ -570,7 +580,6 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
                       ? "accept"
                       : transaction.isUserEvent(REJECT_USER_EVENT) ? "reject" : null;
                     if (made) decided.forEach((id) => decisions.set(id, made));
-                    decided.forEach((id) => decidedRef.current.add(id));
                     for (const outcome of ["accept", "reject"] as const) {
                       const ids = decided.filter((id) => decisions.get(id) === outcome);
                       if (ids.length > 0) options.onChangeOutcomes?.(ids, outcome);
@@ -631,6 +640,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
             parent: hostRef.current,
           });
           viewRef.current = view;
+          restoredAttributionRef.current = attributionFor(view.state, options.restoredAttribution);
           const parsePolicy = {
             document: options.parseDocument,
             generation: options.parseGeneration,
@@ -661,12 +671,17 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
         },
         destroy,
         view: () => viewRef.current,
+        unsavedAttribution() {
+          const view = viewRef.current;
+          if (!view) return undefined;
+          // Until the first parse lands, what was carried in is all there is to say.
+          return restoredAttributionRef.current ?? unsavedAttribution(view.state);
+        },
         replaceContent(content) {
           const view = viewRef.current;
           const parsePolicy = parsePolicyRef.current;
           if (!view || !parsePolicy || serializeDocumentState(view.state) === content) return;
-          // Whatever was decided over the replaced text was thrown away with it.
-          decidedRef.current.clear();
+          restoredAttributionRef.current = null;
           // The empty seed removes stale redline chrome immediately, but the status projection
           // keeps its last established count until this newer canonical parse succeeds. A failed
           // or superseded parse therefore cannot manufacture a truthful-looking zero.
@@ -675,7 +690,11 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
           try {
             view.dispatch({
               changes: { from: 0, to: view.state.doc.length, insert: content },
-              effects: seedTrackedChanges.of({ changes: [], generation: parsePolicy.generation }),
+              effects: seedTrackedChanges.of({
+                changes: [],
+                generation: parsePolicy.generation,
+                placeholder: true,
+              }),
               annotations: Transaction.addToHistory.of(false),
             });
           } finally {
@@ -683,29 +702,8 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
           }
           parseAndSeed(view, editorOffsetText(view.state), parsePolicy);
         },
-        changeDecisions() {
-          const view = viewRef.current;
-          if (!view) return undefined;
-          const held: ChangeDecisions = {};
-          for (const id of decidedRef.current) {
-            const decision = decisionsRef.current.get(id);
-            if (decision) held[id] = decision;
-          }
-          // A change still live in the buffer is undecided there, whatever an undone decision said.
-          // Its marker's place goes with it, in the offsets of the text the save sends.
-          const { doc, lineBreak } = view.state;
-          const saved = (position: number) =>
-            position + (doc.lineAt(position).number - 1) * (lineBreak.length - 1);
-          for (const { id, marker } of trackedChanges(view.state)) {
-            if (!id.startsWith("chg-")) continue;
-            held[id] = marker && marker.from < marker.to
-              ? { from: saved(marker.from), to: saved(marker.to) }
-              : null;
-          }
-          return Object.keys(held).length > 0 ? held : undefined;
-        },
         discardDecisions() {
-          decidedRef.current.clear();
+          viewRef.current?.dispatch({ effects: forgetDecisions.of() });
         },
         projectComments(projection) {
           const view = viewRef.current;

@@ -15,7 +15,8 @@ use textops::{Anchor, Document, Revision, Utf16Offsets};
 
 use crate::store::atomic;
 use crate::store::changes::{
-    carried_anchors, implied_outcomes, tracked_starts, BufferDecisions, ChangeRecord, Outcome,
+    carried_anchors, implied_outcomes, released_anchors, tracked_starts, BufferChanges,
+    ChangeRecord, Outcome,
 };
 use crate::store::service::{SidecarError, SidecarStore};
 use crate::{
@@ -219,17 +220,19 @@ fn sidecar_doc_id(root: &str, path: &str) -> Option<Uuid> {
     SidecarStore::new(root).doc_id_for_path(&key).ok().flatten()
 }
 
-/// Publishes `content`, the bytes on disk for the editor's `buffered` text, through `publish`, recording on `doc_id`'s change records what that content
-/// and the buffer's `decisions` imply (TD-1 amendment #92 (4)), and moving the anchors of the
-/// records whose markers move from `previous`, the text being replaced. The caller holds TD-7's
-/// write-hold throughout, so no delivery can add a record in between.
+/// Publishes `content`, the bytes on disk for the editor's `buffered` text, through `publish`,
+/// recording on `doc_id`'s change records what that content and the buffer's `changes` imply (TD-1
+/// amendment #92 (4)), and moving the anchors of the records whose markers move from `previous`,
+/// the text being replaced. A decided change's record is left naming no text, so a marker typed
+/// later never takes it; undoing the decision brings the change back to the buffer and re-anchors
+/// it. The caller holds TD-7's write-hold throughout, so no delivery can add a record in between.
 pub(crate) fn publish_recording_decisions<T, E>(
     root: &Path,
     doc_id: Option<Uuid>,
     previous: Option<&str>,
     buffered: &str,
     content: &str,
-    decisions: &BufferDecisions,
+    changes: &BufferChanges,
     publish: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E>
 where
@@ -248,14 +251,15 @@ where
         return publish();
     };
     let held: Vec<&ChangeRecord> = records.values().collect();
-    let tracked = tracked_starts(buffered, content, &held, decisions);
+    let tracked = tracked_starts(buffered, content, &held, changes);
     // With no file to replace, only the positions the editor tracked say where a marker is.
-    let anchors = if previous.is_some() || !tracked.is_empty() {
+    let mut anchors = if previous.is_some() || !tracked.is_empty() {
         let previous = previous.unwrap_or_default();
-        carried_anchors(previous, content, &held, decisions, &tracked, &[])
+        carried_anchors(previous, content, &held, changes, &tracked, &[])
     } else {
         BTreeMap::new()
     };
+    anchors.extend(released_anchors(content, &held, changes));
     // The outcomes are read off the new text, so against where its markers now are.
     for (change_id, anchor) in &anchors {
         if let Some(record) = records.get_mut(change_id) {
@@ -265,7 +269,7 @@ where
     let published = publish_in_outcome_order(
         &records,
         content,
-        decisions,
+        changes,
         |outcomes| store.write_change_outcomes(id, outcomes),
         publish,
     )?;
@@ -285,7 +289,7 @@ type StoredOutcomes = BTreeMap<String, Option<Option<Outcome>>>;
 fn publish_in_outcome_order<T, E>(
     records: &BTreeMap<String, ChangeRecord>,
     content: &str,
-    decisions: &BufferDecisions,
+    changes: &BufferChanges,
     mut write: impl FnMut(&StoredOutcomes) -> Result<(), SidecarError>,
     publish: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E>
@@ -298,7 +302,7 @@ where
         StoredOutcomes::new(),
     );
     let held: Vec<&ChangeRecord> = records.values().collect();
-    for (change_id, implied) in implied_outcomes(content, &held, decisions) {
+    for (change_id, implied) in implied_outcomes(content, &held, changes) {
         let stored = records[&change_id].outcome;
         if stored == Some(implied) {
             continue;
@@ -396,27 +400,27 @@ pub fn save_document_over_on(
     normalize_line_endings: bool,
     base_revision: Option<String>,
 ) -> Result<String, CommandError> {
-    save_document_deciding_on(
+    save_document_keeping_records_on(
         session,
         root,
         path,
         content,
         normalize_line_endings,
         base_revision,
-        &BufferDecisions::new(),
+        None,
     )
 }
 
-/// [`save_document_over_on`] with what the editor's buffer holds for each tracked change, so the
-/// save records which ones the author decided.
-pub fn save_document_deciding_on(
+/// [`save_document_over_on`] for the editor, which also says what its buffer holds for each tracked
+/// change, so the save records which ones the author decided and keeps each record with its marker.
+pub fn save_document_keeping_records_on(
     session: &SharedOpenProject,
     root: String,
     path: String,
     content: String,
     normalize_line_endings: bool,
     base_revision: Option<String>,
-    decisions: &BufferDecisions,
+    changes: Option<BufferChanges>,
 ) -> Result<String, CommandError> {
     let replaces = path.clone();
     save_replacing_on(
@@ -427,12 +431,12 @@ pub fn save_document_deciding_on(
         content,
         normalize_line_endings,
         base_revision,
-        decisions,
+        &changes.unwrap_or_default(),
     )
 }
 
-/// [`save_document_deciding_on`] where the text the buffer's change records describe is the file
-/// at `replaces`: `path` itself, or the document Save As is leaving.
+/// [`save_document_keeping_records_on`] where the text the buffer's change records describe is the
+/// file at `replaces`: `path` itself, or the document Save As is leaving.
 #[allow(clippy::too_many_arguments)]
 fn save_replacing_on(
     session: &SharedOpenProject,
@@ -442,7 +446,7 @@ fn save_replacing_on(
     content: String,
     normalize_line_endings: bool,
     base_revision: Option<String>,
-    decisions: &BufferDecisions,
+    changes: &BufferChanges,
 ) -> Result<String, CommandError> {
     let delivered = atomic::hold_document_writes();
     let doc_id = sidecar_doc_id(&root, &path);
@@ -459,7 +463,7 @@ fn save_replacing_on(
         previous.as_deref(),
         &buffered,
         &written,
-        decisions,
+        changes,
         || {
             save_held_document_on(
                 &delivered,
@@ -527,16 +531,16 @@ pub fn save_document(
     content: String,
     normalize_line_endings: bool,
     base_revision: Option<String>,
-    change_decisions: Option<BufferDecisions>,
+    changes: Option<BufferChanges>,
 ) -> Result<String, CommandError> {
-    save_document_deciding_on(
+    save_document_keeping_records_on(
         &session,
         root,
         path,
         content,
         normalize_line_endings,
         base_revision,
-        &change_decisions.unwrap_or_default(),
+        changes,
     )
 }
 
@@ -561,27 +565,27 @@ pub fn save_document_as_on(
     content: String,
     normalize_line_endings: bool,
 ) -> Result<String, CommandError> {
-    save_document_as_deciding_on(
+    save_document_as_keeping_records_on(
         session,
         root,
         from_path,
         to_path,
         content,
         normalize_line_endings,
-        &BufferDecisions::new(),
+        None,
     )
 }
 
-/// [`save_document_as_on`] with the buffer's decisions, recorded on the history once it has
-/// reached `to_path`.
-pub fn save_document_as_deciding_on(
+/// [`save_document_as_on`] with the editor's changes, as [`save_document_keeping_records_on`],
+/// recorded on the history once it has reached `to_path`.
+pub fn save_document_as_keeping_records_on(
     session: &SharedOpenProject,
     root: String,
     from_path: String,
     to_path: String,
     content: String,
     normalize_line_endings: bool,
-    decisions: &BufferDecisions,
+    changes: Option<BufferChanges>,
 ) -> Result<String, CommandError> {
     // Both spellings resolved the way sidecar identity is actually minted — the filesystem's own
     // spelling, not the caller's (`path_confine::identity_relative`, PR #502 review) — so a
@@ -611,7 +615,7 @@ pub fn save_document_as_deciding_on(
         content,
         normalize_line_endings,
         None,
-        decisions,
+        &changes.unwrap_or_default(),
     );
     match saved {
         Ok(revision) => Ok(revision),
@@ -640,18 +644,18 @@ pub async fn save_document_as(
     to_path: String,
     content: String,
     normalize_line_endings: bool,
-    change_decisions: Option<BufferDecisions>,
+    changes: Option<BufferChanges>,
 ) -> Result<String, CommandError> {
     let session = Arc::clone(session.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        save_document_as_deciding_on(
+        save_document_as_keeping_records_on(
             &session,
             root,
             from_path,
             to_path,
             content,
             normalize_line_endings,
-            &change_decisions.unwrap_or_default(),
+            changes,
         )
     })
     .await
@@ -863,19 +867,17 @@ mod tests {
             outcome: Some(Some(Outcome::Rejected)),
         };
         let records = BTreeMap::from([(record.id.clone(), record)]);
-        let decisions = BufferDecisions::from([(
-            "chg-1".to_string(),
-            crate::store::changes::BufferChange::Decided(
-                crate::store::comments::LinkedChangeDecision::Accept,
-            ),
-        )]);
+        let changes = BufferChanges {
+            decided: vec!["chg-1".to_string()],
+            ..Default::default()
+        };
         let mut written = Vec::new();
         let mut attempts = 0;
         let mut published = false;
         let result = publish_in_outcome_order(
             &records,
             "a",
-            &decisions,
+            &changes,
             |outcomes| {
                 attempts += 1;
                 if failing_write == Some(attempts) {
@@ -1180,6 +1182,167 @@ mod tests {
             RecreateOutcome::Failed { message } if message.contains("Markdown and plain-text")
         ));
         assert!(!dir.path().join(path).exists());
+    }
+
+    /// Delivers two insertions to `a.md`, each carrying its own note.
+    fn deliver_noted(dir: &TempDir, content: &str, edits: [(usize, &str, &str); 2]) -> String {
+        fs::write(dir.path().join("a.md"), content).unwrap();
+        let edits: Vec<_> = edits
+            .iter()
+            .map(|(offset, addition, note)| {
+                serde_json::json!({
+                    "range": { "offset": offset, "length": 0 },
+                    "replacement": addition,
+                    "note": note,
+                })
+            })
+            .collect();
+        crate::agent::state::McpContext::new(dir.path(), vec![])
+            .propose_changes(&serde_json::json!({
+                "doc": "a.md",
+                "revision": Revision::of(content).as_str(),
+                "edits": edits,
+            }))
+            .unwrap();
+        fs::read_to_string(dir.path().join("a.md")).unwrap()
+    }
+
+    /// Saves `a.md` as the editor does, naming its pending and decided changes.
+    fn save_a(dir: &TempDir, content: &str, live: &[(&str, usize)], decided: &[&str]) {
+        // The editor's position for the `nth` insertion in the buffer: its inner text, in UTF-16.
+        let live = live
+            .iter()
+            .map(|(id, nth)| {
+                let open = content.match_indices("{++").nth(*nth).unwrap().0 + 3;
+                let close = open + content[open..].find("++}").unwrap();
+                crate::commands::changes::ChangePosition {
+                    id: id.to_string(),
+                    from: content[..open].encode_utf16().count(),
+                    to: content[..close].encode_utf16().count(),
+                }
+            })
+            .collect();
+        save_document_keeping_records_on(
+            &closed_session(),
+            root_of(dir),
+            "a.md".into(),
+            content.into(),
+            true,
+            None,
+            Some(BufferChanges {
+                live,
+                decided: decided.iter().map(|id| id.to_string()).collect(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    }
+
+    /// The ids the editor holds after opening the saved `a.md`, in document order.
+    fn ids_of(dir: &TempDir) -> Vec<String> {
+        let doc = crate::commands::changes::DocRef {
+            root: root_of(dir),
+            path: "a.md".into(),
+        };
+        let content = fs::read_to_string(dir.path().join("a.md")).unwrap();
+        crate::commands::changes::parse_changes(Some(doc), content)
+            .unwrap()
+            .into_iter()
+            .map(|change| change.id)
+            .collect()
+    }
+
+    /// The author and note each pending change in the saved `a.md` reopens with.
+    fn reopened_attribution(dir: &TempDir) -> Vec<(Option<String>, Option<String>)> {
+        let doc = crate::commands::changes::DocRef {
+            root: root_of(dir),
+            path: "a.md".into(),
+        };
+        let content = fs::read_to_string(dir.path().join("a.md")).unwrap();
+        crate::commands::changes::parse_changes(Some(doc), content)
+            .unwrap()
+            .into_iter()
+            .map(|change| (change.author, change.note))
+            .collect()
+    }
+
+    fn by_agent(note: &str) -> (Option<String>, Option<String>) {
+        (Some("agent".to_string()), Some(note.to_string()))
+    }
+
+    #[test]
+    fn a_change_edited_inside_and_saved_reopens_with_its_author_and_note() {
+        let dir = TempDir::new().unwrap();
+        let delivered = deliver_noted(
+            &dir,
+            "One two.\n",
+            [(3, " big", "size"), (8, " Three.", "more")],
+        );
+
+        let ids = ids_of(&dir);
+        let live = [(ids[0].as_str(), 0), (ids[1].as_str(), 1)];
+
+        // Inside the change and in the plain text beside it, between the same two saves.
+        let edited = delivered
+            .replace("One", "One 🎉 fine day")
+            .replace(" big", " very big");
+        save_a(&dir, &edited, &live, &[]);
+        let edited = edited
+            .replace("day", "night")
+            .replace(" very big", " very, very big");
+        save_a(&dir, &edited, &live, &[]);
+
+        assert_eq!(
+            reopened_attribution(&dir),
+            [by_agent("size"), by_agent("more")]
+        );
+    }
+
+    #[test]
+    fn identical_changes_shifted_by_typing_each_reopen_with_their_own_note() {
+        let dir = TempDir::new().unwrap();
+        let delivered = deliver_noted(&dir, "a b\n", [(1, " so", "first"), (3, " so", "second")]);
+        let ids = ids_of(&dir);
+
+        save_a(
+            &dir,
+            &format!("Typed. {delivered}"),
+            &[(ids[0].as_str(), 0), (ids[1].as_str(), 1)],
+            &[],
+        );
+
+        assert_eq!(
+            reopened_attribution(&dir),
+            [by_agent("first"), by_agent("second")]
+        );
+    }
+
+    #[test]
+    fn a_marker_typed_like_a_decided_change_takes_no_record_until_undo_restores_it() {
+        let dir = TempDir::new().unwrap();
+        let delivered = deliver_noted(&dir, "a b\n", [(1, " so", "first"), (3, " so", "second")]);
+        let ids = ids_of(&dir);
+        let (first, second) = (ids[0].as_str(), ids[1].as_str());
+
+        // The first is accepted and an identical marker typed ahead of where it stood.
+        let accepted = format!("{{++ so++}}{}", delivered.replacen("{++ so++}", " so", 1));
+        save_a(&dir, &accepted, &[(second, 1)], &[first]);
+        assert_eq!(
+            reopened_attribution(&dir),
+            [(None, None), by_agent("second")]
+        );
+
+        // The second is accepted too, which leaves the typed marker the only one reading so.
+        let alone = accepted.replace("b{++ so++}", "b so");
+        save_a(&dir, &alone, &[], &[first, second]);
+        assert_eq!(reopened_attribution(&dir), [(None, None)]);
+
+        // Undoing both decisions brings their records back.
+        save_a(&dir, &delivered, &[(first, 0), (second, 1)], &[]);
+        assert_eq!(
+            reopened_attribution(&dir),
+            [by_agent("first"), by_agent("second")]
+        );
     }
 
     #[test]

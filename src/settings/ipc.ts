@@ -55,9 +55,9 @@ export interface SettingsPatch {
  * returns on a first run.
  */
 export const DEFAULT_SETTINGS: Settings = {
-  schema_version: 4,
+  schema_version: 5,
   autosave: { enabled: true, interval_ms: 1000 },
-  notifications: { completion: true },
+  notifications: { completion: false },
   provider_default: null,
   reveal_markup_at_cursor: false,
   voice: { enabled: true, input_device_id: null, input_device_name: null },

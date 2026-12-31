@@ -13,7 +13,9 @@ use tauri::{AppHandle, State};
 use crate::agent::project::SharedOpenProject;
 use crate::store::comments::LinkedChangeDecision;
 use crate::store::project_identity;
-use crate::store::tab_session::{Session, TabSnapshot, UnsavedDecision, UNSAVED_CONTENT_CAP_BYTES};
+use crate::store::tab_session::{
+    Session, TabSnapshot, UnsavedAttribution, UnsavedDecision, UNSAVED_CONTENT_CAP_BYTES,
+};
 
 use super::document::{open_document_on, CommandError, DocumentPayload};
 use super::path_confine::{confine, identity_relative};
@@ -54,6 +56,9 @@ pub struct TabSnapshotPayload {
     /// Decisions the tab's buffer had not saved (FR-CMT-7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved_decisions: Vec<UnsavedDecisionPayload>,
+    /// Who made the changes in the tab's buffer (FR-ED-4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved_attribution: Option<UnsavedAttribution>,
 }
 
 /// Mirrors `store::tab_session::Session` (minus `schema_version`, which is this layer's own
@@ -159,6 +164,7 @@ impl From<Session> for SessionPayload {
                             now: d.now,
                         })
                         .collect(),
+                    unsaved_attribution: t.unsaved_attribution,
                 })
                 .collect(),
             active_path: session.active_path,
@@ -225,6 +231,7 @@ fn validate_and_materialize(
                         })
                         .collect(),
                 )
+                .with_unsaved_attribution(t.unsaved_attribution)
         })
         .collect();
     Ok((Session::new(tabs, session.active_path), outcomes))
@@ -704,6 +711,7 @@ mod tests {
                 unsaved_content_omitted: false,
                 loss_notice_collapsed: false,
                 unsaved_decisions: Vec::new(),
+                unsaved_attribution: None,
             }],
             active_path: Some(path.into()),
         }
@@ -734,6 +742,19 @@ mod tests {
             saved: Some(LinkedChangeDecision::Accept),
             now: None,
         }];
+        session.tabs[0].unsaved_attribution = Some(UnsavedAttribution {
+            digest: "9:abc".into(),
+            changes: vec![crate::store::tab_session::UnsavedChange {
+                id: "chg-1".into(),
+                from: 3,
+                to: 9,
+                group: None,
+                author: "agent".into(),
+                note: Some("why".into()),
+            }],
+            decided: vec!["chg-2".into()],
+            rejected: vec!["chg-2".into()],
+        });
 
         save_tab_session_on(
             &coordinator,
@@ -751,6 +772,10 @@ mod tests {
         assert_eq!(
             restored.tabs[0].unsaved_decisions,
             session.tabs[0].unsaved_decisions
+        );
+        assert_eq!(
+            restored.tabs[0].unsaved_attribution,
+            session.tabs[0].unsaved_attribution
         );
     }
 
@@ -1222,6 +1247,7 @@ mod tests {
                 unsaved_content_omitted: true,
                 loss_notice_collapsed: false,
                 unsaved_decisions: Vec::new(),
+                unsaved_attribution: None,
             }],
             active_path: Some("untitled:1:draft.md".into()),
         };
@@ -1284,6 +1310,7 @@ mod tests {
                 unsaved_content_omitted: false,
                 loss_notice_collapsed: false,
                 unsaved_decisions: Vec::new(),
+                unsaved_attribution: None,
             }],
             active_path: Some("untitled:1:notes/b.md".into()),
         };
@@ -1308,6 +1335,7 @@ mod tests {
                     unsaved_content_omitted: false,
                     loss_notice_collapsed: false,
                     unsaved_decisions: Vec::new(),
+                    unsaved_attribution: None,
                 },
                 TabSnapshotPayload {
                     path: "b.md".into(),
@@ -1318,6 +1346,7 @@ mod tests {
                     unsaved_content_omitted: false,
                     loss_notice_collapsed: false,
                     unsaved_decisions: Vec::new(),
+                    unsaved_attribution: None,
                 },
             ],
             active_path: Some("b.md".into()),
@@ -1345,6 +1374,7 @@ mod tests {
                 unsaved_content_omitted: false,
                 loss_notice_collapsed: false,
                 unsaved_decisions: Vec::new(),
+                unsaved_attribution: None,
             }],
             active_path: None,
         };
@@ -1386,6 +1416,7 @@ mod tests {
                 unsaved_content_omitted: false,
                 loss_notice_collapsed: false,
                 unsaved_decisions: Vec::new(),
+                unsaved_attribution: None,
             }],
             active_path: None,
         };
@@ -1411,6 +1442,7 @@ mod tests {
                 unsaved_content_omitted: false,
                 loss_notice_collapsed: false,
                 unsaved_decisions: Vec::new(),
+                unsaved_attribution: None,
             }],
             active_path: Some("../escape.md".into()),
         };
@@ -1436,6 +1468,7 @@ mod tests {
                     unsaved_content_omitted: false,
                     loss_notice_collapsed: false,
                     unsaved_decisions: Vec::new(),
+                    unsaved_attribution: None,
                 },
                 TabSnapshotPayload {
                     path: "../escape.md".into(),
@@ -1446,6 +1479,7 @@ mod tests {
                     unsaved_content_omitted: false,
                     loss_notice_collapsed: false,
                     unsaved_decisions: Vec::new(),
+                    unsaved_attribution: None,
                 },
             ],
             active_path: None,
@@ -1527,6 +1561,7 @@ mod tests {
                 unsaved_content_omitted: false,
                 loss_notice_collapsed: false,
                 unsaved_decisions: Vec::new(),
+                unsaved_attribution: None,
             }],
             active_path: None,
         };
@@ -1551,6 +1586,7 @@ mod tests {
                 unsaved_content_omitted: true,
                 loss_notice_collapsed: true,
                 unsaved_decisions: Vec::new(),
+                unsaved_attribution: None,
             }],
             active_path: Some("untitled:1:b.md".into()),
         };

@@ -3,9 +3,10 @@
 // ABOUTME: `listen()`s for `agent://activity`, folds pushes into one agent-working card per run
 // ABOUTME: (never a second card for the same run), wires [Stop] to `stop_run`, and never *force*-
 // ABOUTME: scrolls a reader who has scrolled up — but tail-follows one still at the tail (P2b-1c).
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunStatus } from "./agentActivity";
+import type { OpenDocumentsSnapshot } from "./referenceData";
 import type { TimelineCard } from "./types";
 import { thread } from "../comments/threadFixture";
 import { sizeContainer } from "./virtualListTestUtils";
@@ -580,5 +581,203 @@ describe("timeline/TimelinePanel — agent activity streaming (P2a integration #
 
     const newMaxScrollTop = 201 * ITEM_HEIGHT - CONTAINER_HEIGHT;
     expect(list.scrollTop).toBe(newMaxScrollTop);
+  });
+});
+
+describe("timeline/TimelinePanel — a comment run's outbound line (#326, J13)", () => {
+  const LINE = "carried doc.md as edited";
+  const dirty = () => ({ active: { path: "doc.md", dirty: true, content: "edited" }, alsoOpen: [] });
+
+  beforeEach(() => {
+    invokeMock.mockReset();
+    listenMock.mockReset();
+    listenMock.mockResolvedValue(vi.fn());
+  });
+
+  /** Wires the backend boundary: `start_address_run` answers only when the test says so, and every
+   * transcript append is kept, so a later mount can rehydrate exactly what was stored. */
+  function backend() {
+    const stored: unknown[] = [];
+    let admit!: (response: unknown) => void;
+    invokeMock.mockImplementation((command: string, args?: { event?: unknown }) => {
+      if (command === "load_transcript") return Promise.resolve([...stored]);
+      if (command === "append_transcript_event") stored.push(args!.event);
+      if (command === "start_address_run") return new Promise((resolve) => { admit = resolve; });
+      return Promise.resolve(undefined);
+    });
+    return {
+      stored,
+      admit: (queuedPosition: number | null) => act(async () => admit({
+        run: { id: "comment-run", queuedPosition },
+        progress: { addressed: ["a"], skipped: [], untouched: [], interrupted: null },
+        threads: [],
+      })),
+    };
+  }
+
+  async function addressOneComment(openDocuments = dirty) {
+    const view = render(<TimelinePanel root="/project" commentPath="doc.md" commentThreads={[thread("a")]}
+      openDocuments={openDocuments} />);
+    await waitFor(() => expect(listenMock).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole("button", { name: "Address with AI" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_address_run", expect.anything()));
+    return view;
+  }
+
+  const push = (phase: RunStatus["phase"]) => pushStatus(running({ id: "comment-run", phase }));
+
+  async function reopen(view: ReturnType<typeof render>) {
+    view.unmount();
+    render(<TimelinePanel root="/project" />);
+    await screen.findByText(LINE);
+  }
+
+  it("#326 describes the document as submitted, for a run that waits in the queue", async () => {
+    const host = backend();
+    let current = dirty();
+    await addressOneComment(() => current);
+    current = { active: { path: "doc.md", dirty: false, content: "" }, alsoOpen: [] };
+    await host.admit(1);
+    expect(screen.getByText(LINE)).toBeTruthy();
+    push({ phase: "running" });
+    expect(screen.getByText(LINE)).toBeTruthy();
+  });
+
+  it.each([
+    ["succeeds and collapses", { phase: "completed", reply: null }],
+    ["fails", { phase: "failed", message: "boom" }],
+    ["is stopped", { phase: "stopped", delivered: false }],
+  ] as const)("#326 keeps the line when the run %s, and after a restart", async (_name, phase) => {
+    const host = backend();
+    const view = await addressOneComment();
+    await host.admit(null);
+    push(phase);
+    expect(screen.getByText(LINE)).toBeTruthy();
+    await reopen(view);
+  });
+
+  it.each([
+    ["succeeds", { phase: "completed", reply: null }],
+    ["fails", { phase: "failed", message: "boom" }],
+  ] as const)("#326 shows and stores the line when the run %s before its admission answers", async (_name, phase) => {
+    const host = backend();
+    const view = await addressOneComment();
+    push(phase);
+    await host.admit(null);
+    expect(screen.getByText(LINE)).toBeTruthy();
+    await reopen(view);
+  });
+
+  it("#326 stores the line for a run another surface started and that had already ended", async () => {
+    const host = backend();
+    const view = render(<TimelinePanel root="/project" />);
+    await waitFor(() => expect(listenMock).toHaveBeenCalled());
+    push({ phase: "completed", reply: null });
+    // The comments column and the editor popover report their run through `incomingCards`.
+    view.rerender(<TimelinePanel root="/project" incomingCards={[{
+      id: "comment-run", runId: "comment-run", kind: "agent-working", phase: { phase: "running" },
+      activity: [], elapsedSecs: 0, timestamp: "2026-09-14T00:00:00.000Z", outboundContext: LINE,
+    }]} />);
+    await screen.findByText(LINE);
+    expect(host.stored).not.toContainEqual(expect.objectContaining({ phase: { phase: "running" } }));
+    await reopen(view);
+    expect(screen.getByText(/Completed/)).toBeTruthy();
+  });
+});
+
+describe("timeline/TimelinePanel — J13's outbound line on the sent message's card", () => {
+  const LINE = "carried doc.md as edited";
+  let appended: TimelineCard[];
+  let startRunResult: () => Promise<unknown>;
+
+  beforeEach(() => {
+    appended = [];
+    startRunResult = () => Promise.resolve({ id: "run-1", queuedPosition: 1 });
+    listenMock.mockReset().mockResolvedValue(vi.fn());
+    invokeMock.mockReset().mockImplementation((command: string, args: { event: TimelineCard }) => {
+      if (command === "load_transcript") return Promise.resolve([...appended]);
+      if (command === "append_transcript_event") appended.push(args.event);
+      if (command === "start_run") return startRunResult();
+      return Promise.resolve(undefined);
+    });
+  });
+
+  const dirty = (): OpenDocumentsSnapshot => ({
+    active: { path: "doc.md", dirty: true, content: "edited" },
+    alsoOpen: [],
+  });
+
+  async function send(openDocuments: () => OpenDocumentsSnapshot = dirty) {
+    const view = render(<TimelinePanel root="/project" openDocuments={openDocuments} />);
+    await waitFor(() => expect(listenMock).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Tighten the hook." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    return view;
+  }
+
+  const messageCard = () => screen.getByText("Tighten the hook.").closest<HTMLElement>("article")!;
+  const runCard = () => document.querySelector<HTMLElement>('[data-card-kind="agent-working"]');
+
+  it("leads the line with the OUT marker and gives it no link or control", async () => {
+    await send();
+    const line = within(messageCard()).getByText(LINE).closest<HTMLElement>(".outbound-line")!;
+    expect(line.textContent).toBe(`↑ OUT${LINE}`);
+    expect(line.querySelector("a, button, input, select, textarea, [role], [tabindex]")).toBeNull();
+  });
+
+  it.each<[string, OpenDocumentsSnapshot]>([
+    ["a clean document", { active: { path: "doc.md", dirty: false }, alsoOpen: [] }],
+    ["no open document", { active: null, alsoOpen: [] }],
+  ])("adds no line, rule or row for %s", async (_name, snapshot) => {
+    await send(() => snapshot);
+    await waitFor(() => expect(runCard()).not.toBeNull());
+    expect(messageCard().querySelector(".outbound-line, footer")).toBeNull();
+    expect(messageCard()).not.toHaveTextContent("↑ OUT");
+    expect(appended[0].kind).toBe("chat-message");
+    expect(JSON.stringify(appended[0])).not.toContain("outboundContext");
+  });
+
+  it("puts the line on the message's card and not also on the run it starts", async () => {
+    await send();
+    await waitFor(() => expect(runCard()).not.toBeNull());
+    pushStatus(running());
+    expect(within(messageCard()).getByText(LINE)).toBeInTheDocument();
+    expect(runCard()).not.toHaveTextContent("↑ OUT");
+    expect(screen.getAllByText(LINE)).toHaveLength(1);
+  });
+
+  it("keeps a queued message's line as the document was at Send (FR-AGENT-7)", async () => {
+    let snapshot = dirty();
+    await send(() => snapshot);
+    snapshot = { active: { path: "other.md", dirty: false }, alsoOpen: [] };
+    await waitFor(() => expect(runCard()).toHaveTextContent(/queued/i));
+    pushStatus(running());
+    expect(within(messageCard()).getByText(LINE)).toBeInTheDocument();
+  });
+
+  it.each<RunStatus["phase"]>([
+    { phase: "failed", message: "boom" },
+    { phase: "stopped", delivered: false },
+  ])("keeps the line when the run ends $phase", async (phase) => {
+    await send();
+    await waitFor(() => expect(runCard()).not.toBeNull());
+    pushStatus(running({ phase }));
+    expect(within(messageCard()).getByText(LINE)).toBeInTheDocument();
+  });
+
+  it("keeps the line when the run is refused", async () => {
+    startRunResult = () => Promise.reject({ kind: "InvalidArguments", message: "target outside project" });
+    await send();
+    await screen.findByText(/target outside project/);
+    expect(within(messageCard()).getByText(LINE)).toBeInTheDocument();
+  });
+
+  it("shows the same line after the transcript is loaded again", async () => {
+    const first = await send();
+    await waitFor(() => expect(appended).toHaveLength(1));
+    first.unmount();
+    render(<TimelinePanel root="/project" />);
+    await screen.findByText("Tighten the hook.");
+    expect(within(messageCard()).getByText(LINE)).toBeInTheDocument();
   });
 });

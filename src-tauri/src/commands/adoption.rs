@@ -9,7 +9,7 @@ use tauri::State;
 use textops::Revision;
 
 use crate::agent::project::SharedOpenProject;
-use crate::store::changes::BufferDecisions;
+use crate::store::changes::BufferChanges;
 use crate::store::service::{AdoptionLandingError, SidecarError, SidecarStore};
 use crate::store::{adoption, atomic, project_identity, transcript};
 
@@ -152,26 +152,20 @@ pub fn land_adoption_on(
     adoption_id: String,
     content: String,
 ) -> Result<LandAdoptionReceipt, CommandError> {
-    land_adoption_deciding_on(
-        coordinator,
-        session,
-        root,
-        adoption_id,
-        content,
-        &BufferDecisions::new(),
-    )
+    land_adoption_keeping_records_on(coordinator, session, root, adoption_id, content, None)
 }
 
 /// [`land_adoption_on`] with what the buffer holds for each tracked change: an untitled buffer's
 /// records gain their outcomes when Save As gives it a file.
-pub fn land_adoption_deciding_on(
+pub fn land_adoption_keeping_records_on(
     coordinator: &AdoptionCoordinator,
     session: &SharedOpenProject,
     root: String,
     adoption_id: String,
     content: String,
-    decisions: &BufferDecisions,
+    changes: Option<BufferChanges>,
 ) -> Result<LandAdoptionReceipt, CommandError> {
+    let changes = changes.unwrap_or_default();
     let _guard = coordinator
         .writer
         .lock()
@@ -215,7 +209,7 @@ pub fn land_adoption_deciding_on(
                 None,
                 &written,
                 &written,
-                decisions,
+                &changes,
                 || {
                     super::document::save_held_document_on(
                         &delivered,
@@ -353,16 +347,9 @@ pub fn land_adoption(
     root: String,
     adoption_id: String,
     content: String,
-    change_decisions: Option<BufferDecisions>,
+    changes: Option<BufferChanges>,
 ) -> Result<LandAdoptionReceipt, CommandError> {
-    land_adoption_deciding_on(
-        &coordinator,
-        &session,
-        root,
-        adoption_id,
-        content,
-        &change_decisions.unwrap_or_default(),
-    )
+    land_adoption_keeping_records_on(&coordinator, &session, root, adoption_id, content, changes)
 }
 
 #[tauri::command]

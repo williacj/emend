@@ -95,7 +95,7 @@ import {
   type ChangeSetDecision,
   type TimelineRunRevealRequest,
 } from "./timeline";
-import { failedRunStatus } from "./timeline/agentActivity";
+import { failedRunStatus, type AdmittedCommentRun } from "./timeline/agentActivity";
 import { NO_OPEN_DOCUMENTS, type OpenDocumentsSnapshot } from "./timeline/referenceData";
 import { createAgentWorkingCard } from "./timeline/types";
 import type { ChangeSetTriageTarget, QuotedExcerpt, TimelineCard } from "./timeline/types";
@@ -335,6 +335,7 @@ function AuthorWorkspace({
   // chrome. Only macOS consumes ordinary Saved here; pending/failure remain document-status facts.
   const [activeDocumentSaveState, setActiveDocumentSaveState] =
     useState<DocumentSaveState | null>(null);
+  const [standingDisclosure, setStandingDisclosure] = useState<string | null>(null);
   // J2's rail marks only the path the editor confirms active. A request is merely an attempt: if
   // opening races with deletion or permission loss, this value stays on the current document and
   // the shell status reports the failure instead of moving the rail marker optimistically.
@@ -938,6 +939,11 @@ function AuthorWorkspace({
     if (root) await openProjectRoot(root);
   }
 
+  async function handleOpenRecent(root: string) {
+    beginAppStatusRequest();
+    await openProjectRoot(root);
+  }
+
   // Optimistic seed for `hasOpenTabs` (P2b-6b): a new `request` — whether non-null (a tab is about
   // to open/focus) or null (a fresh project with nothing to restore) — is applied immediately so
   // the layout doesn't flash workshop-mode-without-a-placeholder for the one render between
@@ -970,6 +976,32 @@ function AuthorWorkspace({
   }, [project]);
 
   const workshopMode = isWorkshopMode(hasOpenTabs);
+
+  /** Takes the J9 line off the region; an in-flight request still returns with its outcome. */
+  function dismissProjectOpenStatus() {
+    if (projectOpenStatus?.phase === "requesting") {
+      dismissedProjectOpenInFlight.current = {
+        requestId: projectOpenStatus.requestId,
+        retryRoot: null,
+      };
+    } else if (projectOpenStatus?.phase === "finished" && projectOpenStatus.retryPending) {
+      dismissedProjectOpenInFlight.current = {
+        requestId: null,
+        retryRoot: projectOpenStatus.outcome.root,
+      };
+    }
+    closeRefusalFocus.current = null;
+    setProjectOpenStatus(null);
+  }
+
+  // An install link calls this again when its open fails, which may be after the J9 line changed,
+  // so it reaches the latest render's dismissal instead of the one captured at the click.
+  const latestDismissProjectOpenStatus = useRef(dismissProjectOpenStatus);
+  useLayoutEffect(() => {
+    latestDismissProjectOpenStatus.current = dismissProjectOpenStatus;
+  });
+  const claimStatusRegion = useCallback(() => latestDismissProjectOpenStatus.current(), []);
+
   const statusRegion = projectOpenStatus ? (
     <ProjectOpenStatusRegion
       ref={projectOpenStatusRegionRef}
@@ -977,21 +1009,7 @@ function AuthorWorkspace({
       status={projectOpenStatus}
       onRetry={handleProjectOpenRetry}
       onShowRun={handleShowRun}
-      onDismiss={() => {
-        if (projectOpenStatus.phase === "requesting") {
-          dismissedProjectOpenInFlight.current = {
-            requestId: projectOpenStatus.requestId,
-            retryRoot: null,
-          };
-        } else if (projectOpenStatus.phase === "finished" && projectOpenStatus.retryPending) {
-          dismissedProjectOpenInFlight.current = {
-            requestId: null,
-            retryRoot: projectOpenStatus.outcome.root,
-          };
-        }
-        closeRefusalFocus.current = null;
-        setProjectOpenStatus(null);
-      }}
+      onDismiss={dismissProjectOpenStatus}
     />
   ) : appStatus ? (
     <MessageStatusRegion status={appStatus} audience="author" />
@@ -1242,17 +1260,18 @@ function AuthorWorkspace({
     setIncomingCards((current) => [...current, createAgentWorkingCard(failedRunStatus(error))]);
   }
 
-  function handleAddressRunStarted(root: string, run: { id: string; queuedPosition: number | null }) {
+  function handleAddressRunStarted(root: string, run: AdmittedCommentRun) {
     if (currentProjectRoot.current !== root) return;
     setLiveRunIds((current) => current.includes(run.id) ? current : [...current, run.id]);
-    setIncomingCards((current) => [...current, createAgentWorkingCard({
+    const card = createAgentWorkingCard({
       id: run.id,
       phase: run.queuedPosition === null
         ? { phase: "running" }
         : { phase: "queued", position: run.queuedPosition },
       activity: [],
       elapsedSecs: 0,
-    })]);
+    });
+    setIncomingCards((current) => [...current, { ...card, outboundContext: run.outboundContext }]);
   }
 
   /**
@@ -1488,7 +1507,13 @@ function AuthorWorkspace({
       <div className="app-shell app-shell--welcome">
         <WindowChrome platform={platform} title="Emend" />
         {statusRegion}
-        <WelcomeScreen onOpenFolder={handleOpenFolder} providerStatuses={providerStatuses} platform={platform} />
+        <WelcomeScreen
+          onOpenFolder={handleOpenFolder}
+          onOpenRecent={handleOpenRecent}
+          onClaimStatusRegion={claimStatusRegion}
+          providerStatuses={providerStatuses}
+          platform={platform}
+        />
       </div>
     );
   }
@@ -1636,6 +1661,7 @@ function AuthorWorkspace({
               onActiveUnsupportedRecoveryTitleChange={setActiveUnsupportedRecoveryTitle}
               onActiveCommentOwnerChange={setActiveCommentOwner}
               onActiveSaveStateChange={setActiveDocumentSaveState}
+              onStandingDisclosureChange={setStandingDisclosure}
               onConfirmedActivePathChange={setConfirmedActiveDocumentPath}
               commentThreads={commentThreads}
               onColumnThreadSelected={timelineCollapsed ? selectColumnThread : undefined}
@@ -1704,6 +1730,9 @@ function AuthorWorkspace({
             setPermissionAttentionRequest((current) => current?.project === project && current.nonce === nonce ? null : current);
           }}
           root={project}
+          onOpenDocument={(path) => {
+            if (activeDocumentPath !== path) handleRailOpen(path);
+          }}
           permissionProjectFocusRestore={
             permissionNavigationFocus.current && permissionNavigationFocus.current.project !== project
               ? { target: permissionNavigationFocus.current.target }
@@ -1717,6 +1746,7 @@ function AuthorWorkspace({
           }}
           operationTargets={activeDocumentPath ? [activeDocumentPath] : []}
           openDocuments={readOpenDocuments}
+          standingDisclosure={standingDisclosure}
           onCommentRunLink={recordCommentRunLink}
           onChangeSetDecide={handleChangeSetDecide}
           onDecideInDocument={handleDecideInDocument}

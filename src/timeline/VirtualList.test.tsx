@@ -73,6 +73,32 @@ describe("timeline/VirtualList — scrollRequest (P2b-1a facet-jump seam)", () =
     }
   });
 
+  it("#325 keeps a short feed's clearance reveal on its card when a row above grows, until the reader scrolls", () => {
+    // A feed too short to scroll: the reveal's position exists only through its own trailing inset,
+    // so tail-follow's "max scroll" (0 here) must not pull the reader back off the revealed card.
+    const heights = { "row-0": 51, "row-1": 197, "row-2": 152 };
+    const restoreHeight = mockClientHeight(702);
+    const restoreRows = mockRowHeights(heights);
+    try {
+      const request = { index: 2, reveal: "top-with-clearance", topClearance: 6 } as const;
+      const { container, rerender } = render(listWithReveal(3, request));
+      const list = container.querySelector<HTMLElement>('[data-testid="virtual-list"]')!;
+      expect(list.scrollTop).toBe(248);
+
+      heights["row-1"] = 267;
+      rerender(listWithReveal(3, request));
+      expect(list.scrollTop).toBe(318);
+
+      fireEvent.scroll(list, { target: { scrollTop: 0 } });
+      heights["row-1"] = 300;
+      rerender(listWithReveal(3, request));
+      expect(list.scrollTop).toBe(0);
+    } finally {
+      restoreRows();
+      restoreHeight();
+    }
+  });
+
   it("gives a requested tail row 12px of real leading clearance instead of losing it to scroll clamping", () => {
     const request = { index: 9, reveal: "top-with-clearance", topClearance: 12 } as const;
     const { container, rerender } = render(listWithReveal(10, request));

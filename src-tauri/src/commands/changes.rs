@@ -31,6 +31,7 @@ use textops::{Revision, Utf16Offsets};
 use uuid::Uuid;
 
 use crate::store::changes::{join_preferring, ChangeRecord};
+pub use crate::store::changes::{BufferChanges, ChangePosition};
 use crate::store::service::SidecarStore;
 
 use super::document::CommandError;
@@ -99,6 +100,12 @@ pub struct ChangePayload {
     /// change that is the backend positively asserting a singleton; for an unrecorded one it
     /// simply carries no record to assert anything (see [`recorded`](Self::recorded)).
     pub group: Option<String>,
+    /// The joined record's author; absent for an unrecorded marker, whose author nobody stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// The joined record's note, the delivery's "why" for this one change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// The whole marker span, delimiters included (the click / decision target).
     pub full: Span,
     /// The kind and its inner-segment spans.
@@ -259,6 +266,8 @@ fn parse_changes_with_records(
             id: identity.id,
             recorded: identity.recorded,
             group: identity.group,
+            author: identity.author,
+            note: identity.note,
             full: span(&m.full),
             kind: match &m.kind {
                 MarkupKind::Insertion { text } => ChangeKind::Insertion { text: span(text) },
@@ -278,6 +287,8 @@ struct Identity {
     id: String,
     recorded: bool,
     group: Option<String>,
+    author: Option<String>,
+    note: Option<String>,
 }
 
 /// Resolve every marker's identity: the joined record's durable `chg-` id and group where the
@@ -315,6 +326,8 @@ fn identities(
                     id: record.id.clone(),
                     recorded: true,
                     group: record.group.clone(),
+                    author: Some(record.author.clone()),
+                    note: record.note.clone(),
                 }
             }
             None => Identity {
@@ -322,6 +335,8 @@ fn identities(
                 id: format!("snap:{doc_name}:{}:{ordinal}", generation.as_str()),
                 recorded: false,
                 group: None,
+                author: None,
+                note: None,
             },
         })
         .collect()
@@ -509,6 +524,27 @@ mod join_tests {
             "snap:{doc}:{}:{ordinal}",
             textops::Revision::of(content).as_str()
         )
+    }
+
+    #[test]
+    fn a_recorded_change_carries_its_records_author_and_note() {
+        let content = "Hi {++there++}!";
+        let (_dir, doc) = project(content);
+        let mut noted = record_for("chg-abc", content, "{++there++}");
+        noted.author = "Priya".to_string();
+        noted.note = Some("warmer greeting".to_string());
+        store(&doc, &[noted]);
+
+        let c = parse_doc(doc, content);
+        assert_eq!(c[0].author.as_deref(), Some("Priya"));
+        assert_eq!(c[0].note.as_deref(), Some("warmer greeting"));
+    }
+
+    #[test]
+    fn an_unrecorded_change_carries_no_author_and_no_note() {
+        let c = parse_changes(None, "Hi {++there++}!".to_string()).unwrap();
+        assert_eq!(c[0].author, None);
+        assert_eq!(c[0].note, None);
     }
 
     #[test]

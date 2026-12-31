@@ -2,10 +2,9 @@
 // ABOUTME: decision and save through the real MCP context, save command and sidecar files.
 
 use emend_lib::agent::state::McpContext;
-use emend_lib::commands::changes::{parse_changes, DocRef};
-use emend_lib::commands::document::{save_document_deciding_on, save_document_over_on};
+use emend_lib::commands::changes::{parse_changes, BufferChanges, ChangePosition, DocRef};
+use emend_lib::commands::document::{save_document_keeping_records_on, save_document_over_on};
 use emend_lib::commands::project::new_session;
-use emend_lib::store::changes::{BufferChange, BufferDecisions};
 use emend_lib::store::comments::LinkedChangeDecision;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -70,25 +69,30 @@ fn decide_one_of_two_retyped_changes(decision: LinkedChangeDecision, texts: [&st
             ]),
         );
         let root = dir.path().to_string_lossy().into_owned();
-        let save_deciding = |content: &str, held: &BufferDecisions| {
-            save_document_deciding_on(
+        let save_deciding = |content: &str, held: &BufferChanges| {
+            save_document_keeping_records_on(
                 &new_session(),
                 root.clone(),
                 DOC.to_string(),
                 content.to_string(),
                 true,
                 None,
-                held,
+                Some(held.clone()),
             )
             .unwrap();
         };
-        let mut held: BufferDecisions = pending(&dir)
-            .iter()
-            .map(|change| {
-                let id = change["id"].as_str().unwrap().to_string();
-                (id, BufferChange::Pending(None))
-            })
-            .collect();
+        // Positions that name no marker, so the records are followed through the text alone.
+        let mut held = BufferChanges {
+            live: pending(&dir)
+                .iter()
+                .map(|change| ChangePosition {
+                    id: change["id"].as_str().unwrap().to_string(),
+                    from: 0,
+                    to: 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
         let retyped = content.replace("dog", "hound").replace("fish", "whale");
         save_deciding(&retyped, &held);
 
@@ -97,10 +101,12 @@ fn decide_one_of_two_retyped_changes(decision: LinkedChangeDecision, texts: [&st
             path: DOC.to_string(),
         };
         let reopened = parse_changes(Some(document), retyped.clone()).unwrap();
-        held.insert(
-            reopened[decided].id.clone(),
-            BufferChange::Decided(decision),
-        );
+        let id = reopened[decided].id.clone();
+        held.live.retain(|position| position.id != id);
+        if decision == LinkedChangeDecision::Reject {
+            held.rejected.push(id.clone());
+        }
+        held.decided.push(id);
         save_deciding(&retyped.replace(marker, texts[decided]), &held);
 
         let listed = pending(&dir);

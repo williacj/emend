@@ -11,7 +11,7 @@
 //! byte-identical. [`AgentSession::saw_propose_changes`] only *observes* that fact (for tests and
 //! UI); it plays no role in enforcing it.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
@@ -25,6 +25,8 @@ use serde_json::Value;
 
 use super::activity::{activity_lines, ActivityLine};
 use super::claude::MCP_SERVER_NAME;
+use super::failure;
+use super::providers::is_installed_impl;
 use super::reply::{provider_error_text, reply_text, successful_result, unusable_resumed_session};
 use super::watchdog::announced_path_identity;
 
@@ -113,8 +115,12 @@ pub struct AgentSession {
     /// Whether any [`DELIVERY_TOOLS`] call — tracked changes *or* comments — has been observed
     /// anywhere in the stream so far (a superset of `saw_propose_changes`).
     saw_delivery: bool,
-    /// Ids of announced [`FILE_WRITE_TOOLS`] calls whose result has not arrived.
-    pending_writes: HashSet<String>,
+    /// Announced [`FILE_WRITE_TOOLS`] calls whose result has not arrived: call id to the
+    /// project-relative file it writes, `None` for `create_document`.
+    pending_writes: HashMap<String, Option<String>>,
+    /// The files whose [`FILE_WRITE_TOOLS`] call has come back successful, other than
+    /// `create_document`'s, which the MCP boundary reports.
+    written_files: Vec<String>,
     /// Whether any [`FILE_WRITE_TOOLS`] call has come back successful.
     completed_file_write: bool,
     /// The agent's prose answer for this turn (`agent::reply`), captured off the terminal `result`
@@ -123,8 +129,12 @@ pub struct AgentSession {
     reply: Option<String>,
     /// Whether this process was spawned with a saved provider session identity.
     resume_attempted: bool,
-    /// The provider's terminal failure reason, when its result says the turn did not succeed.
+    /// The card's words for the failure, when the provider's result says the turn did not succeed.
     provider_error: Option<String>,
+    /// The `error` category on the turn's latest assistant message, when it carries one.
+    error_category: Option<String>,
+    /// Credentials from this run's configuration, removed from any provider text.
+    redactions: Vec<String>,
     /// Positive provider-result evidence that the saved resume identity is unusable.
     resume_rejected: bool,
     /// Whether the stream carried the provider's successful terminal result for this turn.
@@ -139,6 +149,10 @@ pub struct AgentSession {
 #[derive(Debug)]
 pub enum SessionError {
     Spawn(std::io::Error),
+    /// The provider CLI is not on this computer.
+    NotInstalled,
+    /// The directory the run was to work in is not there.
+    ProjectFolderMissing(std::io::Error),
     /// The child was spawned without a piped stdout — every real spawn asks for one; this is an
     /// internal-only error.
     NoStdout,
@@ -150,14 +164,41 @@ pub enum SessionError {
 impl std::fmt::Display for SessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SessionError::Spawn(e) => write!(f, "spawning agent process: {e}"),
-            SessionError::NoStdout => write!(f, "spawned agent process has no stdout pipe"),
-            SessionError::NoStderr => write!(f, "spawned agent process has no stderr pipe"),
+            SessionError::Spawn(e) => {
+                f.write_str(&failure::quoting("Claude Code could not be started.", e))
+            }
+            SessionError::NotInstalled => f.write_str(failure::NOT_INSTALLED),
+            SessionError::ProjectFolderMissing(e) => f.write_str(&failure::quoting(
+                "Emend could not find the project folder.",
+                e,
+            )),
+            SessionError::NoStdout | SessionError::NoStderr => {
+                f.write_str("Claude Code could not be started.")
+            }
         }
     }
 }
 
 impl std::error::Error for SessionError {}
+
+/// Why `program` did not start in `cwd`. The OS answers "not found" both for an absent program and
+/// for an absent working directory, so each is checked. A program that is present but still could
+/// not be run (a Windows `.cmd` shim, a missing interpreter) is not reported as absent.
+fn spawn_error(program: &str, cwd: &Path, error: std::io::Error) -> SessionError {
+    if !cwd.is_dir() {
+        return SessionError::ProjectFolderMissing(error);
+    }
+    let installed = if Path::new(program).components().count() > 1 {
+        cwd.join(program).is_file()
+    } else {
+        is_installed_impl(&std::env::var("PATH").unwrap_or_default(), program)
+    };
+    if error.kind() == std::io::ErrorKind::NotFound && !installed {
+        SessionError::NotInstalled
+    } else {
+        SessionError::Spawn(error)
+    }
+}
 
 /// Win32 `CREATE_NO_WINDOW`: a console-subsystem child (a `.cmd` shim runs under `cmd.exe`) gets
 /// no console window of its own, so a GUI parent never flashes one per provider turn.
@@ -239,7 +280,8 @@ impl AgentSession {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = spawn_group(&mut command).map_err(SessionError::Spawn)?;
+        let mut child =
+            spawn_group(&mut command).map_err(|error| spawn_error(program, cwd, error))?;
         let stdin = input.map(|_| {
             child
                 .inner()
@@ -263,8 +305,8 @@ impl AgentSession {
                 return Err(SessionError::NoStderr);
             }
         };
-        let stderr_redactions = stderr_redactions(args);
-        let stderr = match StderrReader::spawn(stderr, stderr_redactions) {
+        let redactions = stderr_redactions(args);
+        let stderr = match StderrReader::spawn(stderr, redactions.clone()) {
             Ok(stderr) => stderr,
             Err(error) => {
                 let _ = child.kill();
@@ -299,11 +341,14 @@ impl AgentSession {
             provider_version: None,
             saw_propose_changes: false,
             saw_delivery: false,
-            pending_writes: HashSet::new(),
+            pending_writes: HashMap::new(),
+            written_files: Vec::new(),
             completed_file_write: false,
             reply: None,
             resume_attempted,
             provider_error: None,
+            error_category: None,
+            redactions,
             resume_rejected: false,
             completed_successfully: false,
             stdin_result,
@@ -329,7 +374,10 @@ impl AgentSession {
         loop {
             self.check_stdin_writer()?;
             let mut line = String::new();
-            let n = self.stdout.read_line(&mut line)?;
+            let n = self.stdout.read_line(&mut line).map_err(|error| {
+                let words = failure::quoting("Emend could not read Claude Code's answer.", &error);
+                std::io::Error::new(error.kind(), words)
+            })?;
             self.check_stdin_writer()?;
             if n == 0 {
                 self.settle_stdin_writer()?;
@@ -355,8 +403,18 @@ impl AgentSession {
             if let Some(text) = reply_text(&value) {
                 self.reply = Some(text);
             }
-            if let Some(error) = provider_error_text(&value) {
-                self.provider_error = Some(error);
+            if value.get("type").and_then(Value::as_str) == Some("assistant") {
+                self.error_category = value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
+            if let Some(text) = provider_error_text(&value) {
+                self.provider_error = Some(failure::provider_failure(
+                    &redact(&text, &self.redactions),
+                    value.get("api_error_status").and_then(Value::as_u64),
+                    self.error_category.as_deref(),
+                ));
             }
             if self.resume_attempted && unusable_resumed_session(&value) {
                 self.resume_rejected = true;
@@ -374,8 +432,8 @@ impl AgentSession {
     fn fold_file_writes(&mut self, event: &Value) {
         for block in announced_tool_uses(event) {
             if let Some(id) = block.get("id").and_then(Value::as_str) {
-                if writes_project_file(block, &self.project_root) {
-                    self.pending_writes.insert(id.to_string());
+                if let Some(path) = project_file_write(block, &self.project_root) {
+                    self.pending_writes.insert(id.to_string(), path);
                 }
             }
         }
@@ -386,10 +444,14 @@ impl AgentSession {
             let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
                 continue;
             };
-            if self.pending_writes.remove(id)
-                && block.get("is_error").and_then(Value::as_bool) != Some(true)
-            {
+            let Some(path) = self.pending_writes.remove(id) else {
+                continue;
+            };
+            if block.get("is_error").and_then(Value::as_bool) != Some(true) {
                 self.completed_file_write = true;
+                if let Some(path) = path.filter(|path| !self.written_files.contains(path)) {
+                    self.written_files.push(path);
+                }
             }
         }
     }
@@ -401,9 +463,7 @@ impl AgentSession {
         let result = match receiver.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return Ok(()),
-            Err(TryRecvError::Disconnected) => Err(std::io::Error::other(
-                "agent prompt writer stopped unexpectedly",
-            )),
+            Err(TryRecvError::Disconnected) => return Err(prompt_unsent()),
         };
         self.stdin_result = None;
         result.map_err(stdin_error)
@@ -417,11 +477,7 @@ impl AgentSession {
             return Ok(());
         };
         let _ = self.kill_handle().kill();
-        let result = receiver.recv().unwrap_or_else(|_| {
-            Err(std::io::Error::other(
-                "agent prompt writer stopped unexpectedly",
-            ))
-        });
+        let result = receiver.recv().map_err(|_| prompt_unsent())?;
         result.map_err(stdin_error)
     }
 
@@ -459,6 +515,11 @@ impl AgentSession {
     /// permission, refused, or failed has changed nothing.
     pub fn completed_file_write(&self) -> bool {
         self.completed_file_write
+    }
+
+    /// The project files this run's own writing and editing tools have written, each once.
+    pub fn written_files(&self) -> &[String] {
+        &self.written_files
     }
 
     /// The agent's answer for this turn, once its terminal `result` event has been read
@@ -561,21 +622,20 @@ impl SessionExit {
         }
         let retained: Vec<u8> = self.stderr.bytes.iter().copied().collect();
         let stderr = String::from_utf8_lossy(&retained).trim().to_string();
-        let status = if self.forced_after_stdout {
-            "agent process did not exit after closing stdout".to_string()
+        let sentence = if self.forced_after_stdout {
+            "Claude Code did not close after it finished."
+        } else if stderr.is_empty() {
+            "Claude Code ended without saying why."
         } else {
-            format!("agent process exited unsuccessfully ({})", self.status)
+            "Claude Code ended with an error."
         };
-        if stderr.is_empty() {
-            Some(status)
-        } else if self.stderr.omitted == 0 {
-            Some(format!("{status}: {stderr}"))
+        // An ellipsis marks quoted text whose beginning was not retained.
+        let stderr = if stderr.is_empty() || self.stderr.omitted == 0 {
+            stderr
         } else {
-            Some(format!(
-                "{status}; {} earlier stderr bytes omitted: {stderr}",
-                self.stderr.omitted
-            ))
-        }
+            format!("…{stderr}")
+        };
+        Some(failure::quoting(sentence, stderr))
     }
 }
 
@@ -636,11 +696,9 @@ impl StderrReader {
 
     fn finish(mut self) -> std::io::Result<StderrTail> {
         let _ = self.finish.send(());
-        self.thread
-            .take()
-            .unwrap()
-            .join()
-            .map_err(|_| std::io::Error::other("agent stderr reader stopped unexpectedly"))?
+        self.thread.take().unwrap().join().map_err(|_| {
+            std::io::Error::other("Emend could not collect Claude Code's own report.")
+        })?
     }
 }
 
@@ -756,10 +814,7 @@ fn drain_stderr(
         };
         if read == 0 {
             let retained: Vec<u8> = tail.bytes.iter().copied().collect();
-            let mut text = String::from_utf8_lossy(&retained).into_owned();
-            for secret in redactions {
-                text = text.replace(secret, "<redacted>");
-            }
+            let text = redact(&String::from_utf8_lossy(&retained), redactions);
             let omitted = tail.omitted;
             let mut redacted = StderrTail::new();
             redacted.omitted = omitted;
@@ -768,6 +823,12 @@ fn drain_stderr(
         }
         tail.retain_with_limit(&chunk[..read], capture_limit);
     }
+}
+
+fn redact(text: &str, secrets: &[String]) -> String {
+    secrets.iter().fold(text.to_string(), |text, secret| {
+        text.replace(secret, "<redacted>")
+    })
 }
 
 fn stderr_redactions(args: &[String]) -> Vec<String> {
@@ -844,7 +905,13 @@ fn lock_child(child: &Mutex<GroupChild>) -> std::sync::MutexGuard<'_, GroupChild
 
 fn stdin_error(error: std::io::Error) -> std::io::Error {
     let kind = error.kind();
-    std::io::Error::new(kind, format!("writing agent prompt to stdin: {error}"))
+    std::io::Error::new(kind, failure::quoting(PROMPT_UNSENT, error))
+}
+
+const PROMPT_UNSENT: &str = "Emend could not send your request to Claude Code.";
+
+fn prompt_unsent() -> std::io::Error {
+    std::io::Error::other(PROMPT_UNSENT)
 }
 
 /// Captures a string `field` off a `system/init` event into `slot`, once — used for both
@@ -919,27 +986,24 @@ fn announced_tools(event: &Value) -> impl Iterator<Item = &str> {
     announced_tool_uses(event).filter_map(|block| block.get("name").and_then(Value::as_str))
 }
 
-/// True iff the `tool_use` block is a [`FILE_WRITE_TOOLS`] call that targets a file in `root`.
-/// `create_document` is confined to the project by its own MCP boundary.
-fn writes_project_file(block: &Value, root: &Path) -> bool {
-    let Some(name) = block.get("name").and_then(Value::as_str) else {
-        return false;
-    };
+/// For a [`FILE_WRITE_TOOLS`] call that targets a file in `root`, that file, or `None` inside for
+/// `create_document`, which its own MCP boundary confines to the project. `None` outside for every
+/// other block.
+fn project_file_write(block: &Value, root: &Path) -> Option<Option<String>> {
+    let name = block.get("name").and_then(Value::as_str)?;
     if !FILE_WRITE_TOOLS.contains(&name) {
-        return false;
+        return None;
     }
     if name == CREATE_DOCUMENT_TOOL {
-        return true;
+        return Some(None);
     }
     let path_field = if name == "NotebookEdit" {
         "notebook_path"
     } else {
         "file_path"
     };
-    block["input"]
-        .get(path_field)
-        .and_then(Value::as_str)
-        .is_some_and(|path| announced_path_identity(root, path).is_some())
+    let path = block["input"].get(path_field).and_then(Value::as_str)?;
+    announced_path_identity(root, path).map(Some)
 }
 
 /// True iff `event` announces a `propose_changes` MCP tool call.

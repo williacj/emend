@@ -2,7 +2,7 @@
 // ABOUTME: Mirrors Rust phases and returns already-persisted D15 projections plus pending paths.
 
 import { callBackend } from "../backend";
-import type { ChangeDecisions } from "../editor/ipc";
+import type { BufferChanges } from "../editor/trackedChanges";
 import type { TimelineCard, UntitledAdoptionCard } from "../timeline/types";
 
 interface ReconciliationWire {
@@ -62,13 +62,13 @@ export async function landAdoption(
   root: string,
   adoptionId: string,
   content: string,
-  changeDecisions?: ChangeDecisions,
+  changes?: BufferChanges,
 ): Promise<LandAdoptionReceipt> {
   return await callBackend<LandAdoptionReceipt>("land_adoption", {
     root,
     adoptionId,
     content,
-    ...(changeDecisions && { changeDecisions }),
+    ...(changes ? { changes } : {}),
   });
 }
 

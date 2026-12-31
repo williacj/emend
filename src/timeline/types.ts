@@ -2,7 +2,7 @@
 // ABOUTME: P2a-14, comment P2a-18, agent activity, review…) extends `TimelineCardBase` by adding a
 // ABOUTME: new `kind` variant here and a renderer for it, never by modifying the base card component.
 import type { Anchor, CommentThread } from "../comments/types";
-import type { ActivityLine, RunPhase } from "./agentActivity";
+import type { ActivityLine, LandedWork, RunPhase } from "./agentActivity";
 
 export interface TimelineCardBase {
   /** Stable identity for React keys and future selection/deep-linking; never reused. */
@@ -58,6 +58,9 @@ export interface ChatMessageCard extends TimelineCardBase {
    * question instead of drafting (normal chat, no special UI)" edge state needs no special-casing
    * because a clarifying question ordinarily reads nothing either. */
   filesRead?: number;
+  /** J13's line for a sent user message, worded from the documents as they were at Send and
+   * persisted with the card. Omitted when the turn carried no unsaved text to report. */
+  outboundContext?: string;
 }
 
 /** A comment-thread card (the P2a-18 extension of the base card). `root`/`path` name the thread's
@@ -227,7 +230,10 @@ export interface AgentWorkingCard extends TimelineCardBase {
   phase: RunPhase | ClientRunPhase;
   activity: ActivityLine[];
   elapsedSecs: number;
-  /** J13 submit-time disclosure on a composer-less batch run; persisted with its terminal card. */
+  /** [`RunStatus.landed`](./agentActivity); persisted with the terminal card. */
+  landed?: LandedWork[];
+  /** J13 submit-time disclosure on a composer-less comment or batch run; persisted with its
+   * terminal card. */
   outboundContext?: string;
 }
 
@@ -238,6 +244,7 @@ export interface AgentRunCardStatus {
   phase: AgentWorkingCard["phase"];
   activity: ActivityLine[];
   elapsedSecs: number;
+  landed?: LandedWork[];
 }
 
 /**
@@ -347,6 +354,8 @@ export interface CreateChatMessageCardOptions {
   quote?: QuotedExcerpt;
   /** See `ChatMessageCard.filesRead`'s own docs (#1391). */
   filesRead?: number;
+  /** See `ChatMessageCard.outboundContext`. */
+  outboundContext?: string;
 }
 
 /** Builds a `ChatMessageCard` — the one factory the message input and any future agent-reply path
@@ -354,7 +363,7 @@ export interface CreateChatMessageCardOptions {
 export function createChatMessageCard(
   author: ChatMessageCard["author"],
   body: string,
-  { id, timestamp, quote, filesRead }: CreateChatMessageCardOptions = {},
+  { id, timestamp, quote, filesRead, outboundContext }: CreateChatMessageCardOptions = {},
 ): ChatMessageCard {
   return {
     id: id ?? nextId("chat-message"),
@@ -363,6 +372,7 @@ export function createChatMessageCard(
     body,
     quote,
     filesRead,
+    outboundContext,
     timestamp: timestamp ?? new Date().toISOString(),
   };
 }
@@ -454,6 +464,7 @@ export function createAgentWorkingCard(
     phase: status.phase,
     activity: status.activity,
     elapsedSecs: status.elapsedSecs,
+    landed: status.landed,
     timestamp: timestamp ?? new Date().toISOString(),
   };
 }

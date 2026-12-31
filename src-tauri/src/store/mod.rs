@@ -10,6 +10,7 @@ pub mod gitignore;
 pub mod import_v1;
 pub mod lock;
 pub mod project_identity;
+pub mod recent_projects;
 #[cfg(test)]
 pub mod schema;
 pub mod service;

@@ -64,7 +64,7 @@ describe("accent tokens (tokens.md, Accent family, refresh 31)", () => {
   it("sets accent-coloured text in the ink token, which is lighter than the fill in dark", () => {
     const textRules = [
       "button.comment-thread-card__anchor--withdrawn",
-      ".agent-working-card__outbound-marker",
+      ".outbound-line__marker",
       ".comment-thread-card__badge",
       ".comment-thread-card__run-link button",
       ".comment-thread-card__replies summary",

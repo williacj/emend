@@ -36,12 +36,12 @@ import {
   recreateMissingDocumentCapability,
   saveDocument,
   saveDocumentAs,
-  type ChangeDecisions,
   type DocumentPayload,
 } from "./ipc";
 import { focusAnchorInEditor, revealCommentThreadInEditor } from "./focusAnchor";
 import { KEYMAP } from "./keymap";
 import {
+  createDiskReadGuard,
   createExternalChangePoller,
   DEFAULT_EXTERNAL_CHANGE_POLL_MS,
   isExternallyChanged,
@@ -65,13 +65,16 @@ import type { SelectionSnapshot } from "./selectionWatcher";
 import { applyAgentDelivery, isAgentDelivery } from "./delivery";
 import {
   changeGeneration,
+  changesOf,
   decisionGroupClosure,
   decisionsTransaction,
   focusTrackedChange,
   type Decision,
   type DecisionSource,
   type ParsedChange,
+  type BufferChanges,
 } from "./trackedChanges";
+import type { UnsavedAttribution } from "./sessionPersistence";
 import type { DocumentStatusBarPlatform, DocumentStatusBarTrailingItem } from "./DocumentStatusBar";
 import {
   DocumentSaveStatus,
@@ -107,6 +110,8 @@ export interface EditorShellProps {
    * loaded text, clean) when absent or equal to the loaded text.
    */
   initialContent?: string;
+  /** Who made the changes pending in the restored buffer, whether or not it differs from disk. */
+  initialAttribution?: UnsavedAttribution;
   /**
    * Autosave debounce interval in ms (FR-ED-2). Injectable so the D23 e2e hook can pause autosave
    * (a large interval) and make dirty-window assertions deterministic instead of racing the live
@@ -143,6 +148,9 @@ export interface EditorShellProps {
    * the FR-ED-3 dirty-close guard.
    */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Called on every change to the buffer's text, whatever made it, so an owner can restate what
+   * depends on the text's size (J13's standing line). */
+  onBufferChange?: () => void;
   /**
    * Reports this file-backed pane's existing save/recovery presentation state to its tab owner.
    * The owner selects only the active document for window chrome; persistence still stays in this
@@ -271,7 +279,7 @@ export interface EditorShellProps {
    * a surface to render it on (#1777). This shell adds nothing of its own to it and deliberately
    * raises no error presentation for it here. */
   onAddressRunFailed?: (root: string, error: unknown) => void;
-  onAddressRunStarted?: (root: string, run: import("../timeline/agentActivity").StartRunResult) => void;
+  onAddressRunStarted?: (root: string, run: import("../timeline/agentActivity").AdmittedCommentRun) => void;
   onCommentRunLink?: import("./CommentPopover").CommentPopoverProps["onCommentRunLink"];
   /** See `CommentPopover`'s own prop — threaded straight through, unchanged, from the tab layer
    * that owns the open-tab set (#1724, FR-CHAT-4). This shell knows only its own document and so
@@ -282,7 +290,9 @@ export interface EditorShellProps {
 /** Imperative surface the tab layer (`editor/TabbedEditor.tsx`) needs beyond props/callbacks. */
 export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
   "captureDictationTarget" | "retireDictationTarget" | "beginDictation" |
-  "showDictationPartial" | "clearDictation" | "commitDictationFinal" | "changeDecisions"> {
+  "showDictationPartial" | "clearDictation" | "commitDictationFinal"> {
+  /** What a save of `content` tells the backend about this buffer's changes. */
+  getBufferChanges(content: string): BufferChanges | undefined;
   /**
    * The mounted doc's exact current text (TD-2 — no serializer, this is `state.doc` verbatim).
    * `undefined` until the view has actually mounted (the `open_document` load is async — the
@@ -291,6 +301,8 @@ export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
    * restore-then-persist race clobbers a just-restored dirty tab's real content with empty text.
    */
   getContent(): string | undefined;
+  /** The attribution that goes with [`getContent`] when the buffer is carried elsewhere. */
+  getUnsavedAttribution(): UnsavedAttribution | undefined;
   /** Stops old-path saves after a correlated external move has carried this buffer elsewhere. */
   retireAutosaveForMove(): void;
   /**
@@ -429,6 +441,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     batchAddressControl,
     providerStatuses = null,
     initialContent,
+    initialAttribution,
     autosaveIntervalMs,
     revealMarkupAtCursor = false,
     externalChangePollMs,
@@ -444,6 +457,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     onError,
     onCrlfDetected,
     onDirtyChange,
+    onBufferChange,
     onSaveStateChange,
     onChangesDecided,
     onChangesReversed,
@@ -656,6 +670,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   // file vanished can land after it comes back and settle the episode with pre-deletion bytes,
   // resuming writes over whatever now occupies the path — the same loss by a longer route (#1595).
   const diskReadGenerationRef = useRef(0);
+  const diskReadsRef = useRef(createDiskReadGuard());
   // Whether a divergence has been raised and not yet answered. `externalChange` is the same fact as
   // React state, but a save that waited out the pause resumes inside the read's own continuation,
   // one render too early to see it — so the ref is what that save consults (review round 1).
@@ -679,6 +694,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   const onCrlfDetectedRef = useRef(onCrlfDetected);
   const onDirtyChangeRef = useRef(onDirtyChange);
   const onSaveStateChangeRef = useRef(onSaveStateChange);
+  const onBufferChangeRef = useRef(onBufferChange);
   const onChangesDecidedRef = useRef(onChangesDecided);
   const onChangesReversedRef = useRef(onChangesReversed);
   const onChangeGenerationChangeRef = useRef(onChangeGenerationChange);
@@ -694,6 +710,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
   onCrlfDetectedRef.current = onCrlfDetected;
   onDirtyChangeRef.current = onDirtyChange;
   onSaveStateChangeRef.current = onSaveStateChange;
+  onBufferChangeRef.current = onBufferChange;
   onChangesDecidedRef.current = onChangesDecided;
   onChangesReversedRef.current = onChangesReversed;
   onChangeOutcomesRef.current = onChangeOutcomes;
@@ -750,6 +767,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     () => ({
       getContent: () =>
         viewRef.current ? serializeDocumentState(viewRef.current.state) : undefined,
+      getUnsavedAttribution: () => surfaceRef.current?.unsavedAttribution(),
       captureDictationTarget: () => surfaceRef.current?.captureDictationTarget() ?? false,
       retireDictationTarget: () => surfaceRef.current?.retireDictationTarget(),
       beginDictation: (generation) => surfaceRef.current?.beginDictation(generation) ?? false,
@@ -799,7 +817,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         viewRef.current.dispatch(spec);
         return decided;
       },
-      changeDecisions: () => surfaceRef.current?.changeDecisions(),
+      getBufferChanges: (content) => changesOf(viewRef.current, content),
       pendingChanges: (ids) => viewRef.current
         ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
         : [],
@@ -1066,7 +1084,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // on the shared atomic-write temp file. The runner serializes them and lets the latest content
     // win; each caller's own promise resolves once the write that actually carries its content
     // lands (see `createSaveRunner`).
-    const runSave = createSaveRunner<ChangeDecisions | undefined>(async (content, decisions) => {
+    const runSave = createSaveRunner<BufferChanges | undefined>(async (content, changes) => {
       // This callback is the issuance boundary, including for a coalesced trailing request. Entry
       // guards improve responsiveness; this recheck is what makes not-yet-issued work revocable.
       if (retiredForMoveRef.current || missingRef.current || externalChangeRef.current) return false;
@@ -1089,7 +1107,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           content,
           normalizeLineEndingsRef.current,
           baseRevision,
-          ...(decisions ? [decisions] as const : []),
+          ...(changes ? [changes] as const : []),
         );
         // Whatever else changed while this write was in flight, its atomic completion is the newest
         // disk state Emend itself has observed. Keep this disk-only baseline current so a poll
@@ -1100,6 +1118,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         // that is the known-publication case the next line records.
         if (ownPublication === publication) ownPublication = null;
         if (cancelled || missingRef.current) return false;
+        diskReadsRef.current.replaced(diskContentRef.current, written);
         diskContentRef.current = written;
         // This write replaced whatever was dismissed. One issued before the dismissal may have
         // reached the file first, so it says nothing about it.
@@ -1149,7 +1168,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         // rejection only to keep the serialization chain usable for later authorized work.
         throw error;
       }
-    }, () => surfaceRef.current?.changeDecisions());
+    }, (content) => changesOf(viewRef.current, content));
     runSaveRef.current = runSave;
 
     const triggerSave = (): void => {
@@ -1307,6 +1326,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           revealMarkupAtCursor: revealMarkupAtCursorRef.current,
           parseDocument: { root, path },
           parseGeneration: displayContent === content ? revision : null,
+          restoredAttribution: initialAttribution,
           keyBindings: [
             // Key spec comes from `editor/keymap.ts` (P2b-9b, #362) — the single place this
             // app's Cmd/Ctrl bindings are defined.
@@ -1327,6 +1347,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             if (update.docChanged && autosaveEnabledRef.current && !isAgentDelivery(update)) {
               scheduler?.schedule();
             }
+            if (update.docChanged) onBufferChangeRef.current?.();
           },
           onChangesDecided: (ids, source) => onChangesDecidedRef.current?.(ids, source),
           onChangesReversed: (ids) => onChangesReversedRef.current?.(ids),
@@ -1369,8 +1390,9 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           if (cancelled || !viewRef.current) return;
           const generation = ++diskReadGenerationRef.current;
           let disk: DocumentPayload;
+          let replaced: ReadonlySet<string>;
           try {
-            disk = await openDocument(root, path);
+            ({ disk, replaced } = await diskReadsRef.current.read(() => openDocument(root, path)));
           } catch (error: unknown) {
             // A transient read failure (e.g. the file briefly missing mid-external-write) is not
             // reported as an editor error — the next poll tries again. Any write pause stays on:
@@ -1395,6 +1417,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // reporting them would raise FR-ED-7 for content that is not there, and settling the
             // Missing episode with them would resume writes over bytes never read.
             if (cancelled || generation !== diskReadGenerationRef.current) return;
+            if (replaced.has(disk.content)) return;
             // A clean tab waits for the agent's own write to arrive as tracked changes (finding
             // M11). Neither baseline moves, so a save is refused until the tab has read the bytes.
             if (
@@ -1415,7 +1438,10 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
             // observing. Recognize that issued payload specifically, and move only the disk baseline:
             // captured C remains the choice until a genuinely different external D arrives.
             const isOwnPublication = disk.content === ownPublication?.content;
-            if (isOwnPublication) diskContentRef.current = disk.content;
+            if (isOwnPublication) {
+              diskReadsRef.current.replaced(diskContentRef.current, disk.content);
+              diskContentRef.current = disk.content;
+            }
             // A write can land without reporting its revision (Recreate), and the comment
             // highlights are only seeded at a known one.
             if (disk.content === diskContentRef.current && documentRevisionRef.current !== disk.revision) {
@@ -1681,7 +1707,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // through), and the view is re-checked because an unmount could have landed in that window.
     if (!viewRef.current) return false;
     const content = serializeDocumentState(viewRef.current.state);
-    const decisions = surfaceRef.current?.changeDecisions();
+    const changes = changesOf(viewRef.current, content);
     try {
       await saveDocumentAs(
         root,
@@ -1689,7 +1715,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         destination,
         content,
         normalizeLineEndingsRef.current,
-        ...(decisions ? [decisions] as const : []),
+        ...(changes ? [changes] as const : []),
       );
     } catch (error: unknown) {
       onErrorRef.current?.(error);

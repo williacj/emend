@@ -52,8 +52,26 @@ pub fn provider_error_text(event: &Value) -> Option<String> {
     if !unsuccessful {
         return None;
     }
+    result_text(event).or_else(|| listed_errors(event))
+}
+
+fn result_text(event: &Value) -> Option<String> {
     let text = event.get("result").and_then(Value::as_str)?.trim();
     (!text.is_empty()).then(|| text.to_string())
+}
+
+/// The reasons an error subtype carries in `errors`, in place of a `result` string:
+/// <https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage>.
+fn listed_errors(event: &Value) -> Option<String> {
+    let listed = event.get("errors").and_then(Value::as_array)?;
+    let text = listed
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
 }
 
 /// Whether an unsuccessful result positively identifies the resumed provider session as unusable.
@@ -65,7 +83,7 @@ pub fn unusable_resumed_session(event: &Value) -> bool {
     {
         return false;
     }
-    let Some(message) = provider_error_text(event) else {
+    let Some(message) = result_text(event) else {
         return false;
     };
     let message = message.to_ascii_lowercase();

@@ -6,8 +6,10 @@ import { BatchAddressStatus } from "../comments/BatchAddressStatus";
 import type { BatchAddressOutcome } from "../comments/types";
 import { ChevronDown, ChevronRight, Pause, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefCallback } from "react";
-import { summarizeRunActivity, type ActivityLine } from "./agentActivity";
+import { summarizeRunActivity, type ActivityLine, type LandedWork } from "./agentActivity";
 import { isAgentWorkingCollapsedByDefault } from "./collapse";
+import { completedLine, reviewTarget } from "./landedWork";
+import { OutboundLine } from "./OutboundLine";
 import type { PermissionDecision, PermissionRequest, PermissionState } from "./permission";
 import { TimelineCard } from "./TimelineCard";
 import type { AgentWorkingCard as AgentWorkingCardData } from "./types";
@@ -21,6 +23,8 @@ export interface AgentWorkingCardProps {
    * missing; every caller in this codebase passes it, but a bare render (e.g. a Storybook-style
    * smoke test) shouldn't have to. */
   onStop?: (runId: string) => void;
+  /** Called when [Review what landed] is chosen on a stopped or failed run. */
+  onReviewLanded?: (landed: LandedWork[]) => void;
   /** Ephemeral J7 permission state for this project. The card renders it only when its run id
    * matches and the run is still live, so a late event cannot attach controls to another run. */
   permissionState?: PermissionState | null;
@@ -241,6 +245,7 @@ export function AgentWorkingCard({
   card,
   batchAccounting,
   onStop,
+  onReviewLanded,
   permissionState,
   onPermissionDecision,
   now = Date.now,
@@ -329,6 +334,11 @@ export function AgentWorkingCard({
   }, [focusCardRequest, onFocusCardRequestConsumed, collapsed]);
 
   const waitingNow = now();
+  const landed =
+    (card.phase.phase === "stopped" || card.phase.phase === "failed") && card.landed?.length
+      ? card.landed
+      : null;
+  const reviewable = landed !== null && reviewTarget(landed, () => false) !== null;
 
   if (collapsed) {
     return (
@@ -349,7 +359,7 @@ export function AgentWorkingCard({
           {" "}
           <span className="agent-working-card__collapsed-summary">· {card.outboundContext && <span className="agent-working-card__inbound-marker">↓ IN </span>}{completedSummary(card)}</span>
         </button>
-        {card.outboundContext && <p className="agent-working-card__outbound"><span className="agent-working-card__outbound-marker">↑ OUT</span>{card.outboundContext}</p>}
+        {card.outboundContext && <OutboundLine text={card.outboundContext} />}
         {batchAccounting && <BatchAddressStatus {...batchAccounting} />}
       </TimelineCard>
     );
@@ -415,8 +425,22 @@ export function AgentWorkingCard({
           );
         })}
       </ul>
+      {landed && (
+        <div className="agent-working-card__landed">
+          <p className="agent-working-card__landed-line">{completedLine(landed)}</p>
+          {reviewable && (
+            <button
+              type="button"
+              className="agent-working-card__action"
+              onClick={() => onReviewLanded?.(landed)}
+            >
+              Review what landed
+            </button>
+          )}
+        </div>
+      )}
       {batchAccounting && <BatchAddressStatus {...batchAccounting} />}
-      {card.outboundContext && <p className="agent-working-card__outbound"><span className="agent-working-card__outbound-marker">↑ OUT</span>{card.outboundContext}</p>}
+      {card.outboundContext && <OutboundLine text={card.outboundContext} />}
       <div
         ref={permissionContainerRef}
         className="agent-working-card__permissions"

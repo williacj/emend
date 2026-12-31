@@ -25,9 +25,11 @@ export interface MessageComposerProps {
   dictationActive?: boolean;
   dictationIdentity?: MessageInputProps["dictationIdentity"];
   containerRef?: Ref<HTMLDivElement>;
+  /** J13's standing line, on its own row above the input; `null`/omitted draws no row. */
+  standingDisclosure?: string | null;
 }
 
-export function MessageComposer({ incomingQuote, onSubmit, placeholder, dictationActive, dictationIdentity, containerRef }: MessageComposerProps) {
+export function MessageComposer({ incomingQuote, onSubmit, placeholder, dictationActive, dictationIdentity, containerRef, standingDisclosure }: MessageComposerProps) {
   const [quote, setQuote] = useState<QuotedExcerpt | null>(incomingQuote ?? null);
   // Adjusts state during render rather than in a `useEffect` (React's own recommended pattern for
   // deriving state from a prop change): attaching a genuinely new incoming quote this way lands in
@@ -46,6 +48,7 @@ export function MessageComposer({ incomingQuote, onSubmit, placeholder, dictatio
   return (
     <div ref={containerRef} className="message-composer">
       {quote && <QuoteBar text={quote.text} onDismiss={() => setQuote(null)} />}
+      {standingDisclosure && <p className="message-composer__standing-line">{standingDisclosure}</p>}
       <MessageInput onSubmit={handleSubmit} placeholder={placeholder} dictationActive={dictationActive} dictationIdentity={dictationIdentity} />
     </div>
   );

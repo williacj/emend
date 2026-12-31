@@ -382,6 +382,10 @@ pub enum LinkedChangeDecision {
     Reject,
 }
 
+/// The author of an event the app records as a system-observed fact, rather than an action a person
+/// or the agent took.
+pub const APP_AUTHOR: &str = "emend";
+
 /// How an "Address with AI" run ended without delivering (issue #1381, ux-design.md §2's exit
 /// table) — the two [`EventKind`] variants below, and [`Thread::concluded_run`]'s note for
 /// whichever fires. `Failed` also covers §2's last exit row: a marker reconciled at load time
@@ -506,6 +510,11 @@ pub enum EventKind {
     /// carries the *links*, so the thread's `linked_changes` accumulate across however many address
     /// rounds a thread goes through (re-delegation adds more, it never replaces what's there).
     LinkChanges { change_ids: Vec<String> },
+    /// Concludes a pending run that finished normally without delivering to this thread (FR-CMT-2,
+    /// ux-design.md §2's exit table): the thread returns to its prior state with no exit note.
+    /// Written at the run queue's own completion edge. Same matching and clearing as
+    /// `AddressStopped`.
+    AddressCompleted { run_id: String },
     /// Records one linked change's accept/reject outcome (FR-CMT-7) — decided by whatever
     /// accepted/rejected the tracked change in the live document (P2a-5/P2a-14's mechanism) and
     /// reported back here so the thread can auto-resolve (all decided, ≥1 accepted) or reopen (any
@@ -648,6 +657,7 @@ pub struct PendingAddress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunTerminal {
     Delivered,
+    Completed,
     Stopped,
     Failed,
 }
@@ -1059,7 +1069,7 @@ fn apply_event(
                 if let Some(terminal) = thread.terminal_runs.get(run_id).copied() {
                     if thread.pending_addresses.is_empty() {
                         thread.concluded_run = match terminal {
-                            RunTerminal::Delivered => None,
+                            RunTerminal::Delivered | RunTerminal::Completed => None,
                             RunTerminal::Stopped => Some(ConcludedRun {
                                 run_id: run_id.clone(),
                                 outcome: RunConclusion::Stopped,
@@ -1110,6 +1120,20 @@ fn apply_event(
                             run_id: run_id.clone(),
                             outcome: RunConclusion::Failed,
                         });
+                }
+            }
+        }
+        EventKind::AddressCompleted { run_id } => {
+            if let Some(thread) = threads.get_mut(thread_id) {
+                thread.record_run_terminal(run_id, RunTerminal::Completed);
+                if let Some(position) = thread
+                    .pending_addresses
+                    .iter()
+                    .position(|address| address.run_id == *run_id)
+                {
+                    activity = true;
+                    thread.pending_addresses.remove(position);
+                    thread.project_primary_address();
                 }
             }
         }
@@ -1589,6 +1613,9 @@ mod conformance_tests {
                 run_id: "run-1".to_string(),
             },
             EventKind::AddressFailed {
+                run_id: "run-1".to_string(),
+            },
+            EventKind::AddressCompleted {
                 run_id: "run-1".to_string(),
             },
         ] {
@@ -2707,6 +2734,31 @@ mod fold_tests {
     }
 
     // --- address run conclusion without delivery: stop/fail (issue #1381) --------
+
+    /// P5: the completion can sort ahead of its own Address when the two writers' clocks skew.
+    #[test]
+    fn a_completed_run_clears_its_marker_without_a_note_in_either_fold_order() {
+        for completed_at in [0, 2] {
+            let state = fold([
+                create("c1", None, "alice", 0, "why here?"),
+                address("a1", "c1", "you", 1, "run-1"),
+                CommentEvent {
+                    schema_version: SCHEMA_VERSION,
+                    id: "d1".to_string(),
+                    parent_id: Some("c1".to_string()),
+                    author: APP_AUTHOR.to_string(),
+                    timestamp: completed_at,
+                    kind: EventKind::AddressCompleted {
+                        run_id: "run-1".to_string(),
+                    },
+                },
+            ]);
+            let thread = &state.threads["c1"];
+            assert!(thread.pending_addresses.is_empty());
+            assert!(thread.pending_run.is_none());
+            assert!(thread.concluded_run.is_none());
+        }
+    }
 
     #[test]
     fn a_stopped_run_clears_the_pending_marker_and_records_the_stopped_note() {

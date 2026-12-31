@@ -27,10 +27,13 @@ import {
   startAddressRun,
   startRun,
   stopRun,
+  type AdmittedCommentRun,
+  type LandedWork,
   type RunStatus,
   type StartRunResult,
 } from "./agentActivity";
 import { AgentWorkingCard } from "./AgentWorkingCard";
+import { reviewTarget, type ReviewTarget } from "./landedWork";
 import { batchChangeSetCardFor } from "./batchChangeSetCard";
 import { ChangeSetCard } from "./ChangeSetCard";
 import { ChatMessageCard } from "./ChatMessageCard";
@@ -54,7 +57,12 @@ import {
 } from "./permission";
 import { ProjectGroundingCard } from "./ProjectGroundingCard";
 import { TimelineHostAction } from "./TimelineHostAction";
-import { activeDocumentOutboundDisclosure, NO_OPEN_DOCUMENTS_READER, type OpenDocumentsSnapshot } from "./referenceData";
+import {
+  activeDocumentOutboundDisclosure,
+  NO_OPEN_DOCUMENTS_READER,
+  withOutboundContext,
+  type OpenDocumentsSnapshot,
+} from "./referenceData";
 import {
   createAgentWorkingCard,
   createChatMessageCard,
@@ -100,6 +108,7 @@ function foldRunStatus(prev: TimelineCard[], status: AgentRunCardStatus, timesta
       phase: status.phase,
       activity: status.activity,
       elapsedSecs: status.elapsedSecs,
+      landed: status.landed,
     };
   }
   if (!isBackendRunStatus(status)) return next;
@@ -118,15 +127,43 @@ function appendContinuityNotice(cards: TimelineCard[], status: RunStatus, timest
 
 /**
  * Which non-delivering conclusion, if any, `status` represents (issue #1381, ux-design.md §2's exit
- * table) — `null` for a phase this thread-clearing wiring has nothing to do about: still running,
- * or a clean completion, which the existing address/`link_changes`/defense-reply IPC calls already
- * conclude on their own (a `Completed` run only means the agent's *turn* ended cleanly; whether it
- * actually delivered anything for a given thread is that thread's own concern, not this run's).
+ * table) — `null` for a phase this panel writes nothing about: still running, or a clean
+ * completion, whose pending marks the backend clears itself before reporting it (#300).
  */
 function nonDeliveringConclusion(status: RunStatus): RunConclusionOutcome | null {
   if (status.phase.phase === "stopped") return "stopped";
   if (status.phase.phase === "failed") return "failed";
   return null;
+}
+
+function isHeldBy(thread: CommentThread, runId: string): boolean {
+  return thread.pending_run === runId || thread.pending_runs.some((pending) => pending.run_id === runId);
+}
+
+/** The threads `runId` still holds, per document: the active one from `threads`, and every other
+ * from the panel's retained comment cards. */
+function documentsHeldByRun(
+  runId: string,
+  { cards, threads, root, commentPath }: {
+    cards: TimelineCard[];
+    threads: CommentThread[];
+    root?: string;
+    commentPath?: string;
+  },
+): { root: string; path: string; threads: CommentThread[] }[] {
+  const documents: { root: string; path: string; threads: CommentThread[] }[] = [];
+  if (root && commentPath) {
+    const held = threads.filter((thread) => isHeldBy(thread, runId));
+    if (held.length > 0) documents.push({ root, path: commentPath, threads: held });
+  }
+  for (const card of cards) {
+    if (card.kind !== "comment" || !isHeldBy(card.thread, runId)) continue;
+    if (card.root === root && card.path === commentPath) continue;
+    const document = documents.find((candidate) => candidate.root === card.root && candidate.path === card.path);
+    if (document) document.threads.push(card.thread);
+    else documents.push({ root: card.root, path: card.path, threads: [card.thread] });
+  }
+  return documents;
 }
 
 /** The final run-card facts D15 may persist. A live/queued card is intentionally session-only:
@@ -337,7 +374,19 @@ function acknowledgeQueuedRun(
   ];
 }
 
-function acknowledgeAddressRun(prev: TimelineCard[], run: StartRunResult, timestamp?: string): TimelineCard[] {
+/** Raises the admitted run's card if no push has yet, and gives it J13's line either way: a fast
+ * run's activity push can create its card before the admission answers. */
+function acknowledgeAddressRun(prev: TimelineCard[], run: AdmittedCommentRun, timestamp?: string): TimelineCard[] {
+  return attachOutboundContext(ensureAddressRunCard(prev, run, timestamp), run.id, run.outboundContext);
+}
+
+function attachOutboundContext(cards: TimelineCard[], runId: string, outboundContext?: string): TimelineCard[] {
+  if (!outboundContext) return cards;
+  return cards.map((card) =>
+    card.kind === "agent-working" && card.runId === runId ? { ...card, outboundContext } : card);
+}
+
+function ensureAddressRunCard(prev: TimelineCard[], run: StartRunResult, timestamp?: string): TimelineCard[] {
   if (prev.some((card) => card.kind === "agent-working" && card.runId === run.id)) return prev;
   if (run.queuedPosition !== null) return acknowledgeQueuedRun(prev, run, timestamp);
   return [...prev, createAgentWorkingCard({
@@ -471,6 +520,9 @@ export interface TimelinePanelProps {
    * tests) — an explicit empty envelope, never a missing one.
    */
   openDocuments?: () => OpenDocumentsSnapshot;
+  /** J13's standing composer line for the active document, or `null` when none applies. A value
+   * rather than a second use of `openDocuments`, because it must redraw as the author types. */
+  standingDisclosure?: string | null;
   /** The open document's comment threads, for J4's batch entry point on the header (P2b-3a). The
    * header renders `[Address all… ▾]` only when `root`/`commentPath` are also given and more than
    * one of these is open; a panel with no comment surface (e.g. FR-CHAT-1's pre-document
@@ -565,6 +617,8 @@ export interface TimelinePanelProps {
    * identical "no destination, no dead click" convention for its own `onFocusChange`.
    */
   onFocusQuote?: (anchor: Anchor) => void;
+  /** Opens a project file a stopped or failed run delivered into ([Review what landed], J7). */
+  onOpenDocument?: (path: string) => void;
   /** Opens a comment's recorded passage in its owning document. */
   onFocusCommentAnchor?: (root: string, path: string, anchor: Anchor) => void;
   /** Opens a passage in the currently active UUID-owned untitled document. */
@@ -638,6 +692,7 @@ interface RenderCardOptions {
   batchAccounting?: { outcome: BatchAddressOutcome; batchNumber: number; conclusion?: "cancelled" };
   onCommentRunLink: TimelinePanelProps["onCommentRunLink"];
   onStopRun: (runId: string) => void;
+  onReviewLanded: (landed: LandedWork[]) => void;
   permissionState: PermissionState | null;
   onPermissionDecision: (runId: string, requestId: string, decision: PermissionDecision) => Promise<void>;
   permissionRunId: string | null;
@@ -696,7 +751,7 @@ interface RenderCardOptions {
    * exist for does not apply to it.
    */
   onAddressRunFailed: (root: string, error: unknown) => void;
-  onAddressRunStarted: (root: string, run: StartRunResult) => void;
+  onAddressRunStarted: (root: string, run: AdmittedCommentRun) => void;
   /** Every run this panel currently holds a *queued* card for — what tells ux-design.md §2's rung 1
    * apart from its rung 2 on a comment card (issue #2228). Derived from `cards` rather than polled:
    * the queued phase is already modelled there (`ClientRunPhase`, written from `start_run`'s
@@ -722,6 +777,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
   const {
     batchAccounting,
     onStopRun,
+    onReviewLanded,
     initialCollapsed,
     onCollapsedChange,
     onChangeSetDecide,
@@ -837,6 +893,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
           card={card}
           batchAccounting={batchAccounting}
           onStop={onStopRun}
+          onReviewLanded={onReviewLanded}
           permissionState={permissionState}
           onPermissionDecision={onPermissionDecision}
           focusPermissionRequest={
@@ -949,7 +1006,9 @@ export function TimelinePanel({
   reversedChangeIds,
   triageTarget,
   incomingQuote,
+  standingDisclosure,
   onFocusQuote,
+  onOpenDocument,
   onFocusCommentAnchor,
   onFocusPathlessCommentAnchor,
   onFocusCommentChange,
@@ -976,6 +1035,9 @@ export function TimelinePanel({
   const [activeFacetId, setActiveFacetId] = useState<string>(ALL_FACET_ID);
   const [scrollRequest, setScrollRequest] = useState<VirtualListScrollRequest | undefined>(undefined);
   const [threads, setThreads] = useState<CommentThread[]>(commentThreads ?? []);
+  // Counts every write of newer thread data into this panel, so that a re-read can tell its answer
+  // may be older than what is shown (#300).
+  const threadWritesRef = useRef(0);
   const [batchOutcomes, setBatchOutcomes] = useState<{
     root: string;
     path: string;
@@ -1090,6 +1152,10 @@ export function TimelinePanel({
   const persistedContinuityNoticeIds = useRef(
     new Set(initialCards.filter(isContinuityNoticeCard).map((card) => card.id)),
   );
+  // Runs given J13's line at admission whose stored snapshot does not hold it yet. A run can end,
+  // and be persisted, before its admission answers; it is then appended again, and rehydrate keeps
+  // the later snapshot.
+  const unpersistedLineRunIds = useRef(new Set<string>());
 
   const filteredCards = useMemo(() => filterCardsByFacet(cards, activeFacetId), [cards, activeFacetId]);
 
@@ -1212,7 +1278,46 @@ export function TimelinePanel({
     }
   }, []);
 
+  // [Review what landed] (J7): the delivered card to bring into view, held until the stream has it.
+  // A comment's card arrives only once its document has been opened.
+  const [landedReveal, setLandedReveal] = useState<
+    Extract<ReviewTarget, { kind: "change-set" | "thread" }> | null
+  >(null);
+  const reviewLandedContext = useRef({ cards, onOpenDocument });
+  reviewLandedContext.current = { cards, onOpenDocument };
+  const handleReviewLanded = useCallback((landed: LandedWork[]) => {
+    const { cards, onOpenDocument } = reviewLandedContext.current;
+    const target = reviewTarget(landed, (changeSetId) =>
+      cards.some((card) => card.kind === "change-set" && card.changeSetId === changeSetId));
+    if (target?.kind === "document") onOpenDocument?.(target.path);
+    else if (target?.kind === "thread") onOpenDocument?.(target.doc);
+    setLandedReveal(target?.kind === "document" ? null : target);
+  }, []);
+
+  useEffect(() => {
+    if (!landedReveal) return;
+    const delivered = (card: TimelineCard) => landedReveal.kind === "change-set"
+      ? card.kind === "change-set" && card.changeSetId === landedReveal.changeSetId
+      : card.kind === "comment" && card.thread.id === landedReveal.threadId;
+    const target = cards.find(delivered);
+    if (!target) return;
+    const facetId =
+      filterCardsByFacet([target], activeFacetId).length > 0 ? activeFacetId : ALL_FACET_ID;
+    if (facetId !== activeFacetId) {
+      setActiveFacetId(facetId);
+      onCommentModeChange?.(false);
+      setNewInFacet(undefined);
+    }
+    setScrollRequest({
+      index: filterCardsByFacet(cards, facetId).findIndex(delivered),
+      reveal: "top-with-clearance",
+      topClearance: 6,
+    });
+    setLandedReveal(null);
+  }, [landedReveal, cards, activeFacetId, onCommentModeChange]);
+
   const handleFacetSelect = (facetId: string) => {
+    setLandedReveal(null);
     setActiveFacetId(facetId);
     onCommentModeChange?.(facetId === "comments");
     // Every facet change dismisses a pending `N new in <Facet> →` affordance (P2b-1c, UXR-Q2's
@@ -1287,6 +1392,7 @@ export function TimelinePanel({
   // survive the owner's next re-render — the owner passing the same array is not new information.
   useEffect(() => {
     if (!commentThreads) return;
+    threadWritesRef.current += 1;
     setThreads(commentThreads);
     // The second writer of this state, and it needs the same mutation-time ref write as
     // `handleThreadsChange` for the same reason: a conclusion racing this re-seed would otherwise
@@ -1328,6 +1434,7 @@ export function TimelinePanel({
   // own docs for why that matters beyond this one panel instance).
   const handleThreadsChange = useCallback(
     (updated: CommentThread[], deletedId?: string) => {
+      threadWritesRef.current += 1;
       const current = commentContextRef.current;
       if (current.documentKey !== documentKey) {
         // A card can answer after the panel has moved to another document. The list then only
@@ -1363,6 +1470,7 @@ export function TimelinePanel({
   // document, which is what keeps the card's state panel-owned across the unmount/remount cycle
   // virtualization puts every off-window row through.
   const handleInactiveThreadsChange = useCallback((card: CommentCardData, updated: CommentThread[]) => {
+    threadWritesRef.current += 1;
     setCards((prev) => foldCommentThreads(
       prev,
       updated,
@@ -1492,7 +1600,8 @@ export function TimelinePanel({
     },
     [now],
   );
-  const handleAddressRunStarted = useCallback((_root: string, run: StartRunResult) => {
+  const handleAddressRunStarted = useCallback((_root: string, run: AdmittedCommentRun) => {
+    if (run.outboundContext) unpersistedLineRunIds.current.add(run.id);
     if (batchAdmissionPending.current) {
       batchAdmissionPending.current.knownOtherRunIds.add(run.id);
       setSeparateAdmissionRevision((revision) => revision + 1);
@@ -1592,11 +1701,12 @@ export function TimelinePanel({
   useEffect(() => {
     if (!root) return;
     for (const card of cards) {
-      if (!isTerminalAgentWorkingCard(card) || persistedTerminalRunIds.current.has(card.runId)) {
-        continue;
-      }
+      if (!isTerminalAgentWorkingCard(card)) continue;
+      const owesLine = card.outboundContext !== undefined && unpersistedLineRunIds.current.has(card.runId);
+      if (persistedTerminalRunIds.current.has(card.runId) && !owesLine) continue;
       if (batchAdmissionPending.current && !batchAdmissionPending.current.knownOtherRunIds.has(card.runId)) continue;
       persistedTerminalRunIds.current.add(card.runId);
+      unpersistedLineRunIds.current.delete(card.runId);
       void appendTranscriptEvent(root, card).catch(() => {});
     }
     // `root` changes remount this panel; the ref is therefore scoped to exactly one project open.
@@ -1649,6 +1759,17 @@ export function TimelinePanel({
     { cards, threads, root, commentPath, author, commentNow, handleThreadsChange, documentKey };
   const concludingLostAddressRunIds = useRef(new Set<string>());
 
+  const showLatestThreads = useCallback((documentRoot: string, path: string, latest: CommentThread[]) => {
+    const activeContext = commentContextRef.current;
+    if (activeContext.root === documentRoot && activeContext.commentPath === path) {
+      activeContext.handleThreadsChange(latest);
+    } else {
+      setCards((prev) =>
+        foldCommentThreads(prev, latest, documentRoot, { kind: "path", path }, { mint: false }),
+      );
+    }
+  }, []);
+
   // A decision made in one document changes a thread held by another, whose card may be inactive.
   // Every document with a card here is re-read, the active one included: it can stop being active
   // while the owner's own re-read is still in flight.
@@ -1662,6 +1783,7 @@ export function TimelinePanel({
     for (const path of paths) {
       void loadCommentThreads(currentRoot, path).then((latest) => {
         if (cancelled) return;
+        threadWritesRef.current += 1;
         setCards((prev) =>
           foldCommentThreads(prev, latest, currentRoot, { kind: "path", path }, { mint: false }));
       }).catch(() => {});
@@ -1715,30 +1837,8 @@ export function TimelinePanel({
       // *each other* (no await separates `handleAddressAll`'s cancel check from its call), so for
       // them this is defence against a repeat arrival rather than against that pair interleaving.
       if (concludingLostAddressRunIds.current.has(runId)) return;
-      const {
-        cards: currentCards,
-        threads: currentThreads,
-        root: currentRoot,
-        commentPath: currentPath,
-        author: currentAuthor,
-        commentNow: currentCommentNow,
-      } = commentContextRef.current;
-      const targetDocuments: { root: string; path: string; threads: CommentThread[] }[] = [];
-      const targetsRun = (thread: CommentThread) =>
-        thread.pending_run === runId || thread.pending_runs.some((pending) => pending.run_id === runId);
-      if (currentRoot && currentPath) {
-        const targets = currentThreads.filter(targetsRun);
-        if (targets.length > 0) {
-          targetDocuments.push({ root: currentRoot, path: currentPath, threads: targets });
-        }
-      }
-      for (const card of currentCards) {
-        if (card.kind !== "comment" || !targetsRun(card.thread)) continue;
-        if (card.root === currentRoot && card.path === currentPath) continue;
-        const document = targetDocuments.find(({ root, path }) => root === card.root && path === card.path);
-        if (document) document.threads.push(card.thread);
-        else targetDocuments.push({ root: card.root, path: card.path, threads: [card.thread] });
-      }
+      const { author: currentAuthor, commentNow: currentCommentNow } = commentContextRef.current;
+      const targetDocuments = documentsHeldByRun(runId, commentContextRef.current);
       if (targetDocuments.length === 0) return;
       concludingLostAddressRunIds.current.add(runId);
       // Sequenced, not `Promise.all` — every target in a document shares one run id (a batch address)
@@ -1762,15 +1862,7 @@ export function TimelinePanel({
               outcome,
             );
           }
-          if (!latest) continue;
-          const activeContext = commentContextRef.current;
-          if (activeContext.root === document.root && activeContext.commentPath === document.path) {
-            activeContext.handleThreadsChange(latest);
-          } else {
-            setCards((prev) =>
-              foldCommentThreads(prev, latest, document.root, { kind: "path", path: document.path }, { mint: false }),
-            );
-          }
+          if (latest) showLatestThreads(document.root, document.path, latest);
         }
       })().catch(() => {
         // Releasing the guard is what lets a retry happen at all — but only the `RunStatus` entry
@@ -1783,20 +1875,55 @@ export function TimelinePanel({
         concludingLostAddressRunIds.current.delete(runId);
       });
     },
-    [],
+    [showLatestThreads],
+  );
+
+  // A completed run's marks are already cleared on disk (#300), so the panel only re-reads. An
+  // answer overtaken by another write is read again, so it cannot undo that write on screen. The
+  // guard is released once nothing is held any more, so an admission response that arrives late
+  // and restores the old mark is re-read too. It stays set if the mark survived the re-read, which
+  // would otherwise re-read forever.
+  const rereadingCompletedRunIds = useRef(new Set<string>());
+  const rereadThreadsAfterCompletion = useCallback(
+    (runId: string) => {
+      if (rereadingCompletedRunIds.current.has(runId)) return;
+      const heldDocuments = documentsHeldByRun(runId, commentContextRef.current);
+      if (heldDocuments.length === 0) return;
+      rereadingCompletedRunIds.current.add(runId);
+      void (async () => {
+        let stillHeld = false;
+        for (const document of heldDocuments) {
+          let writesBefore: number;
+          let latest: CommentThread[];
+          do {
+            writesBefore = threadWritesRef.current;
+            latest = await loadCommentThreads(document.root, document.path);
+          } while (writesBefore !== threadWritesRef.current);
+          stillHeld ||= latest.some((thread) => isHeldBy(thread, runId));
+          showLatestThreads(document.root, document.path, latest);
+        }
+        if (!stillHeld) rereadingCompletedRunIds.current.delete(runId);
+      })().catch(() => {
+        rereadingCompletedRunIds.current.delete(runId);
+      });
+    },
+    [showLatestThreads],
   );
 
   /** The `RunStatus` entry point — the run reported its own terminal phase. Called from the
-   * production activity subscription below; it reads the exit-table outcome off the phase and
-   * delegates. Identity stays stable — its only dependency is a `[]`-memoized callback — which is
-   * what that subscribe-once effect requires. */
+   * production activity subscription below; it re-reads after a completion, and otherwise reads the
+   * exit-table outcome off the phase and delegates. Identity stays stable — its dependencies never
+   * change identity — which is what that subscribe-once effect requires. */
   const concludeLostAddressRuns = useCallback(
     (status: RunStatus) => {
+      if (status.phase.phase === "completed" || status.phase.phase === "recovered") {
+        rereadThreadsAfterCompletion(status.id);
+        return;
+      }
       const outcome = nonDeliveringConclusion(status);
-      if (!outcome) return;
-      concludeAddressRunsFor(status.id, outcome);
+      if (outcome) concludeAddressRunsFor(status.id, outcome);
     },
-    [concludeAddressRunsFor],
+    [concludeAddressRunsFor, rereadThreadsAfterCompletion],
   );
 
   // A D23 run may reach a terminal phase before the Address-with-AI response has persisted its
@@ -1883,6 +2010,7 @@ export function TimelinePanel({
       renderCard(card, {
         batchAccounting: card.kind === "agent-working" ? batchAccountingByRun.get(card.runId) : undefined,
         onStopRun: handleStopRun,
+        onReviewLanded: handleReviewLanded,
         permissionState,
         onPermissionDecision: handlePermissionDecision,
         permissionRunId,
@@ -1932,6 +2060,7 @@ export function TimelinePanel({
       }),
     [
       handleStopRun,
+      handleReviewLanded,
       batchAccountingByRun,
       permissionState,
       handlePermissionDecision,
@@ -2003,8 +2132,17 @@ export function TimelinePanel({
     fresh.filter(isTerminalAgentWorkingCard).forEach((card) => {
       persistedTerminalRunIds.current.add(card.runId);
     });
-    setCards((prev) => mergeTimelineCards(prev, fresh, "after"));
+    // A run card already raised by an activity push wins the merge, so its line is carried over.
+    const owedLines = fresh.filter((card): card is AgentWorkingCardData =>
+      card.kind === "agent-working" && card.outboundContext !== undefined);
+    owedLines.forEach((card) => unpersistedLineRunIds.current.add(card.runId));
+    setCards((prev) => owedLines.reduce(
+      (next, card) => attachOutboundContext(next, card.runId, card.outboundContext),
+      mergeTimelineCards(prev, fresh, "after"),
+    ));
     fresh.forEach((card) => {
+      // A live or queued run is session-only; the effect above persists its terminal snapshot.
+      if (card.kind === "agent-working" && !isTerminalAgentWorkingCard(card)) return;
       if (root && card.kind !== "project-grounding") void appendTranscriptEvent(root, card).catch(() => {});
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `root` changes remount the panel
@@ -2020,10 +2158,17 @@ export function TimelinePanel({
 
   // @anchor:timeline-panel-handle-submit
   const handleSubmit = (text: string, quote: QuotedExcerpt | null) => {
+    setLandedReveal(null);
+    // Read once, at the submit, so the card's J13 line and the turn it describes come from the same
+    // snapshot. A run queued behind an active one (FR-AGENT-7) therefore still names what the user
+    // was looking at when they pressed Send. Without a `root` nothing runs, so nothing is carried.
+    const submittedDocuments = root ? openDocuments() : null;
+    const outboundContext = submittedDocuments && activeDocumentOutboundDisclosure(submittedDocuments);
     const card = createChatMessageCard("user", text, {
       id: createId?.(),
       timestamp: now?.(),
       quote: quote ?? undefined,
+      outboundContext: outboundContext ?? undefined,
     });
     setCards((prev) => [...prev, card]);
     // UXR-Q2 (ux-design §4 "Scroll motion", §1 Principle 2's *auto-scrolls* verb: "the user's own
@@ -2075,13 +2220,11 @@ export function TimelinePanel({
     // only `CommandError::InvalidArguments`, a blank prompt neither `MessageInput` nor this module
     // ever actually sends) is never silently swallowed (FR-X-5, UX Principle 7) — it renders
     // through the identical honest terminal-state path a spawn/queue failure already does.
-    if (root) {
+    if (root && submittedDocuments) {
       void startRun(root, text, operationTargets ?? [], {
         // FR-CHAT-4 (ambient) and FR-CHAT-3 (the quote) both ride this turn; `startRun` composes
-        // them onto the prompt in that order — see `referenceData.ts`. Read *here*, at the submit,
-        // so a run queued behind an active one (FR-AGENT-7) still names what the user was looking
-        // at when they pressed Send rather than what happens to be open at dequeue.
-        openDocuments: openDocuments(),
+        // them onto the prompt in that order — see `referenceData.ts`.
+        openDocuments: submittedDocuments,
         quote,
       })
         .then((result) => {
@@ -2153,12 +2296,8 @@ export function TimelinePanel({
         // result so the user can cancel it immediately.
         const admittedRun = result.run;
         if (admittedRun) {
-          const outboundContext = activeDocumentOutboundDisclosure(submittedDocuments);
-          setCards((prev) => acknowledgeAddressRun(prev, admittedRun, now?.()).map((card) =>
-            card.kind === "agent-working" && card.runId === admittedRun.id
-              ? { ...card, ...(outboundContext ? { outboundContext } : {}) }
-              : card,
-          ));
+          const acknowledged = withOutboundContext(admittedRun, submittedDocuments);
+          setCards((prev) => acknowledgeAddressRun(prev, acknowledged, now?.()));
           onBatchRunAccepted?.(admittedRun.id);
           if (cancelledRunIdsRef.current.has(admittedRun.id)) {
             concludeAddressRunsFor(admittedRun.id, "stopped");
@@ -2289,7 +2428,8 @@ export function TimelinePanel({
         />
       )}
       <MessageComposer containerRef={composerRef} incomingQuote={incomingQuote} onSubmit={handleSubmit}
-        dictationActive={!collapsed || workshopMode} dictationIdentity={commentPath} />
+        dictationActive={!collapsed || workshopMode} dictationIdentity={commentPath}
+        standingDisclosure={standingDisclosure} />
     </section>
   );
 }

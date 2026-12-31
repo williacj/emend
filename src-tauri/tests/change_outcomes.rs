@@ -4,14 +4,16 @@
 use emend_lib::agent::project::ProjectObservers;
 use emend_lib::agent::state::McpContext;
 use emend_lib::commands::adoption::{
-    land_adoption_deciding_on, prepare_adoption_on, AdoptionCoordinator,
+    land_adoption_keeping_records_on, prepare_adoption_on, AdoptionCoordinator,
 };
-use emend_lib::commands::changes::{parse_changes, standing_changes, DocRef};
+use emend_lib::commands::changes::{
+    parse_changes, standing_changes, BufferChanges, ChangePosition, DocRef,
+};
 use emend_lib::commands::document::{
-    save_document_as_deciding_on, save_document_deciding_on, CommandError,
+    save_document_as_keeping_records_on, save_document_keeping_records_on, CommandError,
 };
 use emend_lib::commands::project::{new_session, open_project_on};
-use emend_lib::store::changes::{BufferChange, BufferDecisions, MarkerSpan, Outcome};
+use emend_lib::store::changes::Outcome;
 use emend_lib::store::comments::LinkedChangeDecision::{self, Accept, Reject};
 use emend_lib::store::service::SidecarStore;
 use serde_json::{json, Value};
@@ -88,22 +90,43 @@ fn pending_ids(dir: &TempDir) -> Vec<String> {
         .collect()
 }
 
-fn buffer(held: &[(&String, Option<LinkedChangeDecision>)]) -> BufferDecisions {
-    held.iter()
-        .map(|(id, decision)| ((*id).clone(), BufferChange::from(*decision)))
-        .collect()
+/// A position that names no marker, so the record is followed through the text alone.
+fn nowhere(id: &str) -> ChangePosition {
+    ChangePosition {
+        id: id.to_string(),
+        from: 0,
+        to: 0,
+    }
 }
 
-fn save(dir: &TempDir, content: &str, decisions: &BufferDecisions) -> Result<String, CommandError> {
+fn decide(held: &mut BufferChanges, id: &str, decision: LinkedChangeDecision) {
+    held.decided.push(id.to_string());
+    if decision == Reject {
+        held.rejected.push(id.to_string());
+    }
+}
+
+fn buffer(held: &[(&String, Option<LinkedChangeDecision>)]) -> BufferChanges {
+    let mut changes = BufferChanges::default();
+    for (id, decision) in held {
+        match decision {
+            Some(decision) => decide(&mut changes, id, *decision),
+            None => changes.live.push(nowhere(id)),
+        }
+    }
+    changes
+}
+
+fn save(dir: &TempDir, content: &str, held: &BufferChanges) -> Result<String, CommandError> {
     let root = dir.path().to_string_lossy().into_owned();
-    save_document_deciding_on(
+    save_document_keeping_records_on(
         &new_session(),
         root,
         DOC.to_string(),
         content.to_string(),
         true,
         None,
-        decisions,
+        Some(held.clone()),
     )
 }
 
@@ -209,7 +232,7 @@ fn identical_changes_moved_by_a_save_keep_their_identities_after_reopening() {
             let (dir, content, ids) = twins();
             let other = 1 - decided;
             let drifted = format!("A new first line.\n{content}");
-            save(&dir, &drifted, &BufferDecisions::new()).unwrap();
+            save(&dir, &drifted, &BufferChanges::default()).unwrap();
             let held = reopened_ids(&dir, &drifted);
             assert_eq!(held, ids);
 
@@ -285,7 +308,7 @@ fn identical_changes_keep_their_identities_across_an_undo_that_moves_them() {
         save(&dir, &format!("A new first line.\n{accepted}"), &held).unwrap();
 
         let undone = format!("A new first line.\n{content}");
-        save(&dir, &undone, &buffer(&[(&ids[0], None), (&ids[1], None)])).unwrap();
+        save(&dir, &undone, &pending_at_markers(&undone, &ids)).unwrap();
 
         assert_eq!(reopened_ids(&dir, &undone), ids);
     }
@@ -305,7 +328,7 @@ fn an_undone_decision_is_listed_again_once_saved_and_can_be_decided_the_other_wa
     assert_eq!(pending_ids(&dir), [ids[1].clone()]);
 
     let undone = format!("A new first line.\n{content}");
-    save(&dir, &undone, &buffer(&[(&ids[0], None), (&ids[1], None)])).unwrap();
+    save(&dir, &undone, &pending_at_markers(&undone, &ids)).unwrap();
     assert_eq!(pending(&dir).len(), 2);
     assert_eq!(stored(&dir, DOC, &ids[0]), Some(None));
 
@@ -331,7 +354,12 @@ fn a_later_save_that_does_not_know_a_decision_keeps_it() {
     )
     .unwrap();
 
-    save(&dir, &format!("More.\n{accepted}"), &BufferDecisions::new()).unwrap();
+    save(
+        &dir,
+        &format!("More.\n{accepted}"),
+        &BufferChanges::default(),
+    )
+    .unwrap();
 
     assert_eq!(pending_ids(&dir), [ids[1].clone()]);
     assert_eq!(stored(&dir, DOC, &ids[0]), Some(Some(Outcome::Accepted)));
@@ -387,13 +415,13 @@ fn an_untitled_buffers_first_save_as_records_its_decisions() {
     )
     .unwrap();
 
-    land_adoption_deciding_on(
+    land_adoption_keeping_records_on(
         &coordinator,
         &new_session(),
         root,
         "a1".into(),
         saved,
-        &buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)]),
+        Some(buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)])),
     )
     .unwrap();
 
@@ -408,14 +436,14 @@ fn save_as_records_decisions_on_the_history_at_its_new_path() {
     let session = new_session();
     open_project_on(&session, root.clone(), ProjectObservers::default()).unwrap();
 
-    save_document_as_deciding_on(
+    save_document_as_keeping_records_on(
         &session,
         root,
         DOC.to_string(),
         "renamed.md".to_string(),
         content.replacen(MARKER, "dog", 1),
         true,
-        &buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)]),
+        Some(buffer(&[(&ids[0], Some(Accept)), (&ids[1], None)])),
     )
     .unwrap();
 
@@ -429,19 +457,29 @@ fn save_as_records_decisions_on_the_history_at_its_new_path() {
 }
 
 /// What an editor holds for the pending changes `ids` of `content`, given in document order: where
-/// each one's marker is, in UTF-16 units.
-fn pending_at_markers(content: &str, ids: &[String]) -> BufferDecisions {
+/// each one's first inner segment is, in UTF-16 units.
+fn pending_at_markers(content: &str, ids: &[String]) -> BufferChanges {
+    use textops::critic::MarkupKind;
     let units = |byte: usize| content[..byte].encode_utf16().count();
-    ids.iter()
+    let live = ids
+        .iter()
         .zip(textops::critic::parse(content))
         .map(|(id, markup)| {
-            let span = MarkerSpan {
-                from: units(markup.full.start),
-                to: units(markup.full.end),
+            let inner = match markup.kind {
+                MarkupKind::Insertion { text } | MarkupKind::Deletion { text } => text,
+                MarkupKind::Substitution { old, .. } => old,
             };
-            (id.clone(), BufferChange::Pending(Some(span)))
+            ChangePosition {
+                id: id.clone(),
+                from: units(inner.start),
+                to: units(inner.end),
+            }
         })
-        .collect()
+        .collect();
+    BufferChanges {
+        live,
+        ..Default::default()
+    }
 }
 
 /// Two insertions retyped within their markers so that the first ends up with the text the second
@@ -465,7 +503,7 @@ fn changes_retyped_into_each_others_text_keep_their_identities_after_reopening()
         let resolved = retyped.replacen(marker, text, 1);
         let other = 1 - decided;
         let mut buffered = pending_at_markers(&resolved, std::slice::from_ref(&held[other]));
-        buffered.insert(held[decided].clone(), BufferChange::Decided(decision));
+        decide(&mut buffered, &held[decided], decision);
         save(&dir, &resolved, &buffered).unwrap();
 
         assert_eq!(pending_ids(&dir), [ids[other].clone()]);
@@ -494,7 +532,7 @@ fn changes_that_change_places_without_changing_the_bytes_keep_their_identities()
         };
         let resolved = content.replacen("{++red++}", text, 1);
         let mut buffered = pending_at_markers(&resolved, std::slice::from_ref(&held[1]));
-        buffered.insert(held[0].clone(), BufferChange::Decided(decision));
+        decide(&mut buffered, &held[0], decision);
         save(&dir, &resolved, &buffered).unwrap();
 
         assert_eq!(pending_ids(&dir), [ids[0].clone()]);
@@ -508,11 +546,7 @@ fn changes_that_change_places_without_changing_the_bytes_keep_their_identities()
 fn a_change_whose_tracked_position_holds_no_marker_is_still_followed_by_its_text() {
     let (dir, content, ids) = twins();
     let moved = format!("A new first line.\n{content}");
-    let nowhere = MarkerSpan { from: 0, to: 0 };
-    let buffered: BufferDecisions = ids
-        .iter()
-        .map(|id| (id.clone(), BufferChange::Pending(Some(nowhere))))
-        .collect();
+    let buffered = buffer(&[(&ids[0], None), (&ids[1], None)]);
 
     save(&dir, &moved, &buffered).unwrap();
 

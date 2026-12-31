@@ -48,7 +48,17 @@ export interface RunStatus {
   phase: RunPhase;
   activity: ActivityLine[];
   elapsedSecs: number;
+  /** What a stopped or failed run left in the project; absent when that is nothing. */
+  landed?: LandedWork[];
 }
+
+/** Mirrors Rust `agent::delivery::LandedWork` — one thing a run is known to have left behind. */
+export type LandedWork =
+  | { kind: "changes"; doc: string; changeSetId: string; count: number }
+  | { kind: "comment"; doc: string; threadId: string }
+  | { kind: "reply"; doc: string | null; threadId: string }
+  | { kind: "document"; path: string }
+  | { kind: "file"; path: string };
 
 export interface RunQueueState {
   active: RunStatus | null;
@@ -153,6 +163,10 @@ export interface StartRunResult {
   id: string;
   queuedPosition: number | null;
 }
+
+/** An admitted comment run as its starter reports it to the Timeline: the backend's
+ * acknowledgement, plus J13's line for the documents captured at submit (`withOutboundContext`). */
+export type AdmittedCommentRun = StartRunResult & { outboundContext?: string };
 
 /** One atomic Address admission: the thread reservation and run queue acceptance share the
  * backend's comment write lane (FR-CMT-10). `progress` is J4's batch accounting, including the

@@ -6,6 +6,7 @@ pub mod activity;
 pub mod birth;
 pub mod claude;
 pub mod delivery;
+pub mod failure;
 pub mod mcp;
 pub mod project;
 pub mod providers;

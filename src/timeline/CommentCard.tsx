@@ -17,8 +17,13 @@ import {
   withdrawComment,
 } from "../comments/ipc";
 import type { Anchor, CommentDocumentOwner, CommentThread, LinkedChangeDecision } from "../comments/types";
-import { startAddressRun, type StartRunResult } from "./agentActivity";
-import { activeDocumentContentSent, NO_OPEN_DOCUMENTS_READER, type OpenDocumentsSnapshot } from "./referenceData";
+import { startAddressRun, type AdmittedCommentRun, type StartRunResult } from "./agentActivity";
+import {
+  activeDocumentContentSent,
+  NO_OPEN_DOCUMENTS_READER,
+  withOutboundContext,
+  type OpenDocumentsSnapshot,
+} from "./referenceData";
 import type { CommentCard as CommentCardData } from "./types";
 
 export interface CommentCardProps {
@@ -53,7 +58,7 @@ export interface CommentCardProps {
    * omitted in a standalone/no-owner caller, matching every other optional prop here, where the
    * worst case is the silence that shipped before — never a false pending claim. */
   onAddressRunFailed?: (root: string, error: unknown) => void;
-  onAddressRunStarted?: (root: string, run: StartRunResult) => void;
+  onAddressRunStarted?: (root: string, run: AdmittedCommentRun) => void;
   /** Reports only an admitted run for this card, with the fact read from its submit-time envelope. */
   onRunLink?: (link: import("../comments/types").CommentRunLink) => void;
   /** Supplied by the collapsed column for its one shown run link. */
@@ -202,7 +207,7 @@ export function CommentCard({
       setAdmittingRun(false);
     }
     if (admittedRun) {
-      onAddressRunStarted?.(card.root, admittedRun);
+      onAddressRunStarted?.(card.root, withOutboundContext(admittedRun, submittedDocuments));
       onRunLink?.({ runId: admittedRun.id, sentText: activeDocumentContentSent(submittedDocuments) });
     }
     applyUpdated(updated);

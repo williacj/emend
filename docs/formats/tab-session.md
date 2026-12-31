@@ -17,7 +17,8 @@ session is per-machine UI state: which files *this* window had open, and
 in-flight edits nobody has chosen to save yet. It is excluded from
 commit/sync via the committed `.emend/.gitignore` (TD-12, amended 2026-07-16
 to generalize from lock files to this explicit list), maintained by
-`store::gitignore::ensure_pattern` before the very first session write.
+`store::gitignore::ensure_pattern`, which puts the rule back before any session
+write where it is missing or a later line cancels it.
 
 ## Writer authority and receipts
 
@@ -95,6 +96,7 @@ One JSON object, whole-file-rewritten on every save (`store::atomic::write_json`
 | `unsaved_content_omitted` | boolean (optional; default `false`) | `true` when the writer received unsaved content but omitted it because its UTF-8 byte length exceeded the 2 MiB per-tab cap. The fact can coexist with later retained current text and must remain recorded across a D27 conversion. It distinguishes a deliberate cap outcome from `unsaved_content: null`'s ordinary clean-tab meaning. On a recovery document it drives J2's standing over-cap state. |
 | `loss_notice_collapsed` | boolean (optional; default `false`) | The author's presentation choice for an over-cap recovery document: `true` shows the persistent one-line statement and Details control instead of the full explanation. It is meaningful only when `recovered_from` is non-null and `unsaved_content_omitted` is true; impossible combinations normalize to `false`. |
 | `unsaved_decisions` | array of `UnsavedDecision` (optional; absent when empty) | Comment-linked changes whose decision in the tab's buffer had not been saved (FR-CMT-7). Each has `change_id`, `saved` (what the thread held when the buffer last matched disk) and `now` (what the buffer holds), the last two `"accept"`, `"reject"` or `null` for undecided. Throwing a restored buffer away records `saved` back on the thread. Kept when `unsaved_content` is omitted over cap: that buffer is already lost, so `saved` is recorded when the tab loads. |
+| `unsaved_attribution` | `UnsavedAttribution` (optional) | Who made the changes in the tab's buffer (FR-ED-4): `digest`, a string naming the text the positions were taken from (its UTF-16 length and a 32-bit FNV-1a hash); `changes`, an array of `UnsavedChange`; `decided`, the ids of the changes the buffer accepted or rejected; and `rejected` (optional; absent when empty), those of `decided` that were rejected, the rest having been accepted. It is written for a clean tab too, because a buffer typed back to the saved text can attribute that text differently from the records. It applies only where the restored buffer's text matches `digest`; otherwise, as when a clean tab's file changed while Emend was closed, the records alone attribute it. Where it applies it is complete, even with both arrays empty: a marker that `changes` does not list restores unrecorded, and a later save releases the `decided` records from their markers. Absent where the buffer could not say, or has no change, decision or change marker to speak of. Each `UnsavedChange` has `id` (the change record's), `from` and `to` (the UTF-16 span of the marker's first inner segment, in the content with lines joined by LF), `group` (a label shared by changes decided together, or `null`), `author`, and `note` (or `null`). The record in `.emend/changes/` names the saved text, so without this a change edited since the last save would restore unattributed, and a marker typed like a decided one would take its record. |
 
 ### Why `recovered_from` is a field and not a spelling
 
@@ -152,7 +154,7 @@ it. A missing ordinal is assigned without parsing the opaque identity and is per
 checkpoint; a present ordinal survives unchanged. Unknown fields remain tolerated in the downgrade direction.
 
 `doc_id` follows the same additive rule: it is optional and defaults to absent, so a version-1 file
-written before it existed still restores, keeping every tab and buffer. So does `unsaved_decisions`.
+written before it existed still restores, keeping every tab and buffer. So do `unsaved_decisions` and `unsaved_attribution`.
 
 ## The per-tab unsaved-content cap
 

@@ -705,20 +705,25 @@ describe("editor/EditorShell — ref.decideChanges(): the ids-in seam for a call
       return saveDocumentMock.mock.lastCall?.[5];
     };
 
-    const marker = { from: 6, to: 18 };
-    expect(await decisionsSaved()).toEqual({ "chg-7": marker });
+    const pending = { live: [{ id: "chg-7", from: 9, to: 15 }], decided: [] };
+    const accepted = { live: [], decided: ["chg-7"] };
+    expect(await decisionsSaved()).toEqual(pending);
     act(() => { ref.current?.decideChanges(["chg-7"], "accept"); });
-    expect(await decisionsSaved()).toEqual({ "chg-7": "accept" });
+    expect(await decisionsSaved()).toEqual(accepted);
     act(() => { undo(view); });
-    expect(await decisionsSaved()).toEqual({ "chg-7": marker });
+    expect(await decisionsSaved()).toEqual(pending);
     act(() => { redo(view); });
-    expect(await decisionsSaved()).toEqual({ "chg-7": "accept" });
+    expect(await decisionsSaved()).toEqual(accepted);
     act(() => { undo(view); });
     act(() => { ref.current?.decideChanges(["chg-7"], "reject"); });
-    expect(await decisionsSaved()).toEqual({ "chg-7": "reject" });
+    expect(await decisionsSaved()).toEqual({ ...accepted, rejected: ["chg-7"] });
+    // A redo names no decision, and repeats the rejection it replays.
+    act(() => { undo(view); });
+    act(() => { redo(view); });
+    expect(await decisionsSaved()).toEqual({ ...accepted, rejected: ["chg-7"] });
   });
 
-  it("sends each pending change's marker through retyping, in the saved text's offsets (FR-AGENT-9)", async () => {
+  it("sends each pending change's place through retyping, with lines joined by LF (FR-AGENT-9)", async () => {
     const content = "Intro\r\n{++red++} {++blue++}\r\n";
     openDocumentMock.mockResolvedValueOnce({ content, revision: "blake3:abc" });
     // The parse reports offsets in the editor's text, where a line break is one unit.
@@ -742,8 +747,11 @@ describe("editor/EditorShell — ref.decideChanges(): the ids-in seam for a call
     const sent = saveDocumentMock.mock.lastCall!;
     expect(sent[2]).toBe("Intro\r\na {++blue++} {++green++}\r\n");
     expect(sent[5]).toEqual({
-      "chg-1": { from: 9, to: 19 },
-      "chg-2": { from: 20, to: 31 },
+      live: [
+        { id: "chg-1", from: 11, to: 15 },
+        { id: "chg-2", from: 22, to: 27 },
+      ],
+      decided: [],
     });
   });
 
@@ -759,13 +767,15 @@ describe("editor/EditorShell — ref.decideChanges(): the ids-in seam for a call
     const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
     const positionSaved = async () => {
       await act(async () => { await ref.current!.save(); });
-      return saveDocumentMock.mock.lastCall?.[5]?.["chg-7"];
+      return saveDocumentMock.mock.lastCall?.[5]?.live[0];
     };
 
     act(() => { view.dispatch({ changes: { from: 2, to: 20 }, userEvent: "delete.cut" }); });
-    expect(await positionSaved()).toBeNull();
+    const cut = await positionSaved();
+    // Still pending, with an empty span that names no marker.
+    expect(cut).toEqual({ id: "chg-7", from: 2, to: 2 });
     act(() => { undo(view); });
-    expect(await positionSaved()).toEqual({ from: 6, to: 18 });
+    expect(await positionSaved()).toEqual({ id: "chg-7", from: 9, to: 15 });
   });
 
   it("sends no decision made over text a Reload threw away unsaved (FR-AGENT-9)", async () => {
@@ -1330,6 +1340,32 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
       render(<EditorShell root="/project" path="a.md" externalChangePollMs={POLL_MS} />);
 
       await waitFor(() => expect(screen.getByText("This file changed outside the editor")).toBeTruthy());
+    });
+
+    it("takes a read answered after a later save as stale, and keeps saving", async () => {
+      let answer!: (payload: { content: string; revision: string }) => void;
+      openDocumentMock.mockResolvedValueOnce({ content: "# Hi\n", revision: "r1" }); // initial load
+      openDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; })); // poll
+      saveDocumentMock.mockResolvedValue("r2");
+      const ref = createRef<EditorShellHandle>();
+      const { container } = render(
+        <EditorShell ref={ref} root="/project" path="a.md" externalChangePollMs={POLL_MS} />,
+      );
+      await waitFor(() => expect(openDocumentMock).toHaveBeenCalledTimes(2));
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: "one" } }));
+      await act(async () => {
+        await ref.current!.save();
+      });
+
+      await act(async () => answer({ content: "# Hi\n", revision: "r1" }));
+
+      expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " two" } }));
+      await act(async () => {
+        await ref.current!.save();
+      });
+      expect(saveDocumentMock).toHaveBeenLastCalledWith("/project", "a.md", "# Hi\none two", true, "r2");
     });
 
     it("does not let a later edit autosave over disk while the external-change choice is undecided (#1599)", async () => {
@@ -4155,6 +4191,8 @@ describe("editor/EditorShell — agent delivery lands in the open buffer (#346, 
       expect(container.querySelector(".cm-redlineInsert")).toBeInTheDocument();
       expect(saveDocumentMock).toHaveBeenCalledWith(
         "/project", "a.md", DELIVERED, true, "rev-delivered",
+        // The save also says where the reloaded buffer holds the delivery's changes (#327).
+        { live: parsed(DELIVERED).map(() => expect.anything()), decided: [] },
       );
     });
 

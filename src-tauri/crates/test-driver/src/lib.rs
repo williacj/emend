@@ -19,8 +19,8 @@ use emend_lib::agent::run_queue::{NoopEmitter, RunQueue, RunQueueState, RunReque
 use emend_lib::agent::session::{AgentSession, SessionError};
 use emend_lib::agent::state::McpContext;
 use emend_lib::commands::adoption::{
-    cancel_adoption_on, commit_adoption_on, land_adoption_deciding_on, mint_untitled_doc_id_on,
-    prepare_adoption_on, reconcile_adoptions_on, AdoptionCoordinator,
+    cancel_adoption_on, commit_adoption_on, land_adoption_keeping_records_on,
+    mint_untitled_doc_id_on, prepare_adoption_on, reconcile_adoptions_on, AdoptionCoordinator,
 };
 use emend_lib::commands::agent::{
     create_document_direct_observing, propose_changes_direct_observing, spawn_claude_run,
@@ -28,17 +28,18 @@ use emend_lib::commands::agent::{
     DOCUMENT_BIRTH_EVENT,
 };
 use emend_lib::commands::changes::{
-    parse_changes, parse_changes_by_id, reconcile_change_decisions, standing_changes, DocRef,
+    parse_changes, parse_changes_by_id, reconcile_change_decisions, standing_changes,
+    BufferChanges, DocRef,
 };
 use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
 use emend_lib::commands::diagnostics::{report_render_failure_on, RenderFailureDiagnosticInput};
 use emend_lib::commands::document::{
     capture_anchor, open_document_on, recreate_missing_document_capability_on,
-    recreate_missing_document_on, resolve_anchor, save_document_as_deciding_on,
-    save_document_deciding_on, AnchorPosition, CommandError,
+    recreate_missing_document_on, resolve_anchor, save_document_as_keeping_records_on,
+    save_document_keeping_records_on, AnchorPosition, CommandError,
 };
 use emend_lib::commands::project::{
-    close_project_on, current_project_on, new_session, open_project_on,
+    close_project_on, current_project_on, list_recent_projects_on, new_session, open_project_on,
     project_path_is_enumerable_on, refresh_project_files_on, PROJECT_FILES_EVENT,
     PROJECT_ROUTING_EVENT,
 };
@@ -51,12 +52,12 @@ use emend_lib::commands::tabs::{
     TabSessionCoordinator,
 };
 use emend_lib::commands::transcript::CommandError as TranscriptCommandError;
-use emend_lib::instances::{ProjectRouteOutcome, RouteFailure};
+use emend_lib::instances::{Clock, ProjectRouteOutcome, RouteFailure, SystemClock};
 use emend_lib::project_files::{
     ProjectFilesError, ProjectFilesObserver, ProjectFilesRefreshNotice, ProjectFilesSnapshot,
 };
-use emend_lib::store::changes::BufferDecisions;
 use emend_lib::store::comments::{LinkedChangeDecision, RunConclusion};
+use emend_lib::store::recent_projects;
 use emend_lib::store::settings::{
     self as settings_store, Settings, SettingsObserver, SettingsPatch, SettingsService,
 };
@@ -86,8 +87,7 @@ struct SaveArgs {
     #[serde(default = "normalize_on_by_default")]
     normalize_line_endings: bool,
     base_revision: Option<String>,
-    #[serde(default)]
-    change_decisions: BufferDecisions,
+    changes: Option<BufferChanges>,
 }
 
 fn normalize_on_by_default() -> bool {
@@ -103,8 +103,7 @@ struct SaveAsArgs {
     content: String,
     #[serde(default = "normalize_on_by_default")]
     normalize_line_endings: bool,
-    #[serde(default)]
-    change_decisions: BufferDecisions,
+    changes: Option<BufferChanges>,
 }
 
 #[derive(Deserialize)]
@@ -211,8 +210,7 @@ struct LandAdoptionArgs {
     root: String,
     adoption_id: String,
     content: String,
-    #[serde(default)]
-    change_decisions: BufferDecisions,
+    changes: Option<BufferChanges>,
 }
 
 #[derive(Deserialize)]
@@ -1619,6 +1617,7 @@ pub fn serve(listener: TcpListener) {
         queue,
         session,
         production_voice_transport_factory(),
+        production_provider_detector(),
     );
 }
 
@@ -1638,15 +1637,24 @@ pub fn serve(listener: TcpListener) {
 /// injecting a fake `Spawn`.
 ///
 /// The HTTP driver remains request/response (§3.7): run progress is read from `/run_state`, while
-/// production backend notices are long-polled from the cursor-backed `/events` log. Event waits are
-/// the sole route dispatched off the serial command lane, so they cannot stall an ordinary command.
+/// production backend notices are long-polled from the cursor-backed `/events` log. The slow routes
+/// — event waits, voice model download and provider detection — are dispatched off the serial command
+/// lane, so they cannot stall an ordinary command.
 pub fn serve_with_queue(listener: TcpListener, queue: RunQueue) {
     serve_with_queue_in(
         listener,
         queue,
         new_session(),
         production_voice_transport_factory(),
+        production_provider_detector(),
     );
+}
+
+/// Seam for `/detect_providers`: a detection held open proves the driver keeps serving meanwhile.
+type ProviderDetector = Arc<dyn Fn() -> Vec<ProviderStatusPayload> + Send + Sync>;
+
+fn production_provider_detector() -> ProviderDetector {
+    Arc::new(detect_provider_payloads)
 }
 
 /// Test-only transport seam for the real HTTP command route. A held fake stream proves the
@@ -1680,7 +1688,13 @@ pub fn serve_with_queue_and_voice_transport(
     queue: RunQueue,
     transport: VoiceTransportFactory,
 ) {
-    serve_with_queue_in(listener, queue, new_session(), transport);
+    serve_with_queue_in(
+        listener,
+        queue,
+        new_session(),
+        transport,
+        production_provider_detector(),
+    );
 }
 
 /// Every piece of server-lifetime state a connection may need, bundled behind one reference so
@@ -1696,6 +1710,7 @@ struct DriverState {
     settings: Arc<SettingsService>,
     voice: Arc<ProductionVoiceRuntime>,
     voice_transport: VoiceTransportFactory,
+    providers: ProviderDetector,
     reconciled: Arc<comments::ReconciledDocs>,
     data_dir: std::path::PathBuf,
     tab_sessions: Arc<TabSessionCoordinator>,
@@ -1710,6 +1725,7 @@ fn serve_with_queue_in(
     queue: RunQueue,
     session: SharedOpenProject,
     voice_transport: VoiceTransportFactory,
+    providers: ProviderDetector,
 ) {
     // Server-lifetime like `queue`, for the same reason: one project runs per app instance, so one
     // armed-fault cell is all a script can meaningfully address (it is consumed by the next batch
@@ -1743,6 +1759,7 @@ fn serve_with_queue_in(
         settings,
         voice: Arc::new(production_runtime(data_dir.path())),
         voice_transport,
+        providers,
         reconciled,
         data_dir: data_dir.path().to_path_buf(),
         tab_sessions,
@@ -1806,9 +1823,10 @@ fn handle(
             });
             return;
         }
-        Ok((_, path, body)) if path == "/download_voice_model" => {
-            // The response still completes when the command does, but this request cannot occupy
-            // the serial accept lane: Cancel and status must be callable during a slow stream.
+        Ok((_, path, body)) if path == "/download_voice_model" || path == "/detect_providers" => {
+            // The response still completes when the command does, but these requests cannot occupy
+            // the serial accept lane: Cancel and status must be callable during a slow stream, and
+            // the desktop command already runs provider detection off the main thread.
             let state = Arc::clone(state);
             std::thread::spawn(move || {
                 let (status, body) = dispatch(&path, &body, &state);
@@ -2074,6 +2092,7 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                         },
                     ) {
                         Ok(()) => {
+                            recent_projects::remember(data_dir, &canonical, SystemClock.now_ms());
                             events.project_opened(&canonical);
                             observer.activate();
                             ProjectRouteOutcome::AdoptedHere { root: root.clone() }
@@ -2118,6 +2137,8 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         "/current_project" => run(body, |_: NoArgs| {
             Ok::<_, String>(current_project_on(session))
         }),
+        // No home folder here, so the fixture's locations are shown in full.
+        "/list_recent_projects" => run(body, |_: NoArgs| list_recent_projects_on(data_dir, None)),
         "/refresh_project_files" => run(body, |_: NoArgs| refresh_project_files_on(session)),
         "/events" => run(body, |a: EventsArgs| Ok::<_, String>(events.poll(a))),
         "/request_open_document" => run(body, |_: NoArgs| {
@@ -2162,25 +2183,25 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
             Ok::<Option<AnchorPosition>, CommandError>(resolve_anchor(a.content, a.anchor))
         }),
         "/save_document" => run(body, |a: SaveArgs| {
-            save_document_deciding_on(
+            save_document_keeping_records_on(
                 session,
                 a.root,
                 a.path,
                 a.content,
                 a.normalize_line_endings,
                 a.base_revision,
-                &a.change_decisions,
+                a.changes,
             )
         }),
         "/save_document_as" => run(body, |a: SaveAsArgs| {
-            save_document_as_deciding_on(
+            save_document_as_keeping_records_on(
                 session,
                 a.root,
                 a.from_path,
                 a.to_path,
                 a.content,
                 a.normalize_line_endings,
-                &a.change_decisions,
+                a.changes,
             )
         }),
         "/begin_tab_session" => run(body, |a: BeginTabSessionArgs| {
@@ -2224,13 +2245,13 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
             )
         }),
         "/land_adoption" => run(body, |a: LandAdoptionArgs| {
-            land_adoption_deciding_on(
+            land_adoption_keeping_records_on(
                 adoptions,
                 session,
                 a.root,
                 a.adoption_id,
                 a.content,
-                &a.change_decisions,
+                a.changes,
             )
         }),
         "/commit_adoption" => run(body, |a: CommitAdoptionArgs| {
@@ -2311,8 +2332,8 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         }),
         "/detect_providers" => run(body, |_: NoArgs| {
             // Calls the sync helper (not the async `#[tauri::command]`) — the driver has no Tauri
-            // async runtime and already runs off the main thread, so the offload isn't needed here.
-            Ok::<Vec<ProviderStatusPayload>, CommandError>(detect_provider_payloads())
+            // async runtime; `handle` gives this request its own thread instead.
+            Ok::<Vec<ProviderStatusPayload>, CommandError>((state.providers)())
         }),
         // `commands::agent::start_run`/`stop_run`/`run_state` all take a Tauri `State<RunQueue>`
         // extractor this driver has no runtime to produce — `start_run_on` is the extractor-free
@@ -2913,6 +2934,56 @@ mod head_of_line_tests {
         }
     }
 
+    /// Provider detection searches `PATH` and may run a provider CLI, which a loaded host makes
+    /// slow. The desktop command runs it off the main thread; here it must not hold the lane that
+    /// the teardown's `close_project` waits on.
+    #[test]
+    fn a_slow_provider_detection_does_not_hold_a_later_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+        let address = listener.local_addr().expect("read the bound port");
+        let (entered, detecting) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let detector: ProviderDetector = Arc::new(move || {
+            entered.send(()).expect("report the detection");
+            released
+                .lock()
+                .expect("wait for release")
+                .recv()
+                .expect("be released");
+            Vec::new()
+        });
+        std::thread::spawn(move || {
+            serve_with_queue_in(
+                listener,
+                RunQueue::new(|_: &RunRequest| -> Result<AgentSession, SessionError> {
+                    unreachable!("no run is started")
+                }),
+                new_session(),
+                production_voice_transport_factory(),
+                detector,
+            )
+        });
+
+        let mut slow = TcpStream::connect(address).expect("open the detection connection");
+        slow.write_all(b"POST /detect_providers HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
+            .expect("request detection");
+        detecting.recv().expect("detection starts");
+
+        let mut client = TcpStream::connect(address).expect("open a later connection");
+        client
+            .set_read_timeout(Some(REQUEST_START_TIMEOUT))
+            .expect("bound this client's own wait");
+        let response = request(&mut client, "/close_project");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+        release.send(()).expect("release the detection");
+        let mut detected = String::new();
+        slow.read_to_string(&mut detected)
+            .expect("read the detection");
+        assert!(detected.starts_with("HTTP/1.1 200"), "{detected}");
+    }
+
     /// The silent connection is answered too, and with the status that says what happened to it —
     /// a timed-out read is not a malformed request.
     #[test]
@@ -3009,7 +3080,7 @@ mod guarded_spawn_tests {
             "an allowed spawn must not still carry the guard's own refusal: {message}"
         );
         assert!(
-            message.contains("no project is open"),
+            message.contains("No project is open."),
             "expected spawn_claude_run's own bound_server refusal, got: {message}"
         );
     }

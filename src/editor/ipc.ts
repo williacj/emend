@@ -6,7 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { callBackend } from "../backend";
 import type { Anchor } from "../comments/types";
 import type { ProjectFilesError, ProjectFilesSnapshot } from "../stores/project";
-import type { ParsedChange } from "./trackedChanges";
+import type { BufferChanges, ParsedChange } from "./trackedChanges";
 import {
   createPersistentWriterId,
   createSessionPersistence,
@@ -119,7 +119,7 @@ export async function saveDocument(
   content: string,
   normalizeLineEndings: boolean,
   baseRevision: string | null,
-  changeDecisions?: ChangeDecisions,
+  changes?: BufferChanges,
 ): Promise<string> {
   return callBackend<string>("save_document", {
     root,
@@ -127,17 +127,9 @@ export async function saveDocument(
     content,
     normalizeLineEndings,
     baseRevision,
-    ...(changeDecisions && { changeDecisions }),
+    ...(changes ? { changes } : {}),
   });
 }
-
-/** What a buffer holds for each recorded tracked change: the author's decision, or, while it is
- * undecided there, where its marker is in the saved content (`null` when the buffer cannot say).
- * Mirrors the backend's `BufferDecisions`; a save records it (FR-AGENT-9). */
-export type ChangeDecisions = Record<
-  string,
-  "accept" | "reject" | { from: number; to: number } | null
->;
 
 /**
  * Writes `content` to `toPath` and carries the document's history (comments, change records, D21
@@ -156,7 +148,7 @@ export async function saveDocumentAs(
   toPath: string,
   content: string,
   normalizeLineEndings: boolean,
-  changeDecisions?: ChangeDecisions,
+  changes?: BufferChanges,
 ): Promise<string> {
   return callBackend<string>("save_document_as", {
     root,
@@ -164,7 +156,7 @@ export async function saveDocumentAs(
     toPath,
     content,
     normalizeLineEndings,
-    ...(changeDecisions && { changeDecisions }),
+    ...(changes ? { changes } : {}),
   });
 }
 
