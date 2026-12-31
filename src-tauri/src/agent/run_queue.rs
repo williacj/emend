@@ -270,8 +270,11 @@ pub trait RunObserver: Send + Sync {
     fn observe(&self, run_id: &str, event: &Value);
     fn end_run(&self, run_id: &str);
     /// The run finished normally. Called after `end_run` and before the terminal status is
-    /// published, so anything recorded here is durable by the time a consumer sees completion.
-    fn run_completed(&self, _run_id: &str) {}
+    /// published, so anything recorded here is written by the time a consumer sees completion.
+    /// An error turns the run's terminal phase into `Failed`, carrying its message.
+    fn run_completed(&self, _run_id: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Revokes pending permission before the child kill can race a decision.
     fn stop_requested(&self, _run_id: &str) {}
 
@@ -858,12 +861,15 @@ fn drain_and_advance(
     } else {
         RunPhase::Completed { reply }
     };
-    if matches!(
-        phase,
-        RunPhase::Completed { .. } | RunPhase::Recovered { .. }
-    ) {
-        observer.run_completed(&id);
-    }
+    let phase = match phase {
+        RunPhase::Completed { .. } | RunPhase::Recovered { .. } => {
+            match observer.run_completed(&id) {
+                Ok(()) => phase,
+                Err(message) => RunPhase::Failed { message },
+            }
+        }
+        _ => phase,
+    };
 
     let mut inner = lock(&queue_inner);
     let is_still_active = matches!(&inner.active, Some(active) if active.id == id);

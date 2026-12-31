@@ -559,12 +559,16 @@ impl RunObserver for OpenProjectRunObserver {
         }
     }
 
-    fn run_completed(&self, run_id: &str) {
+    fn run_completed(&self, run_id: &str) -> Result<(), String> {
+        let mut outcome = Ok(());
         self.with_watchdog(|watchdog| {
-            if let Err(error) = watchdog.conclude_completed_run(run_id) {
-                eprintln!("Emend could not conclude a completed run on its comments: {error}");
-            }
+            outcome = watchdog.conclude_completed_run(run_id).map_err(|error| {
+                format!(
+                    "The run finished, but Emend could not record that on its comments: {error}"
+                )
+            });
         });
+        outcome
     }
 
     fn delivery_landed(&self, run_id: &str) -> bool {

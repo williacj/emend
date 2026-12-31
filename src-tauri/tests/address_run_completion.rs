@@ -291,3 +291,51 @@ fn a_run_still_going_when_the_app_closed_shows_the_failed_note_after_a_restart()
     project.queue.stop(&run);
     project.phase_of(&run);
 }
+
+/// A real append failure at the completion write: the app's own log for the document cannot be
+/// opened for writing, while the user's log still can.
+#[test]
+fn a_completion_that_cannot_be_recorded_reports_the_run_failed_and_its_threads_are_recoverable() {
+    let project = Project::open();
+    let first = project.comment("Tighten this.");
+    let second = project.comment("And this.");
+    let app_log = std::fs::read_dir(project.dir.path().join(".emend/comments"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("emend.jsonl");
+    // Read-only: the document still folds, and the append is refused.
+    std::fs::write(&app_log, "").unwrap();
+    let writable = std::fs::metadata(&app_log).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&app_log, read_only).unwrap();
+
+    let run = project.address(&[&first, &second], 2);
+
+    let phase = project.phase_of(&run);
+    let RunPhase::Failed { message } = phase else {
+        panic!("expected a failed run, got {phase:?}");
+    };
+    assert!(message.contains("could not record"), "{message}");
+
+    // Recovery: the timeline concludes a failed run's threads, which frees them.
+    std::fs::set_permissions(&app_log, writable).unwrap();
+    for thread in [&first, &second] {
+        conclude_address_run(
+            project.root(),
+            "doc.md".into(),
+            thread.clone(),
+            "you".into(),
+            3,
+            run.clone(),
+            RunConclusion::Failed,
+        )
+        .unwrap();
+    }
+    let again = project.address(&[&first, &second], 4);
+    project.assert_completed(&again);
+    assert_settled(&project.threads_after_restart());
+}
