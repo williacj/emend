@@ -280,17 +280,16 @@ pub fn supersede_session_draft_on(
     written: String,
 ) -> Result<(), CommandError> {
     let canonical = canonical_project_root(&root)?;
-    let session = crate::store::tab_session::load(&canonical)?;
-    let held = session
+    let (session, write_id) = crate::store::tab_session::load_with_write_id(&canonical)?;
+    let holds_draft = session
         .tabs
         .iter()
-        .find(|tab| tab.path == path)
-        .and_then(|tab| tab.unsaved_content.as_deref());
-    if let Some(draft) = held {
+        .any(|tab| tab.path == path && tab.unsaved_content.is_some());
+    if holds_draft {
         superseded_drafts::record(
             &superseded_path(&coordinator.app_local_data_dir, &canonical),
+            write_id.as_deref(),
             &path,
-            draft,
             &written,
         )?;
     }
@@ -313,27 +312,25 @@ fn drop_superseded_drafts(
     coordinator: &TabSessionCoordinator,
     canonical_root: &Path,
     mut snapshot: TabSessionSnapshotPayload,
-) -> TabSessionSnapshotPayload {
+) -> Result<TabSessionSnapshotPayload, CommandError> {
     let records = superseded_path(&coordinator.app_local_data_dir, canonical_root);
+    let (_, write_id) = crate::store::tab_session::load_with_write_id(canonical_root)?;
     for tab in &mut snapshot.session.tabs {
-        if tab.recovered_from.is_some() {
+        if tab.recovered_from.is_some() || tab.unsaved_content.is_none() {
             continue;
         }
-        let Some(draft) = tab.unsaved_content.as_deref() else {
-            continue;
-        };
         let on_disk = confine(canonical_root, &tab.path)
             .ok()
             .and_then(|file| fs::read_to_string(file).ok());
         if on_disk.is_some_and(|on_disk| {
-            superseded_drafts::is_superseded(&records, &tab.path, draft, &on_disk)
+            superseded_drafts::is_superseded(&records, write_id.as_deref(), &tab.path, &on_disk)
         }) {
             tab.unsaved_content = None;
             tab.unsaved_decisions = Vec::new();
             tab.unsaved_attribution = None;
         }
     }
-    snapshot
+    Ok(snapshot)
 }
 
 fn acquire_writer_lease(
@@ -417,11 +414,11 @@ pub fn begin_tab_session_on(
                 .expect("the writer remains present while its coordinator lock is held")
                 .attachment_id = attachment_id;
         }
-        return Ok(drop_superseded_drafts(coordinator, &canonical, snapshot));
+        return drop_superseded_drafts(coordinator, &canonical, snapshot);
     }
     let lease = acquire_writer_lease(&coordinator.app_local_data_dir, &canonical)?;
     let snapshot = load_snapshot(&canonical, &attachment_id)?;
-    let snapshot = drop_superseded_drafts(coordinator, &canonical, snapshot);
+    let snapshot = drop_superseded_drafts(coordinator, &canonical, snapshot)?;
     writers.insert(
         canonical,
         ActiveWriter {
@@ -494,11 +491,6 @@ pub fn save_tab_session_on(
         ));
     }
     crate::store::tab_session::save(&canonical, &materialized)?;
-    // The session is committed either way, so a record that cannot be removed does not fail it.
-    let _ = superseded_drafts::clear(&superseded_path(
-        &coordinator.app_local_data_dir,
-        &canonical,
-    ));
     let revision = session_revision(&materialized)?;
     Ok(TabSessionReceipt {
         revision,
@@ -920,6 +912,27 @@ mod tests {
         drafted.file_holds("second save\n");
         drafted.records(Some("old draft"));
 
+        drafted.file_holds("first save\n");
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+    }
+
+    #[test]
+    fn a_record_left_behind_suppresses_no_draft_committed_after_the_save() {
+        let drafted = DraftedProject::new();
+        drafted.supersede("first save\n");
+        drafted.supersede("second save\n");
+        drafted.file_holds("second save\n");
+        let records = superseded_path(
+            &drafted.coordinator.app_local_data_dir,
+            &fs::canonicalize(drafted.project.path()).unwrap(),
+        );
+        let record = fs::read(&records).unwrap();
+
+        drafted.records(Some("old draft"));
+        // The record as it stands where nothing could remove it.
+        fs::write(&records, record).unwrap();
+
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
         drafted.file_holds("first save\n");
         assert_eq!(drafted.restored().as_deref(), Some("old draft"));
     }

@@ -11,15 +11,15 @@ use textops::Revision;
 
 use crate::store::atomic;
 
-/// One tab's superseded draft, held as text revisions: the draft still in the session file, and
-/// each text a save then put in the document's file.
-#[derive(Debug, Serialize, Deserialize)]
-struct Superseded {
-    draft: String,
-    saved: BTreeSet<String>,
+/// The superseded drafts of one session write. A later write makes the whole record inert, since
+/// what that write holds is current, even where it repeats a superseded draft.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Records {
+    /// The session file's `write_id`: `None` for a file written without one.
+    write_id: Option<String>,
+    /// By tab path, each text a save then put in the document's file, as a text revision.
+    tabs: BTreeMap<String, BTreeSet<String>>,
 }
-
-type Records = BTreeMap<String, Superseded>;
 
 /// Line endings are ignored: a save may normalize the text it was given (TD-2).
 fn text_hash(text: &str) -> String {
@@ -36,44 +36,35 @@ fn load(file: &Path) -> Records {
         .unwrap_or_default()
 }
 
-fn store(file: &Path, records: &Records) -> io::Result<()> {
+/// Records that a save of `written` is about to supersede the draft that the session write
+/// `write_id` holds for `path`.
+pub fn record(file: &Path, write_id: Option<&str>, path: &str, written: &str) -> io::Result<()> {
+    let mut records = load(file);
+    if records.write_id.as_deref() != write_id {
+        records = Records {
+            write_id: write_id.map(str::to_string),
+            tabs: BTreeMap::new(),
+        };
+    }
+    records
+        .tabs
+        .entry(path.to_string())
+        .or_default()
+        .insert(text_hash(written));
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
-    atomic::write_json(file, records)
+    atomic::write_json(file, &records)
 }
 
-/// Records that a save of `written` is about to supersede `draft`, the session's draft for `path`.
-pub fn record(file: &Path, path: &str, draft: &str, written: &str) -> io::Result<()> {
-    let mut records = load(file);
-    let draft = text_hash(draft);
-    let entry = records
-        .entry(path.to_string())
-        .or_insert_with(|| Superseded {
-            draft: draft.clone(),
-            saved: BTreeSet::new(),
-        });
-    if entry.draft != draft {
-        entry.draft = draft;
-        entry.saved.clear();
-    }
-    entry.saved.insert(text_hash(written));
-    store(file, &records)
-}
-
-/// Whether `draft` is older than the save that left `on_disk` in the document's file. A file that
-/// holds anything else was not left by such a save, so the draft stays.
-pub fn is_superseded(file: &Path, path: &str, draft: &str, on_disk: &str) -> bool {
-    load(file).get(path).is_some_and(|entry| {
-        entry.draft == text_hash(draft) && entry.saved.contains(&text_hash(on_disk))
-    })
-}
-
-/// Drops every record, once a session write has succeeded. That write holds what each tab held
-/// when it was asked for, so a draft in it is current even where it repeats a superseded one.
-pub fn clear(file: &Path) -> io::Result<()> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+/// Whether the draft that the session write `write_id` holds for `path` is older than the save that
+/// left `on_disk` in the document's file. A file that holds anything else was not left by such a
+/// save, so the draft stays.
+pub fn is_superseded(file: &Path, write_id: Option<&str>, path: &str, on_disk: &str) -> bool {
+    let records = load(file);
+    records.write_id.as_deref() == write_id
+        && records
+            .tabs
+            .get(path)
+            .is_some_and(|saved| saved.contains(&text_hash(on_disk)))
 }
