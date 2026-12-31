@@ -7087,6 +7087,8 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     await expect(page.getByRole("tab", { name: /notes\.md/ })).toBeVisible();
     await expect(originalRow).toHaveAttribute("aria-current", "page");
     const editor = page.locator(".cm-content:visible");
+    // The tab opens before the document is read: removing the file then would fail the open.
+    await expect(editor).toContainText("Original disk bytes");
     project.removeFile();
     await rail.getByRole("button", { name: "Refresh project files" }).click();
     await expect(page.getByRole("button", { name: /Missing on disk: notes\.md/ })).toBeVisible();
@@ -7280,6 +7282,8 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     const rail = page.getByRole("complementary", { name: "Project files" });
     await rail.getByRole("treeitem", { name: "notes.md" }).click();
     await expect(page.getByRole("tab", { name: /notes\.md/ })).toBeVisible();
+    // The tab opens before the document is read: removing the file then would fail the open.
+    await expect(page.locator(".cm-content:visible")).toContainText("Reviewer boundary");
     project.removeFile();
     await rail.getByRole("button", { name: "Refresh project files" }).click();
 
