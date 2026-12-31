@@ -33,6 +33,7 @@
 //! An interrupted upgrade is finished by running it again: comment events the log already holds
 //! are not appended twice, and a legacy directory is read only while its `.v1-migrated` name is
 //! free. A sidecar whose name decodes to a path outside the project is left unread and reported.
+//! While a link stands where the upgrade would write, it writes nothing (FR-ED-1).
 //! The disk-facing pieces that don't depend on doc identity
 //! ([`read_v1_comments`]/[`read_v1_track_changes`], including the
 //! truncated/corrupt-JSON ugly case) remain usable standalone for a caller that
@@ -920,6 +921,7 @@ pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1Up
     let [comments_dir, changes_dir] =
         LEGACY_DIRS.map(|(old, migrated)| unmigrated_dir(repo_root, old, migrated));
     let mut store_failed = false;
+    let linked = sidecar_outputs_hold_a_link(&repo_root.join(".emend"));
 
     for stem in legacy_sidecar_stems([&comments_dir, &changes_dir])? {
         let sidecar_in = |dir: &Option<PathBuf>| {
@@ -932,7 +934,8 @@ pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1Up
         let changes_path = sidecar_in(&changes_dir);
 
         let path = decode_v1_sidecar_stem(&stem);
-        let registered = confine(repo_root, &path).ok().and_then(|document| {
+        let importable = confine(repo_root, &path).ok().filter(|_| !linked);
+        let registered = importable.and_then(|document| {
             let doc_id = store.get_or_mint_for_path(&path);
             store_failed |= doc_id.is_err();
             Some((document, doc_id.ok()?))
@@ -981,10 +984,33 @@ pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1Up
         summary.documents_migrated += 1;
     }
 
-    if !store_failed {
+    if !store_failed && !linked {
         mark_legacy_sidecars_migrated(repo_root)?;
     }
     Ok(summary)
+}
+
+/// Whether a write of the upgrade could follow a link out of Emend's own files, and so into a
+/// document. A project can bring links with it. What cannot be examined counts as one.
+fn sidecar_outputs_hold_a_link(emend: &Path) -> bool {
+    fn holds_a_link(path: &Path) -> io::Result<bool> {
+        let kind = path.symlink_metadata()?.file_type();
+        if kind.is_dir() {
+            for entry in fs::read_dir(path)? {
+                if holds_a_link(&entry?.path())? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(kind.is_symlink())
+    }
+    let absent_or = |found: io::Result<bool>| {
+        found.unwrap_or_else(|error| error.kind() != io::ErrorKind::NotFound)
+    };
+    absent_or(emend.symlink_metadata().map(|found| found.is_symlink()))
+        || ["docs.json.tmp", "comments", "changes"]
+            .iter()
+            .any(|output| absent_or(holds_a_link(&emend.join(output))))
 }
 
 /// Appends the events `doc_id`'s log does not already hold, so a run that follows an interrupted

@@ -305,6 +305,69 @@ fn reopening_a_v1_project_leaves_its_comment_logs_and_documents_byte_identical()
         fs::read(dir.path().join("notes.md")).unwrap(),
         document.as_bytes()
     );
+
+    #[cfg(unix)]
+    opening_leaves_a_document_that_a_sidecar_output_links_to(document);
+}
+
+/// A project can bring links with it, and a write through one of them would land in a document.
+#[cfg(unix)]
+fn opening_leaves_a_document_that_a_sidecar_output_links_to(document: &str) {
+    for output in [
+        "docs.json.tmp",
+        "changes/{id}.json.tmp",
+        "comments/{id}/user.jsonl",
+        "comments/{id}",
+        "comments",
+        ".emend",
+    ] {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "notes.md", document);
+        let comments = [comment("c1", document, "text", false)];
+        write_comments(dir.path(), "notes.md.json", &comments);
+        write_changes(
+            dir.path(),
+            "notes.md.json",
+            &[change("ins", "insertion", 25)],
+        );
+        // A second document, so the import also has an id to add to the map.
+        write_comments(dir.path(), "other.md.json", &comments);
+        // An id the project already holds names the files the import will write.
+        let id = SidecarStore::new(dir.path())
+            .get_or_mint_for_path("notes.md")
+            .unwrap();
+        // The link, what it leads to, and the file there that the import would write.
+        let emend = dir.path().join(".emend");
+        let name = output.replace("{id}", &id.to_string());
+        let (link, target, written) = match output {
+            "comments/{id}" => (emend.join(name), "book", "book/user.jsonl".to_string()),
+            "comments" => (emend.join(name), "book", format!("book/{id}/user.jsonl")),
+            ".emend" => (emend.clone(), "book", "book/docs.json.tmp".to_string()),
+            _ => (emend.join(name), "notes.md", "notes.md".to_string()),
+        };
+        if output == ".emend" {
+            fs::rename(&emend, dir.path().join(target)).unwrap();
+        }
+        if target != written {
+            write(dir.path(), &written, document);
+        }
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(dir.path().join(target), &link).unwrap();
+
+        open(dir.path());
+
+        for file in [written.as_str(), "notes.md"] {
+            assert_eq!(
+                fs::read(dir.path().join(file)).ok().as_deref(),
+                Some(document.as_bytes()),
+                "{output}: {file}"
+            );
+        }
+        assert!(
+            dir.path().join(".comments/notes.md.json").exists(),
+            "{output}: a refused import must be left for a later open"
+        );
+    }
 }
 
 #[test]
