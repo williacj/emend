@@ -19,6 +19,8 @@
 //! counts that did not land, so the card can say what was applied instead of implying the whole
 //! proposal was.
 
+use std::sync::{Arc, RwLock};
+
 use serde::Serialize;
 
 use crate::store::changes::ChangeType;
@@ -101,6 +103,34 @@ pub trait DeliveryObserver: Send + Sync {
     fn commented(&self, _notice: &CommentNotice) {}
 }
 
+/// One thing a run is known to have left in the project: what J7's `Completed` line counts. Mirrored
+/// in TS as `timeline/agentActivity.ts`'s `LandedWork`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum LandedWork {
+    /// Tracked changes written to `doc` as one change set.
+    Changes {
+        doc: String,
+        change_set_id: String,
+        count: usize,
+    },
+    /// A new comment thread.
+    Comment { doc: String, thread_id: String },
+    /// A reply on an existing thread.
+    Reply {
+        doc: Option<String>,
+        thread_id: String,
+    },
+    /// A file `create_document` wrote.
+    Document { path: String },
+    /// A project file the provider's own writing or editing tool wrote.
+    File { path: String },
+}
+
 /// The run-queue-facing fact that at least one tracked change or comment actually persisted.
 /// Unlike [`DeliveryObserver`], this carries no frontend payload and covers all three TD-1 delivery
 /// tools (`propose_changes`, `add_comments`, and `reply_to_comment`). The distinction is
@@ -114,4 +144,14 @@ pub trait DeliveryOutcomeObserver: Send + Sync {
     /// Called after `create_document` has written its file. Separate from [`landed`](Self::landed):
     /// a new document is no tracked change or comment, so it suppresses no reply (#1118).
     fn document_created(&self) {}
+
+    /// Records `work`, which has persisted, against the run whose call made it. `run_id` is `None`
+    /// for a call that names no run.
+    fn record(&self, _run_id: Option<&str>, _work: LandedWork) {}
+
+    /// A lock a delivery call holds shared from before it writes until it has recorded what it
+    /// wrote, so that the end of a run can wait for calls still in flight.
+    fn in_flight(&self) -> Option<Arc<RwLock<()>>> {
+        None
+    }
 }

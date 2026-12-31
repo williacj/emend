@@ -342,6 +342,22 @@ describe("stores/tabs — session persistence mapping", () => {
     });
   });
 
+  // A buffer typed back to the saved text reads as clean, yet can hold other attribution than the
+  // records do (#327).
+  it("toSessionPayload keeps a clean tab's attribution", () => {
+    const state = openTab(EMPTY_TABS, "a.md");
+    const attribution = { digest: "d", changes: [], decided: ["chg-1"] };
+
+    const payload = toSessionPayload(state, () => "saved", () => [], () => attribution);
+
+    expect(payload.tabs[0]).toEqual({
+      path: "a.md",
+      unsavedContent: null,
+      recoveredFrom: null,
+      unsavedAttribution: attribution,
+    });
+  });
+
   it("toSessionPayload persists an untitled recovery document's whole buffer and its origin", () => {
     const state: TabsState = {
       tabs: [{ path: "untitled:1:b.md", dirty: false, recoveredFrom: "b.md" }],

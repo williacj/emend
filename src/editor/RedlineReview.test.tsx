@@ -3,7 +3,7 @@
 // ABOUTME: click-any-redline and ◀ n/N ▶ nav both open the popover, and every entry point decides
 // ABOUTME: through the one path, advancing to the next pending change.
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { history } from "@codemirror/commands";
+import { history, undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
@@ -292,5 +292,106 @@ describe("editor/RedlineReview", () => {
     expect(clickBridge.current).not.toBeNull();
     unmount();
     expect(clickBridge.current).toBeNull();
+  });
+});
+
+describe("editor/RedlineReview — who made a change, and why (#327)", () => {
+  const doc = "A {++one ++}B {++two ++}C {++three ++}D";
+  const by = (change: ParsedChange, author: string, note?: string): ParsedChange => ({
+    ...change,
+    recorded: true,
+    author,
+    ...(note === undefined ? {} : { note }),
+  });
+  const changes = () => [
+    by(ins(doc, "chg-1", "one "), "agent", "tighter opening"),
+    by(ins(doc, "chg-2", "two "), "Priya"),
+    ins(doc, "snap-3", "three "),
+  ];
+
+  function click(mounted: ReturnType<typeof mount>, inner: string) {
+    act(() => mounted.clickBridge.current?.(mounted.view.state.doc.toString().indexOf(inner)));
+    mounted.bump();
+    return screen.getByRole("dialog");
+  }
+
+  const heading = () => within(screen.getByRole("dialog")).getByRole("heading").textContent;
+  const why = () => screen.getByRole("dialog").querySelector(".redline-popover__note")?.textContent;
+
+  it("names Agent as the author of an agent's change and shows its note, led by why:", () => {
+    const mounted = mount(doc, changes());
+    click(mounted, "one");
+    expect(heading()).toBe("⬒ Agent · insertion");
+    expect(why()).toBe('why: "tighter opening"');
+    expect(screen.getByRole("dialog", { name: "Agent · insertion: review change" })).toBeTruthy();
+  });
+
+  it("names a recorded person, and draws no why: row for a change with no note", () => {
+    const mounted = mount(doc, changes());
+    const dialog = click(mounted, "two");
+    expect(heading()).toBe("Priya · insertion");
+    expect(dialog.textContent).not.toContain("Agent");
+    expect(dialog.textContent).not.toContain("why:");
+    expect(dialog.querySelector(".redline-popover__note")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Priya · insertion: review change" })).toBeTruthy();
+  });
+
+  it("says no author recorded for a change with no stored record", () => {
+    const mounted = mount(doc, changes());
+    const dialog = click(mounted, "three");
+    expect(heading()).toBe("no author recorded · insertion");
+    expect(dialog.textContent).not.toContain("Agent");
+    expect(
+      screen.getByRole("dialog", { name: "no author recorded · insertion: review change" }),
+    ).toBeTruthy();
+  });
+
+  it("shows each change's own author and note through the previous and next buttons", () => {
+    const noted = [
+      by(ins(doc, "chg-1", "one "), "agent", "first"),
+      by(ins(doc, "chg-2", "two "), "agent", "second"),
+      by(ins(doc, "chg-3", "three "), "agent", "third"),
+    ];
+    const mounted = mount(doc, noted);
+    click(mounted, "one");
+    const seen = [why()];
+    for (const name of ["Next change", "Next change", "Previous change"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      mounted.bump();
+      seen.push(why());
+      expect(heading()).toBe("⬒ Agent · insertion");
+    }
+    expect(seen).toEqual(['why: "first"', 'why: "second"', 'why: "third"', 'why: "second"']);
+  });
+
+  it("changes no byte of the document when clicking changes to read them", () => {
+    const mounted = mount(doc, changes());
+    for (const inner of ["one", "two", "three"]) click(mounted, inner);
+    expect(mounted.view.state.doc.toString()).toBe(doc);
+  });
+
+  it("shows the same author and note after accepting or rejecting and then undoing", () => {
+    const mounted = mount(doc, changes());
+    for (const name of ["✓ Accept", "✗ Reject"]) {
+      click(mounted, "one");
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name }));
+      expect(mounted.view.state.doc.toString()).not.toBe(doc);
+      act(() => void undo(mounted.view));
+      mounted.bump();
+      expect(mounted.view.state.doc.toString()).toBe(doc);
+      click(mounted, "one");
+      expect(heading()).toBe("⬒ Agent · insertion");
+      expect(why()).toBe('why: "tighter opening"');
+    }
+  });
+
+  it("keeps author and note after the user edits inside the change", () => {
+    const mounted = mount(doc, changes());
+    const at = doc.indexOf("one") + 1;
+    act(() => mounted.view.dispatch({ changes: { from: at, insert: "zz" } }));
+    mounted.bump();
+    click(mounted, "ozzne");
+    expect(heading()).toBe("⬒ Agent · insertion");
+    expect(why()).toBe('why: "tighter opening"');
   });
 });

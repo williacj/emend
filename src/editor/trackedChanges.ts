@@ -17,6 +17,8 @@ import {
 import { Decoration, type DecorationSet, EditorView, type KeyBinding, keymap } from "@codemirror/view";
 import { invertedEffects } from "@codemirror/commands";
 import { KEYMAP } from "./keymap";
+import { serializeDocumentState } from "./document";
+import type { UnsavedAttribution } from "./sessionPersistence";
 import {
   revealAtCursorEnabledField,
   setRevealAtCursorEnabled,
@@ -47,6 +49,10 @@ interface ChangeIdentity {
    * group: on a recorded change that is the backend asserting a singleton; on an unrecorded one it
    * is simply the absence of a record to assert anything. */
   group: string | null;
+  /** The record's author; absent on an unrecorded change. */
+  author?: string;
+  /** The record's note, if it carries one. */
+  note?: string;
 }
 
 /**
@@ -61,6 +67,12 @@ export type ParsedChange = ChangeIdentity &
     | { full: ChangeSpan; kind: "deletion"; text: ChangeSpan }
     | { full: ChangeSpan; kind: "substitution"; old: ChangeSpan; new: ChangeSpan }
   );
+
+/** Mirrors `commands::changes::BufferChanges`: what a save tells the backend about its buffer. */
+export interface BufferChanges {
+  live: { id: string; from: number; to: number }[];
+  decided: string[];
+}
 
 /** Keep (`accept`) or discard (`reject`) a change — mirrors `textops::apply::Decision`. */
 export type Decision = "accept" | "reject";
@@ -82,6 +94,8 @@ export interface LiveChange {
   full: ChangeSpan;
   underline?: ChangeSpan;
   strike?: ChangeSpan;
+  /** Who made the change, from its stored record; absent where nothing recorded it. */
+  author?: string;
   /** Optional agent note (from the delivery metadata, not the marker) shown in the popover. */
   note?: string;
 }
@@ -108,6 +122,10 @@ export interface TrackedChangesSeed {
   groups?: string[][];
   /** Agent notes by change id (from the MCP delivery, if any). */
   notes?: Record<string, string>;
+  /** The ids a restored buffer had already decided. */
+  decided?: string[];
+  /** An empty stand-in while a parse is pending, which says nothing about who made what. */
+  placeholder?: boolean;
 }
 
 /** Seed (or replace) the whole snapshot — dispatched when a document opens or an agent delivers. */
@@ -162,20 +180,20 @@ export const decisionSource = Annotation.define<Exclude<DecisionSource, "redo">>
 /** Turn a snapshot change into a live change (pre-grouping): split its segments into the redline
  * add/remove sides the decoration and resolution both read. */
 function toLiveChange(change: ParsedChange): LiveChange {
+  const identity = {
+    id: change.id,
+    groupId: change.id,
+    full: change.full,
+    author: change.author,
+    note: change.note,
+  };
   switch (change.kind) {
     case "insertion":
-      return { id: change.id, groupId: change.id, kind: "insertion", full: change.full, underline: change.text };
+      return { ...identity, kind: "insertion", underline: change.text };
     case "deletion":
-      return { id: change.id, groupId: change.id, kind: "deletion", full: change.full, strike: change.text };
+      return { ...identity, kind: "deletion", strike: change.text };
     case "substitution":
-      return {
-        id: change.id,
-        groupId: change.id,
-        kind: "substitution",
-        full: change.full,
-        strike: change.old,
-        underline: change.new,
-      };
+      return { ...identity, kind: "substitution", strike: change.old, underline: change.new };
   }
 }
 
@@ -433,6 +451,106 @@ function invertTrackedChangeEffects(tr: Transaction): readonly StateEffect<unkno
 /** Every live change, in document order. */
 export function trackedChanges(state: EditorState): LiveChange[] {
   return state.field(trackedChangesField, false) ?? [];
+}
+
+/** The ids this buffer has accepted or rejected, kept in step with undo and redo; `null` until a
+ * parse has said what the buffer holds. */
+export const decidedChangesField = StateField.define<string[] | null>({
+  create: () => null,
+  update(value, tr) {
+    let next = value;
+    for (const effect of tr.effects) {
+      if (effect.is(seedTrackedChanges)) {
+        next = effect.value.placeholder ? null : (effect.value.decided ?? []);
+      }
+      if (effect.is(dropTrackedChanges)) next = [...(next ?? []), ...effect.value];
+      if (effect.is(restoreTrackedChanges)) {
+        const restored = new Set(effect.value.map((change) => change.id));
+        next = next?.filter((id) => !restored.has(id)) ?? null;
+      }
+    }
+    return next;
+  },
+});
+
+/** The first inner segment, which text typed against the outside of the marker leaves exact. */
+function innerSpan(change: LiveChange): ChangeSpan {
+  return (change.strike ?? change.underline)!;
+}
+
+/** Where each change sits in the buffer and which the buffer has decided, for a save to keep every
+ * change's record with its marker (`commands::changes::BufferChanges`). `undefined` when there is
+ * nothing to say. */
+export function bufferChanges(state: EditorState): BufferChanges | undefined {
+  const live = trackedChanges(state).map((change) => ({ id: change.id, ...innerSpan(change) }));
+  const decided = state.field(decidedChangesField, false) ?? [];
+  return live.length === 0 && decided.length === 0 ? undefined : { live, decided };
+}
+
+/** [`bufferChanges`] for a save of `content`, only while the view still holds exactly that. */
+export function changesOf(view: EditorView | null, content: string): BufferChanges | undefined {
+  if (!view || serializeDocumentState(view.state) !== content) return undefined;
+  return bufferChanges(view.state);
+}
+
+/** Names a buffer's text (length and 32-bit FNV-1a over its UTF-16 units), so positions taken from
+ * one text are never read against another. */
+function textDigest(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`;
+}
+
+/** `held`, if `state` holds the text it was taken from. */
+export function attributionFor(
+  state: EditorState,
+  held: UnsavedAttribution | undefined,
+): UnsavedAttribution | null {
+  return held && held.digest === textDigest(serializeDocumentState(state)) ? held : null;
+}
+
+/** What a buffer knows about its changes (FR-ED-4), for hot exit; `undefined` before a parse has
+ * seeded it, or where it has nothing to say. It can differ from what the records say even where the
+ * text matches the saved file. */
+export function unsavedAttribution(state: EditorState): UnsavedAttribution | undefined {
+  const decided = state.field(decidedChangesField, false);
+  if (!decided) return undefined;
+  const attributed = trackedChanges(state).filter((change) => change.author !== undefined);
+  const changes = attributed.map((change) => ({
+    id: change.id,
+    ...innerSpan(change),
+    group: attributed.filter((other) => other.groupId === change.groupId).length > 1
+      ? change.groupId
+      : null,
+    author: change.author!,
+    note: change.note ?? null,
+  }));
+  const text = serializeDocumentState(state);
+  // With no change, decision or marker, there is nothing a record could be wrongly given to.
+  if (changes.length === 0 && decided.length === 0 && !/\{(\+\+|--|~~)/.test(text)) return undefined;
+  return { digest: textDigest(text), changes, decided };
+}
+
+/** A parse of a restored buffer, with each change attributed as that buffer had it. The
+ * parse alone joins records to the saved text, so it misses a change edited since, and can give a
+ * record to a marker that now reads like its change. */
+export function restoreUnsavedChanges(
+  parsed: ParsedChange[],
+  unsaved: UnsavedAttribution,
+): ParsedChange[] {
+  return parsed.map((change, ordinal) => {
+    const inner = change.kind === "substitution" ? change.old : change.text;
+    const held = unsaved.changes.find((other) => other.from === inner.from && other.to === inner.to);
+    if (held) {
+      const { id, group, author, note } = held;
+      return { ...change, id, recorded: true, group, author, note: note ?? undefined };
+    }
+    if (!change.recorded) return change;
+    const id = `snap:restored:${ordinal}`;
+    return { ...change, id, recorded: false, group: null, author: undefined, note: undefined };
+  });
 }
 
 /** Navigates to an existing live change by stable ID; stale IDs never select another change. */
@@ -831,6 +949,7 @@ export function redlineExtensions(): Extension[] {
   return [
     trackedChangesField,
     changeGenerationField,
+    decidedChangesField,
     redlineDecorationsField,
     trackedChangeSpans.compute([trackedChangesField], (state) =>
       state.field(trackedChangesField).map((change) => change.full),

@@ -1983,9 +1983,10 @@ fn get_settings_on_a_fresh_driver_returns_the_default_settings_through_http() {
 
     assert_eq!(status, 200, "{body}");
     let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(payload["schema_version"], 4);
+    assert_eq!(payload["schema_version"], 5);
     assert_eq!(payload["autosave"]["enabled"], true);
     assert_eq!(payload["autosave"]["interval_ms"], 1000);
+    assert_eq!(payload["notifications"]["completion"], false);
     assert_eq!(payload["provider_default"], serde_json::Value::Null);
     assert_eq!(payload["reveal_markup_at_cursor"], false);
     assert_eq!(payload["voice"]["enabled"], true);
@@ -2295,7 +2296,7 @@ fn patch_settings_returns_the_complete_snapshot_and_uses_camel_case_patch_fields
     );
     assert_eq!(patch_status, 200, "{patch_body}");
     let patched: serde_json::Value = serde_json::from_str(&patch_body).unwrap();
-    assert_eq!(patched["schema_version"], 4);
+    assert_eq!(patched["schema_version"], 5);
     assert_eq!(patched["autosave"]["interval_ms"], 5000);
     assert_eq!(patched["provider_default"], "claude");
     assert_eq!(patched["reveal_markup_at_cursor"], true);
@@ -2341,7 +2342,7 @@ fn patch_settings_publishes_the_same_complete_snapshot_on_the_cursor_event_strea
     let batch: serde_json::Value = serde_json::from_str(&event_body).unwrap();
     assert_eq!(batch["events"].as_array().unwrap().len(), 1);
     assert_eq!(batch["events"][0]["event"], "settings://changed");
-    assert_eq!(batch["events"][0]["payload"]["schema_version"], 4);
+    assert_eq!(batch["events"][0]["payload"]["schema_version"], 5);
     assert_eq!(
         batch["events"][0]["payload"]["voice"]["input_device_name"],
         serde_json::Value::Null

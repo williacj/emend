@@ -671,7 +671,7 @@ test.describe("D5 existing welcome composition", () => {
     await page.goto("/");
     const welcome = page.locator(".welcome-screen");
     await expect(welcome).toBeVisible();
-    await expect(welcome).toHaveCSS("max-width", "520px");
+    await expect(welcome).toHaveCSS("max-width", "560px");
     const heading = welcome.getByRole("heading", { name: "Welcome to Emend" });
     await expect(heading).toHaveCSS("font-family", /Source Serif 4/);
     await expect(heading).toHaveCSS("font-size", "27px");
@@ -709,8 +709,11 @@ test.describe("D5 existing welcome composition", () => {
       const parent = element.parentElement?.getBoundingClientRect();
       return { width: rect.width, left: rect.left, parentWidth: parent?.width ?? 0 };
     });
-    expect(geometry.width).toBe(520);
+    // The screen is as wide as the Recent column (mock 23a); the rest keeps its 520px.
+    expect(geometry.width).toBe(560);
     expect(Math.abs(geometry.left - (geometry.parentWidth - geometry.width) / 2)).toBeLessThan(3);
+    await expect(welcome.getByRole("region", { name: "Recent projects" })).toHaveCSS("width", "560px");
+    await expect(welcome.getByRole("region", { name: "Writing partners" })).toHaveCSS("width", "520px");
   }
 
   test("Windows welcome uses the warm 520px entry composition", async ({ page }) => {
@@ -718,6 +721,62 @@ test.describe("D5 existing welcome composition", () => {
   });
   test("macOS welcome uses the warm 520px entry composition", async ({ page }) => {
     await checkWelcome(page, "mac", "MacIntel");
+  });
+});
+
+test.describe("J8 welcome Recent list", () => {
+  /** @type {ReturnType<typeof createFixtureProject>[]} */
+  let projects;
+
+  test.beforeEach(() => {
+    projects = [createFixtureProject("# Older\n"), createFixtureProject("# Newer\n")];
+  });
+
+  test.afterEach(async ({ page }) => {
+    for (const project of projects) await project.cleanup(page);
+  });
+
+  test("opened projects are listed newest first on a later welcome screen and open by keyboard", async ({ page }) => {
+    const [older, newer] = projects;
+    await page.goto("/");
+    const open = page.getByRole("button", { name: "Open a folder…" });
+    for (const project of [older, newer]) {
+      await expect(open).toBeVisible();
+      await page.evaluate((root) => window.__EMEND_E2E__?.openProjectFolder(root), project.root);
+      await expect(open).toBeHidden();
+      await post("close_project", {});
+      await page.reload();
+    }
+
+    const rows = page.getByRole("region", { name: "Recent projects" }).getByRole("button");
+    await expect(rows.nth(0)).toContainText(newer.root);
+    await expect(rows.nth(1)).toContainText(older.root);
+    await expect(rows.nth(0)).toContainText("Today");
+    await expect(rows.nth(0)).toHaveCSS("font-size", "12.5px");
+    await expect(rows.nth(0).locator(".welcome-screen__recent-location")).toHaveCSS("color", "rgb(107, 102, 92)");
+    // Mock 23b gives the folder name its own ink in each theme.
+    const name = rows.nth(0).locator(".welcome-screen__recent-name");
+    await expect(name).toHaveCSS("color", "rgb(51, 48, 42)");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(name).toHaveCSS("color", "rgb(230, 231, 234)");
+    await page.emulateMedia({ colorScheme: "light" });
+
+    // Tab reaches the first row from the button above it, so the focus is a keyboard focus.
+    await open.focus();
+    await page.keyboard.press("Tab");
+    await expect(rows.nth(0)).toBeFocused();
+    await expect(rows.nth(0)).toHaveCSS("outline", "rgb(79, 70, 229) solid 2px");
+    await expect(rows.nth(0)).toHaveCSS("outline-offset", "-2px");
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(1)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(rows.nth(0)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+
+    await expect(open).toBeHidden();
+    // Windows names an open project by its `\\?\` spelling.
+    await expect.poll(() => post("current_project", {})).toContain(older.root);
   });
 });
 
@@ -2069,6 +2128,58 @@ test.describe("P2a-2 walking skeleton", () => {
 
     // Condition-based: polls the real file on disk until the async save lands, no fixed sleep.
     await expect.poll(() => project.readSaved()).toBe(revised);
+  });
+
+  // The disk poll can read the file before an autosave and answer after it. Those bytes are the
+  // ones the save replaced, not an outside edit, and must not stop later saves. The test holds one
+  // real read's answer until the save has been answered (test-plan §7b: transport cadence only).
+  test("a disk read answered after a later autosave does not stop the next save", async ({ page }) => {
+    await page.goto("/");
+    await openDocument(page, project);
+    const editor = visibleEditor(page);
+    await expect(editor).toContainText("Walking skeleton");
+
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    let answered;
+    const readTaken = new Promise((resolve) => { answered = resolve; });
+    let held = false;
+    await page.route("**/open_document", async (route) => {
+      if (held || route.request().method() !== "POST") return route.continue();
+      held = true;
+      const response = await route.fetch();
+      answered();
+      await released;
+      await route.fulfill({ response });
+    });
+    await readTaken;
+
+    // One page task and one frame, so an answer's handler and the render it causes have run.
+    const settle = () => page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
+    );
+    const finished = (command) => page.waitForEvent(
+      "requestfinished",
+      (request) => request.url().endsWith(command) && request.method() === "POST",
+    );
+
+    await editor.click();
+    await page.keyboard.press(`${mod}+a`);
+    const autosaved = finished("/save_document");
+    await page.keyboard.type("# Walking skeleton\n\n");
+    await autosaved;
+    await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\n");
+    await settle();
+
+    const lateAnswer = finished("/open_document");
+    release();
+    await lateAnswer;
+    await settle();
+
+    await page.keyboard.type("Saved after a late read.");
+    await page.keyboard.press(`${mod}+s`);
+
+    await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\nSaved after a late read.");
   });
 
   test("file-backed rich text uses the bundled document-body typography (#2386)", async ({
@@ -4242,7 +4353,7 @@ test.describe("P2a-8 editor-view control + display-mode UI", () => {
     );
     await toolbar.getByRole("button", { name: "Rich text" }).click();
     await page.locator(".cm-redlineParagraph").click({ position: { x: 35, y: 10 } });
-    const popover = page.getByRole("dialog", { name: "Insertion: review change" });
+    const popover = page.getByRole("dialog", { name: "no author recorded · insertion: review change" });
     await expect(popover).toBeVisible();
     expect(
       await popover.evaluate((element) => {
@@ -5862,6 +5973,68 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(page.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
   });
 
+  test("#324 the message box says unsaved text will go, in the mock's type, wrapping at 372px", async ({ page }) => {
+    // Enough lines to scroll, and past D31's bound, so the first keystroke makes it name-only.
+    const overBound = "é".repeat(131_073);
+    project = createFixtureProject(`${"A line of the draft.\n".repeat(200)}${overBound}\n`);
+    // A restored untitled tab whose long label and over-bound text give the longest of J13's lines.
+    const recoveredFrom = "notes/a-long-sermon-draft-for-the-third-sunday.md";
+    mkdirSync(join(project.root, ".emend"), { recursive: true });
+    writeFileSync(join(project.root, ".emend", "tab-session.json"), JSON.stringify({
+      schema_version: 1,
+      tabs: [
+        { path: project.path, unsaved_content: null },
+        { path: `untitled:1:${recoveredFrom}`, unsaved_content: overBound, recovered_from: recoveredFrom },
+      ],
+      active_path: project.path,
+    }));
+    await page.setViewportSize({ width: 1400, height: 800 });
+    // Not `openDoc`: the restored untitled tab keeps a second, hidden editor mounted.
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    const line = page.locator(".message-composer__standing-line");
+    await expect(line).toHaveCount(0);
+
+    await page.locator(".cm-content:visible").click();
+    const scroller = page.locator(".editor-shell__host:visible .cm-scroller");
+    await scroller.evaluate((element) => { element.scrollTop = 600; });
+    await page.locator(".cm-content:visible .cm-line").nth(35).click();
+    const scrollTop = await scroller.evaluate((element) => element.scrollTop);
+    await page.keyboard.type("x");
+
+    await expect(line).toHaveText("notes.md goes by name only — over Emend’s size limit; save it so the agent can read it");
+    expect(await scroller.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+    await expect(page.locator(".cm-content:visible")).toBeFocused();
+    await expect(line).toHaveCSS("font-size", "11.5px");
+    await expect(line).toHaveCSS("color", "rgb(107, 102, 92)");
+    expect(await page.getByRole("region", { name: "Timeline" })
+      .evaluate((element) => element.getBoundingClientRect().width)).toBe(372);
+    const lineBox = await line.boundingBox();
+    const inputBox = await page.locator(".message-input").boundingBox();
+    expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(inputBox.y);
+
+    await page.getByRole("tab", { name: /recovered from/ }).click();
+    await expect(line).toHaveText(
+      `“Untitled — recovered from ${recoveredFrom}” goes by name only — over Emend’s size limit; Save As… so the agent can read it`,
+    );
+    const layout = await line.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const box = element.getBoundingClientRect();
+      return {
+        overflows: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
+        rows: range.getClientRects().length,
+        inside: [...range.getClientRects()].every((rect) =>
+          rect.left >= box.left - 0.5 && rect.right <= box.right + 0.5),
+      };
+    });
+    expect(layout.overflows).toBe(false);
+    expect(layout.rows).toBeGreaterThan(1);
+    expect(layout.inside).toBe(true);
+    await expect(line).toBeInViewport({ ratio: 1 });
+  });
+
   test("#325 a sent message records that it carried unsaved text, and still does after a restart", async ({ page }) => {
     project = createFixtureProject("Hello brave world.\n");
     await openDoc(page, { pauseAutosave: true });
@@ -7130,6 +7303,8 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     await expect(page.getByRole("tab", { name: /notes\.md/ })).toBeVisible();
     await expect(originalRow).toHaveAttribute("aria-current", "page");
     const editor = page.locator(".cm-content:visible");
+    // The tab opens before the document is read: removing the file then would fail the open.
+    await expect(editor).toContainText("Original disk bytes");
     project.removeFile();
     await rail.getByRole("button", { name: "Refresh project files" }).click();
     await expect(page.getByRole("button", { name: /Missing on disk: notes\.md/ })).toBeVisible();
@@ -7323,6 +7498,8 @@ test.describe("P2b-11b J2 — brainstorm to draft materializes", () => {
     const rail = page.getByRole("complementary", { name: "Project files" });
     await rail.getByRole("treeitem", { name: "notes.md" }).click();
     await expect(page.getByRole("tab", { name: /notes\.md/ })).toBeVisible();
+    // The tab opens before the document is read: removing the file then would fail the open.
+    await expect(page.locator(".cm-content:visible")).toContainText("Reviewer boundary");
     project.removeFile();
     await rail.getByRole("button", { name: "Refresh project files" }).click();
 
@@ -8302,4 +8479,155 @@ test("J7 script approval reuses changed arguments through the real callback (#23
     await driver.close();
     await project.cleanup(page);
   }
+});
+
+test.describe("FR-ED-4 who made a change survives editing and a restart (#327)", () => {
+  /** @type {ReturnType<typeof createFixtureProject>} */
+  let project;
+
+  test.afterEach(async ({ page }) => {
+    await project.cleanup(page);
+  });
+
+  const content = "Alpha one.\n\nOmega two.\n";
+
+  // A delivery, then typing inside the change and in the plain text just before it, unsaved.
+  async function deliverAndEdit(page) {
+    project = createFixtureProject(content);
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    await proposeChanges(project.root, project.path, content, [
+      { range: { offset: content.indexOf(" one"), length: 0 }, replacement: " bigger", note: "size" },
+    ], "Sized it.");
+    await expect(page.locator(".cm-redlineInsert")).toHaveText(" bigger");
+    // By keyboard, so no popover takes the keys: the plain text first, then into the insertion.
+    await page.getByText("Omega two.").click();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Home");
+    await page.keyboard.type("Yes. ");
+    for (let step = 0; step < "Alpha bi".length; step += 1) await page.keyboard.press("ArrowRight");
+    await page.keyboard.type("very");
+    await expect(page.locator(".cm-redlineInsert")).toContainText("very");
+  }
+
+  async function restartAndExpectAttribution(page) {
+    await page.reload();
+    const change = page.locator(".cm-content:visible .cm-redlineInsert");
+    await expect(change).toContainText("very");
+    await change.click();
+    await expect(page.getByRole("dialog", { name: "Agent · insertion: review change" }))
+      .toContainText('why: "size"');
+  }
+
+  // The unsaved text the session holds for the document; null once the session records it as saved.
+  function sessionUnsaved() {
+    const session = JSON.parse(readFileSync(join(project.root, ".emend", "tab-session.json"), "utf8"));
+    return session.tabs.find((tab) => tab.path === project.path)?.unsaved_content ?? null;
+  }
+
+  test("a change edited inside and beside, then saved, keeps its author and note after a restart", async ({ page }) => {
+    await deliverAndEdit(page);
+    await expect.poll(sessionUnsaved).not.toBeNull();
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toMatch(/^Yes\. Alpha.*very/);
+    // The session follows the file. A restart between the two would restore the older unsaved text.
+    await expect.poll(sessionUnsaved).toBeNull();
+
+    await restartAndExpectAttribution(page);
+  });
+
+  test("a change edited inside and beside and not yet saved keeps its author and note after a restart", async ({ page }) => {
+    await deliverAndEdit(page);
+    const delivered = project.readSaved();
+    // Opening another tab and coming back checkpoints the unsaved buffer.
+    writeFileSync(join(project.root, "other.md"), "Other.\n");
+    await openDocument(page, project, "other.md");
+    await page.getByRole("tab", { name: project.path, exact: false }).click();
+    const sessionPath = join(project.root, ".emend", "tab-session.json");
+    await expect.poll(() => readFileSync(sessionPath, "utf8")).toMatch(/Yes\. Alpha.*very.*unsaved_attribution/s);
+    expect(project.readSaved()).toBe(delivered);
+
+    await restartAndExpectAttribution(page);
+  });
+
+  // Accepts the recorded insertion without saving, types an identical marker, then restarts.
+  // `typed` replaces the whole buffer; where it equals the saved text the tab reads as clean.
+  const delivered = "Alpha{++ bigger++} one.\n";
+  async function acceptTypeTwinAndRestart(page, typed = "Typed {++ bigger++}\n") {
+    const original = "Alpha one.\n";
+    project = createFixtureProject(original);
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    await proposeChanges(project.root, project.path, original, [
+      { range: { offset: original.indexOf(" one"), length: 0 }, replacement: " bigger", note: "size" },
+    ], "Sized it.");
+    await expect(page.locator(".cm-redlineInsert")).toHaveText(" bigger");
+    await page.locator(".cm-redlineInsert").click();
+    await page.getByRole("dialog").getByRole("button", { name: "✓ Accept" }).click();
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.type(typed);
+    writeFileSync(join(project.root, "other.md"), "Other.\n");
+    await openDocument(page, project, "other.md");
+    await page.getByRole("tab", { name: project.path, exact: false }).click();
+    const sessionPath = join(project.root, ".emend", "tab-session.json");
+    await expect.poll(() => {
+      const session = JSON.parse(readFileSync(sessionPath, "utf8"));
+      const tab = session.tabs.find((candidate) => candidate.path === project.path);
+      return { tabs: session.tabs.length, unsaved: tab?.unsaved_content ?? null };
+    }).toEqual({ tabs: 2, unsaved: typed === delivered ? null : typed });
+    expect(project.readSaved()).toBe(delivered);
+    await page.reload();
+    await page.getByRole("button", { name: "Rich text", exact: true }).click();
+  }
+
+  async function expectUnrecorded(page) {
+    await page.locator(".cm-content:visible .cm-redlineInsert").click();
+    const dialog = page.getByRole("dialog", { name: "no author recorded · insertion: review change" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).not.toContainText("why:");
+  }
+
+  test("a marker typed like an accepted change stays unrecorded after a restart with it unsaved", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page);
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed like an accepted change stays unrecorded once saved after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page);
+    await expect(page.locator(".cm-content:visible .cm-redlineInsert")).toBeVisible();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe("Typed {++ bigger++}\n");
+    await expect.poll(sessionUnsaved).toBeNull();
+    await page.reload();
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed back to the saved text stays unrecorded after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page, delivered);
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed back to the saved text stays unrecorded once saved after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page, delivered);
+    await expectUnrecorded(page);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.type("More.");
+    await expect.poll(sessionUnsaved).not.toBeNull();
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe(`${delivered}More.`);
+    await expect.poll(sessionUnsaved).toBeNull();
+    await page.reload();
+    await page.getByRole("button", { name: "Rich text", exact: true }).click();
+    await expectUnrecorded(page);
+  });
 });

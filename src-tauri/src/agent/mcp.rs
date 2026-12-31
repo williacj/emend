@@ -39,7 +39,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -576,6 +576,16 @@ fn call_tool(
     ctx: &McpContext,
     run_id: Option<&str>,
 ) -> Result<Value, ToolError> {
+    // Held for the whole of a delivering call: see `DeliveryOutcomeObserver::in_flight`.
+    let gate = matches!(
+        name,
+        "create_document" | "propose_changes" | "add_comments" | "reply_to_comment"
+    )
+    .then(|| ctx.delivery_in_flight())
+    .flatten();
+    let _in_flight = gate
+        .as_ref()
+        .map(|gate| gate.read().unwrap_or_else(PoisonError::into_inner));
     match name {
         "get_document_state" => {
             let doc = arguments
@@ -585,12 +595,18 @@ fn call_tool(
             ctx.get_document_state(doc)
         }
         "list_documents" => ctx.list_documents(),
-        "create_document" => ctx.create_document(arguments),
+        "create_document" => match run_id {
+            Some(id) => ctx.create_document_for_run(arguments, id),
+            None => ctx.create_document(arguments),
+        },
         "propose_changes" => match run_id {
             Some(id) => ctx.propose_changes_for_run(arguments, id),
             None => ctx.propose_changes(arguments),
         },
-        "add_comments" => ctx.add_comments(arguments),
+        "add_comments" => match run_id {
+            Some(id) => ctx.add_comments_for_run(arguments, id),
+            None => ctx.add_comments(arguments),
+        },
         "reply_to_comment" => match run_id {
             Some(id) => ctx.reply_to_comment_for_run(arguments, id),
             None => ctx.reply_to_comment(arguments),
