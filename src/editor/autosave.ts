@@ -105,15 +105,19 @@ export interface SaveRunner {
   cancelTrailing(): void;
 }
 
-export function createSaveRunner(
-  write: (content: string) => Promise<void | boolean>,
+export function createSaveRunner<T = undefined>(
+  write: (content: string, captured: T | undefined) => Promise<void | boolean>,
+  /** Reads what else the write needs about `content`, at the moment the save is requested: by the
+   * time a queued write is issued the buffer may have moved on, or be gone. */
+  capture?: (content: string) => T,
 ): SaveRunner {
   let inFlight = false;
-  let trailing: { content: string; waiters: ((success: boolean) => void)[] } | null = null;
+  type Request = { content: string; captured: T | undefined; waiters: ((success: boolean) => void)[] };
+  let trailing: Request | null = null;
 
-  const run = (content: string, waiters: ((success: boolean) => void)[]) => {
+  const run = ({ content, captured, waiters }: Request) => {
     inFlight = true;
-    Promise.resolve(write(content))
+    Promise.resolve(write(content, captured))
       .then(
         (outcome) => outcome !== false,
         () => false,
@@ -124,23 +128,25 @@ export function createSaveRunner(
         if (trailing !== null) {
           const next = trailing;
           trailing = null;
-          run(next.content, next.waiters);
+          run(next);
         }
       });
   };
 
   const runner = ((content: string) =>
     new Promise<boolean>((resolve) => {
+      const captured = capture?.(content);
       if (inFlight) {
         if (trailing) {
           trailing.content = content;
+          trailing.captured = captured;
           trailing.waiters.push(resolve);
         } else {
-          trailing = { content, waiters: [resolve] };
+          trailing = { content, captured, waiters: [resolve] };
         }
         return;
       }
-      run(content, [resolve]);
+      run({ content, captured, waiters: [resolve] });
     })) as SaveRunner;
   runner.cancelTrailing = () => {
     if (trailing === null) return;

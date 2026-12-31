@@ -42,6 +42,7 @@ function popoverChange(view: EditorView, change: LiveChange): RedlinePopoverChan
     kind: change.kind,
     oldText: slice(change.strike),
     newText: slice(change.underline),
+    author: change.author,
     note: change.note,
   };
 }

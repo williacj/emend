@@ -2617,6 +2617,15 @@ button.chat-message-card__quote-link:hover {
   background: var(--color-surface);
 }
 
+/* J13's standing line (mock `4f.1`) */
+.message-composer__standing-line {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 /* Composer's pending quote (P2b-7) */
 
 .quote-bar {
@@ -5911,6 +5920,13 @@ button.comment-thread-card__anchor--withdrawn {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
 }
 
+.redline-popover__heading {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-muted);
+}
+
 .redline-popover__diff {
   font-family: var(--font-mono, ui-monospace, monospace);
   margin-bottom: 6px;
@@ -5928,6 +5944,10 @@ button.comment-thread-card__anchor--withdrawn {
 
 .redline-popover__note {
   margin: 4px 0 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--color-border);
+  font-size: 12px;
+  color: var(--color-muted);
 }
 
 /* The `QuoteAffordance` + `CommentTrigger` pair (#259, P2b-7) share this wrapper rather than each

@@ -517,6 +517,9 @@ export interface TimelinePanelProps {
    * tests) — an explicit empty envelope, never a missing one.
    */
   openDocuments?: () => OpenDocumentsSnapshot;
+  /** J13's standing composer line for the active document, or `null` when none applies. A value
+   * rather than a second use of `openDocuments`, because it must redraw as the author types. */
+  standingDisclosure?: string | null;
   /** The open document's comment threads, for J4's batch entry point on the header (P2b-3a). The
    * header renders `[Address all… ▾]` only when `root`/`commentPath` are also given and more than
    * one of these is open; a panel with no comment surface (e.g. FR-CHAT-1's pre-document
@@ -995,6 +998,7 @@ export function TimelinePanel({
   reversedChangeIds,
   triageTarget,
   incomingQuote,
+  standingDisclosure,
   onFocusQuote,
   onFocusCommentAnchor,
   onFocusPathlessCommentAnchor,
@@ -2373,7 +2377,8 @@ export function TimelinePanel({
         />
       )}
       <MessageComposer containerRef={composerRef} incomingQuote={incomingQuote} onSubmit={handleSubmit}
-        dictationActive={!collapsed || workshopMode} dictationIdentity={commentPath} />
+        dictationActive={!collapsed || workshopMode} dictationIdentity={commentPath}
+        standingDisclosure={standingDisclosure} />
     </section>
   );
 }

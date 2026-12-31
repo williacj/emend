@@ -9,7 +9,7 @@
 // ABOUTME: by default once every change is decided. Its expanded body also reports UXR-Q5 decision
 // ABOUTME: provenance when this card reaches outside its set or its own changes are decided elsewhere.
 import { useEffect, useRef, useState } from "react";
-import { RedlinePopover } from "../editor/RedlinePopover";
+import { AGENT_AUTHOR, RedlinePopover } from "../editor/RedlinePopover";
 import { useDismissOnOutsideOrEscape } from "../useDismissOnOutsideOrEscape";
 import { relativeTimestamp } from "./ChatMessageCard";
 import {
@@ -631,6 +631,8 @@ export function ChangeSetCard({
               kind: currentChange.kind,
               oldText: currentChange.oldText ?? "",
               newText: currentChange.newText ?? "",
+              // A change-set card is one agent delivery, so the agent made every change on it.
+              author: AGENT_AUTHOR,
               note: currentChange.note,
             }}
             onAccept={() => decideCurrentAndAdvance("accept")}

@@ -69,6 +69,31 @@ pub struct UnsavedDecision {
     pub now: Option<LinkedChangeDecision>,
 }
 
+/// Who made a pending change in a tab's unsaved buffer, and where it sits there (the UTF-16 span of
+/// the marker's first inner segment). The buffer's text alone cannot say: the change's record names
+/// the saved text, which the buffer may have edited inside and around.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsavedChange {
+    pub id: String,
+    pub from: usize,
+    pub to: usize,
+    pub group: Option<String>,
+    pub author: String,
+    pub note: Option<String>,
+}
+
+/// What a tab's buffer knows about its changes. A marker it does not list is unrecorded, whatever
+/// the records say about the saved text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsavedAttribution {
+    /// Names the text the positions were taken from; the frontend writes and compares it.
+    pub digest: String,
+    /// The attributed changes pending in the buffer.
+    pub changes: Vec<UnsavedChange>,
+    /// The ids of the changes the buffer has accepted or rejected.
+    pub decided: Vec<String>,
+}
+
 /// One open tab's restorable state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSnapshot {
@@ -117,6 +142,9 @@ pub struct TabSnapshot {
     /// Decisions the buffer had not saved, kept even when the buffer itself is over the cap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved_decisions: Vec<UnsavedDecision>,
+    /// Who made the changes in the tab's buffer (FR-ED-4). `None` where the buffer could not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved_attribution: Option<UnsavedAttribution>,
 }
 
 impl TabSnapshot {
@@ -138,6 +166,15 @@ impl TabSnapshot {
             unsaved_content_omitted,
             loss_notice_collapsed: false,
             unsaved_decisions: Vec::new(),
+            unsaved_attribution: None,
+        }
+    }
+
+    /// Attaches what this tab's buffer knows about its changes.
+    pub fn with_unsaved_attribution(self, attribution: Option<UnsavedAttribution>) -> TabSnapshot {
+        TabSnapshot {
+            unsaved_attribution: attribution,
+            ..self
         }
     }
 

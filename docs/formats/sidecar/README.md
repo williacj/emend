@@ -153,6 +153,12 @@ rename or move updates only that map.
   Control characters and `/ \ : * ? " < > |` become `_` in `<author>.jsonl`, and
   an empty author is written to `_.jsonl`. The events keep the author as
   written, and a reader folds every log whatever its name.
+- **A change record follows its marker across saves.** When a save moves a pending
+  change's marker or alters the text inside it, Emend re-captures that record's
+  `anchor` against the saved text and moves `updated_at`. When a save writes a
+  buffer that accepted or rejected the change, the record's `anchor` is left at
+  offset 0 with an empty `text_snapshot`, so it names no marker. Undoing the
+  decision and saving anchors it again.
 
 ## Validation helper
 

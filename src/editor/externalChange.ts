@@ -71,3 +71,30 @@ export function createExternalChangePoller(
     },
   };
 }
+
+/**
+ * Tells a late answer to a disk read from an outside edit. A read issued before a save can answer
+ * after it with the bytes the save replaced; taken at its word, that would raise FR-ED-7 against
+ * Emend's own write and pause every later save.
+ */
+export function createDiskReadGuard() {
+  // For each read still out, the disk text that saves have replaced since it was issued.
+  const readsOut = new Set<Set<string>>();
+  return {
+    /** Call when a save moves the known disk text from `previous` to `written`. */
+    replaced(previous: string, written: string): void {
+      if (previous !== written) readsOut.forEach((replaced) => replaced.add(previous));
+    },
+    /** The read's answer, with the disk text saves replaced while it was out: an answer holding any
+     * of it is old news. A real edit restoring those bytes is reported by the next read. */
+    async read<T>(issue: () => Promise<T>): Promise<{ disk: T; replaced: ReadonlySet<string> }> {
+      const replaced = new Set<string>();
+      readsOut.add(replaced);
+      try {
+        return { disk: await issue(), replaced };
+      } finally {
+        readsOut.delete(replaced);
+      }
+    },
+  };
+}
