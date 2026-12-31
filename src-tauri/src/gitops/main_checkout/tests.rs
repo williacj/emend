@@ -1,4 +1,4 @@
-// ABOUTME: Pure tests of the checkpoint's commit scope. The repository tests live in
+// ABOUTME: Pure tests of the checkpoint's commit scope. Repository tests that spawn Git live in
 // ABOUTME: `tests/main_checkout.rs`, apart from the lib's OS-lock tests.
 
 use super::scope::{NameRules, Scope};
