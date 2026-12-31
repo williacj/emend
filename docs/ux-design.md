@@ -8,7 +8,7 @@ ABOUTME: Companion to docs/functional-spec.md (decisions cited as D#/FR-#). Buil
 
 **Amendment — commenting on a whole document, and changes in the Simple view, 2026-12-31 (williacj/emend#354; the owner's acceptance of 2026-12-26 on williacj/emend#321, questions 1 and 2; FR-CMT-1, FR-ED-4):** until now this document did not say where a user starts a comment on a whole document, or what the Simple view shows where there is a change. This entry amends each of these passages:
 
-- **§4 gains *Comment on the whole document*.** A control in the comments column header and the app menu item `Comment on Document` start the same comment. The paragraph says where the comment box opens, the hidden comments column included.
+- **§4 gains *Comment on the whole document*.** A control in the comments column header and the app menu item `Comment on Document` start the same comment. The passage says where the comment box opens, the hidden comments column included, and where focus goes when it closes.
 - **J1's Phase C gains *Changes in the Simple view*.** A bar in the margin marks each line that holds a pending change, and it opens the window that clicking the change opens. The paragraph covers the keyboard and a line that holds several changes.
 - **J12's Phase C and Phase E, and the *Comments* row of §2's *Untitled document surface states*.** Both ways to start the comment, and the bars, are available in an untitled document.
 
@@ -2115,7 +2115,15 @@ This supersedes the placement half of the 2026-07-31 FR-ED-1 amendment: `Rich te
 - **Where the comments column is hidden**, because Timeline holds the rail, the menu item opens the box over the document, at the top right of the document pane. Timeline stays as it is, and the document does not scroll.
 - **Where the box is already open**, either way returns focus to it and keeps its text. Where the user expands or collapses Timeline while the box is open, the box moves to the other place with its text.
 
-**When the box closes.** `Cancel` and `Esc` close it and post nothing. Focus returns to the header control, or to where the user was if the menu item opened the box. Posting closes the box too, and focus returns the same way. The comment is an ordinary document-level thread: it has no anchor, and it takes its place in the order above. Where the column shows, it scrolls to the new card. Where Timeline holds the rail, the thread's card arrives there, under the *Scroll motion* rule below for the user's own submit.
+**When the box closes.** `Cancel` and `Esc` close it and post nothing. Posting closes it too. After any of the three, focus goes to the first of these that applies:
+
+- **The header control**, where it opened the box and the comments column shows.
+- **The place the user was in**, where the menu item opened the box and that place still shows and can take focus.
+- **The document**, at the user's last position in it, everywhere else. The document does not scroll. This covers a box opened from the header after the user expands Timeline, which hides the header control. It also covers a box opened from the menu where the place the user was in is now hidden.
+
+Moving the box, or returning to a box already open, does not change what counts as having opened it.
+
+**What posting adds.** The comment is an ordinary document-level thread: it has no anchor, and it takes its place in the order above. Where the column shows, it scrolls to the new card. Where Timeline holds the rail, the thread's card arrives there, under the *Scroll motion* rule below for the user's own submit.
 
 **When they are available.** Both are available in every document the author has open, an untitled one included, which takes comments before it has a path (J12 Phase E, FR-ED-8). A comment that names no agent saves nothing. One that names an agent saves an untitled document first (J12 Phase G). With no document open the menu item is unavailable, and neither way starts a comment while the document is frozen (§ *Save-as latching, session-write finalization, and focus*).
 
