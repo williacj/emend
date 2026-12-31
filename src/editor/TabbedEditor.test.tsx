@@ -2378,6 +2378,7 @@ describe("editor/TabbedEditor — external path transitions", () => {
               recoveredFrom: "b.md",
               displacedLabelOrdinal: 1,
               docId: expect.any(String),
+              unsavedAttribution: { changes: [], decided: [] },
             },
             { path: "b.md", unsavedContent: null, recoveredFrom: null },
           ],
@@ -2453,6 +2454,7 @@ describe("editor/TabbedEditor — external path transitions", () => {
           recoveredFrom: "b.md",
           displacedLabelOrdinal: 1,
           docId: expect.any(String),
+          unsavedAttribution: { changes: [], decided: [] },
         });
       });
 

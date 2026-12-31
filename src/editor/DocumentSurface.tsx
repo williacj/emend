@@ -54,9 +54,9 @@ import {
   type ParsedChange,
   redlineExtensions,
   restoreUnsavedChanges,
-  unsavedChanges,
+  unsavedAttribution,
 } from "./trackedChanges";
-import type { UnsavedChange } from "./sessionPersistence";
+import type { UnsavedAttribution } from "./sessionPersistence";
 import {
   commentHighlightExtensions,
   commentThreadSeedFromDisk,
@@ -128,13 +128,13 @@ export interface DocumentSurfaceMountOptions {
   /** Reports canonical parse failures without converting unavailable truth into an empty parse. */
   onParseError?: (error: unknown) => void;
   /** Who made the changes in an unsaved `content` carried over from another buffer. */
-  restoredChanges?: readonly UnsavedChange[];
+  restoredAttribution?: UnsavedAttribution;
 }
 
 export interface DocumentSurfaceHandle {
   mount(options: DocumentSurfaceMountOptions): EditorView;
-  /** The attribution to carry with this buffer's unsaved content; `undefined` before a mount. */
-  unsavedChanges(): UnsavedChange[] | undefined;
+  /** The attribution to carry with this buffer's unsaved content; `undefined` while unknown. */
+  unsavedAttribution(): UnsavedAttribution | undefined;
   destroy(): void;
   view(): EditorView | null;
   /** Reconciles a controlled owner value without replacing the CM6 instance. */
@@ -233,7 +233,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
     } | null>(null);
     const parseRequestRef = useRef(0);
     const parsePendingRef = useRef(false);
-    const restoredChangesRef = useRef<readonly UnsavedChange[] | null>(null);
+    const restoredAttributionRef = useRef<UnsavedAttribution | null>(null);
     const parseErrorRef = useRef<((error: unknown) => void) | undefined>(undefined);
     const [reviewView, setReviewView] = useState<EditorView | null>(null);
     const [version, setVersion] = useState(0);
@@ -426,12 +426,13 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
           // later seeds can resume status projection. A superseded request never clears the latch.
           parsePendingRef.current = false;
           if (editorOffsetText(view.state) !== content) return;
-          const restored = restoredChangesRef.current;
-          restoredChangesRef.current = null;
+          const restored = restoredAttributionRef.current;
+          restoredAttributionRef.current = null;
           view.dispatch({
             effects: seedTrackedChanges.of({
               changes: restored ? restoreUnsavedChanges(changes, restored) : changes,
               generation: policy.generation,
+              decided: restored?.decided,
             }),
           });
         })
@@ -634,7 +635,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
             parent: hostRef.current,
           });
           viewRef.current = view;
-          restoredChangesRef.current = options.restoredChanges ?? null;
+          restoredAttributionRef.current = options.restoredAttribution ?? null;
           const parsePolicy = {
             document: options.parseDocument,
             generation: options.parseGeneration,
@@ -665,19 +666,17 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
         },
         destroy,
         view: () => viewRef.current,
-        unsavedChanges() {
+        unsavedAttribution() {
           const view = viewRef.current;
           if (!view) return undefined;
-          // Until the first parse lands the field is empty, not evidence that nothing is attributed.
-          return restoredChangesRef.current
-            ? [...restoredChangesRef.current]
-            : unsavedChanges(view.state);
+          // Until the first parse lands, what was carried in is all there is to say.
+          return restoredAttributionRef.current ?? unsavedAttribution(view.state);
         },
         replaceContent(content) {
           const view = viewRef.current;
           const parsePolicy = parsePolicyRef.current;
           if (!view || !parsePolicy || serializeDocumentState(view.state) === content) return;
-          restoredChangesRef.current = null;
+          restoredAttributionRef.current = null;
           // The empty seed removes stale redline chrome immediately, but the status projection
           // keeps its last established count until this newer canonical parse succeeds. A failed
           // or superseded parse therefore cannot manufacture a truthful-looking zero.
@@ -686,7 +685,11 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
           try {
             view.dispatch({
               changes: { from: 0, to: view.state.doc.length, insert: content },
-              effects: seedTrackedChanges.of({ changes: [], generation: parsePolicy.generation }),
+              effects: seedTrackedChanges.of({
+                changes: [],
+                generation: parsePolicy.generation,
+                placeholder: true,
+              }),
               annotations: Transaction.addToHistory.of(false),
             });
           } finally {

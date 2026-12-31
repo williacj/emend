@@ -73,7 +73,7 @@ import {
   type ParsedChange,
   type BufferChanges,
 } from "./trackedChanges";
-import type { UnsavedChange } from "./sessionPersistence";
+import type { UnsavedAttribution } from "./sessionPersistence";
 import type { DocumentStatusBarPlatform, DocumentStatusBarTrailingItem } from "./DocumentStatusBar";
 import {
   DocumentSaveStatus,
@@ -110,7 +110,7 @@ export interface EditorShellProps {
    */
   initialContent?: string;
   /** Who made the changes pending in `initialContent`, when it differs from disk. */
-  initialChanges?: readonly UnsavedChange[];
+  initialAttribution?: UnsavedAttribution;
   /**
    * Autosave debounce interval in ms (FR-ED-2). Injectable so the D23 e2e hook can pause autosave
    * (a large interval) and make dirty-window assertions deterministic instead of racing the live
@@ -296,7 +296,7 @@ export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
    */
   getContent(): string | undefined;
   /** The attribution that goes with [`getContent`] when the buffer is carried elsewhere. */
-  getUnsavedChanges(): UnsavedChange[] | undefined;
+  getUnsavedAttribution(): UnsavedAttribution | undefined;
   /** Stops old-path saves after a correlated external move has carried this buffer elsewhere. */
   retireAutosaveForMove(): void;
   /**
@@ -435,7 +435,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     batchAddressControl,
     providerStatuses = null,
     initialContent,
-    initialChanges,
+    initialAttribution,
     autosaveIntervalMs,
     revealMarkupAtCursor = false,
     externalChangePollMs,
@@ -757,7 +757,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     () => ({
       getContent: () =>
         viewRef.current ? serializeDocumentState(viewRef.current.state) : undefined,
-      getUnsavedChanges: () => surfaceRef.current?.unsavedChanges(),
+      getUnsavedAttribution: () => surfaceRef.current?.unsavedAttribution(),
       captureDictationTarget: () => surfaceRef.current?.captureDictationTarget() ?? false,
       retireDictationTarget: () => surfaceRef.current?.retireDictationTarget(),
       beginDictation: (generation) => surfaceRef.current?.beginDictation(generation) ?? false,
@@ -1314,7 +1314,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
           revealMarkupAtCursor: revealMarkupAtCursorRef.current,
           parseDocument: { root, path },
           parseGeneration: displayContent === content ? revision : null,
-          restoredChanges: displayContent === content ? undefined : initialChanges,
+          restoredAttribution: displayContent === content ? undefined : initialAttribution,
           keyBindings: [
             // Key spec comes from `editor/keymap.ts` (P2b-9b, #362) — the single place this
             // app's Cmd/Ctrl bindings are defined.

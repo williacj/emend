@@ -21,6 +21,13 @@ export interface UnsavedChange {
   note: string | null;
 }
 
+/** Mirrors `store::tab_session::UnsavedAttribution`: what an unsaved buffer knows about its
+ * changes. A marker it does not list is unrecorded, whatever the records say about the saved text. */
+export interface UnsavedAttribution {
+  changes: UnsavedChange[];
+  decided: string[];
+}
+
 export interface TabSnapshotPayload {
   path: string;
   /** Path-independent sidecar identity, present only for an untitled recovery document. */
@@ -35,8 +42,8 @@ export interface TabSnapshotPayload {
   lossNoticeCollapsed?: boolean;
   /** Decisions the buffer had not saved, so discarding it after a restart can take them back. */
   unsavedDecisions?: UnsavedDecisionPayload[];
-  /** The attributed changes pending in `unsavedContent`. */
-  unsavedChanges?: UnsavedChange[];
+  /** Who made the changes in `unsavedContent`; absent where the buffer could not say. */
+  unsavedAttribution?: UnsavedAttribution;
 }
 
 export interface SessionPayload {

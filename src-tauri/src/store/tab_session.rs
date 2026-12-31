@@ -82,6 +82,16 @@ pub struct UnsavedChange {
     pub note: Option<String>,
 }
 
+/// What a tab's unsaved buffer knows about its changes. A marker it does not list is unrecorded,
+/// whatever the records say about the saved text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsavedAttribution {
+    /// The attributed changes pending in the buffer.
+    pub changes: Vec<UnsavedChange>,
+    /// The ids of the changes the buffer has accepted or rejected.
+    pub decided: Vec<String>,
+}
+
 /// One open tab's restorable state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSnapshot {
@@ -130,9 +140,9 @@ pub struct TabSnapshot {
     /// Decisions the buffer had not saved, kept even when the buffer itself is over the cap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved_decisions: Vec<UnsavedDecision>,
-    /// The attributed changes pending in `unsaved_content` (FR-ED-4).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unsaved_changes: Vec<UnsavedChange>,
+    /// Who made the changes in `unsaved_content` (FR-ED-4). `None` where the buffer could not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved_attribution: Option<UnsavedAttribution>,
 }
 
 impl TabSnapshot {
@@ -154,14 +164,14 @@ impl TabSnapshot {
             unsaved_content_omitted,
             loss_notice_collapsed: false,
             unsaved_decisions: Vec::new(),
-            unsaved_changes: Vec::new(),
+            unsaved_attribution: None,
         }
     }
 
-    /// Attaches the attribution of the changes pending in this tab's unsaved content.
-    pub fn with_unsaved_changes(self, unsaved_changes: Vec<UnsavedChange>) -> TabSnapshot {
+    /// Attaches what this tab's unsaved content knows about its changes.
+    pub fn with_unsaved_attribution(self, attribution: Option<UnsavedAttribution>) -> TabSnapshot {
         TabSnapshot {
-            unsaved_changes,
+            unsaved_attribution: attribution,
             ..self
         }
     }

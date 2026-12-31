@@ -24,7 +24,7 @@ import {
   trackedChanges,
   bufferChanges,
   restoreUnsavedChanges,
-  unsavedChanges,
+  unsavedAttribution,
   type ParsedChange,
 } from "./trackedChanges";
 import { setDisplayMode, setSourceView, viewModeField } from "./viewMode";
@@ -730,7 +730,7 @@ describe("what a buffer says about its changes (#327)", () => {
   });
 
   it("restores an unsaved buffer's attribution over what parsing it alone reports", () => {
-    const held = unsavedChanges(viewWith(doc, attributed()).state);
+    const held = unsavedAttribution(viewWith(doc, attributed()).state)!;
     // Parsed again, the first change no longer joins and the second's record has landed on it.
     const [first, second] = attributed();
     const parsed = [
@@ -742,11 +742,33 @@ describe("what a buffer says about its changes (#327)", () => {
 
   it("takes a record away from a marker the unsaved buffer had attributed elsewhere", () => {
     const [first] = attributed();
-    const held = unsavedChanges(viewWith(doc, [first!]).state);
-    const moved = { ...ins(doc, "chg-1", "so"), full: { from: 0, to: 0 }, text: { from: 0, to: 0 } };
+    const held = unsavedAttribution(viewWith(doc, [first!]).state)!;
+    const moved = { ...ins(doc, "chg-1", "so"), recorded: true, full: { from: 0, to: 0 }, text: { from: 0, to: 0 } };
     expect(restoreUnsavedChanges([{ ...moved, author: "agent" }], held)[0]).toMatchObject({
       recorded: false,
       author: undefined,
     });
+  });
+
+  it("takes a decided change's record from a marker typed like it, and keeps it decided", () => {
+    const view = viewWith(doc, attributed());
+    decideChange(view, "chg-1", "accept");
+    decideChange(view, "chg-2", "reject");
+    const held = unsavedAttribution(view.state)!;
+    expect(held).toEqual({ changes: [], decided: ["chg-1", "chg-2"] });
+
+    // The parse of the restored buffer joins the still-saved record to the typed twin.
+    const [first] = attributed();
+    const restored = restoreUnsavedChanges([first!], held);
+    expect(restored[0]).toMatchObject({ recorded: false, author: undefined, note: undefined });
+    const again = viewWith(doc, []);
+    again.dispatch({ effects: seedTrackedChanges.of({ changes: restored, decided: held.decided }) });
+    expect(bufferChanges(again.state)!.decided).toEqual(["chg-1", "chg-2"]);
+  });
+
+  it("cannot say who made what until a parse has seeded the buffer", () => {
+    const view = viewWith(doc, attributed());
+    view.dispatch({ effects: seedTrackedChanges.of({ changes: [], placeholder: true }) });
+    expect(unsavedAttribution(view.state)).toBeUndefined();
   });
 });

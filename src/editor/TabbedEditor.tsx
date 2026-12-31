@@ -77,7 +77,7 @@ import {
   relativeToProjectRoot,
 } from "../stores/menu";
 import { isMac } from "./keymap";
-import type { UnsavedChange, UnsavedDecisionPayload } from "./sessionPersistence";
+import type { UnsavedAttribution, UnsavedDecisionPayload } from "./sessionPersistence";
 import type { BufferChanges } from "./trackedChanges";
 import { getRunState } from "../timeline/agentActivity";
 import { useRenderRecoveryAttempt } from "../renderRecovery/context";
@@ -711,7 +711,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
   const restoredContentRef = useRef(restoredContent);
   restoredContentRef.current = restoredContent;
   // Who made the changes in each `restoredContent` buffer, seeded into the editor that mounts it.
-  const restoredChangesRef = useRef(new Map<string, UnsavedChange[]>());
+  const restoredAttributionRef = useRef(new Map<string, UnsavedAttribution>());
   const editorHandles = useRef(new Map<string, EditorShellHandle>());
   const refCallbacks = useRef(new Map<string, (handle: EditorShellHandle | null) => void>());
   /**
@@ -724,12 +724,15 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
    */
   const liveContentOf = (path: string): string =>
     editorHandles.current.get(path)?.getContent() ?? restoredContentRef.current.get(path) ?? "";
-  const unsavedChangesOf = (path: string): UnsavedChange[] =>
-    editorHandles.current.get(path)?.getUnsavedChanges()
-      ?? restoredChangesRef.current.get(path)
-      ?? [];
+  // A mounted buffer that cannot say is unknown: what was carried in described other content.
+  const unsavedAttributionOf = (path: string): UnsavedAttribution | undefined => {
+    const handle = editorHandles.current.get(path);
+    return handle?.getContent() === undefined
+      ? restoredAttributionRef.current.get(path)
+      : handle.getUnsavedAttribution();
+  };
   const sessionPayloadOf = (state: TabsState): SessionPayload =>
-    toSessionPayload(state, liveContentOf, unsavedDecisionsOf, unsavedChangesOf);
+    toSessionPayload(state, liveContentOf, unsavedDecisionsOf, unsavedAttributionOf);
   /**
    * Reads [`TabbedEditorHandle.openDocuments`] off the live tab state — see that method's docs.
    *
@@ -1062,7 +1065,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
         from,
         to,
         content: editorHandles.current.get(from)?.getContent(),
-        changes: unsavedChangesOf(from),
+        attribution: unsavedAttributionOf(from),
       }),
     );
     // Every identity whose editor state this transition invalidates: each old path, and each
@@ -1091,8 +1094,10 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       }
       return next;
     });
-    for (const path of evicted) restoredChangesRef.current.delete(path);
-    for (const { to, changes } of carried) restoredChangesRef.current.set(to, changes);
+    for (const path of evicted) restoredAttributionRef.current.delete(path);
+    for (const { to, attribution } of carried) {
+      if (attribution) restoredAttributionRef.current.set(to, attribution);
+    }
     setRestoredContent((previous) => {
       const next = new Map(previous);
       for (const path of evicted) next.delete(path);
@@ -1265,9 +1270,9 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           for (const tab of session.tabs) {
             if (tab.unsavedContent !== null) overrides.set(tab.path, tab.unsavedContent);
           }
-          restoredChangesRef.current = new Map(
-            session.tabs.map((tab) => [tab.path, tab.unsavedChanges ?? []]),
-          );
+          restoredAttributionRef.current = new Map(session.tabs.flatMap((tab) =>
+            tab.unsavedAttribution ? [[tab.path, tab.unsavedAttribution] as const] : [],
+          ));
           bufferDecisions.current = new Map(session.tabs.map((tab) => [
             tab.path,
             new Map((tab.unsavedDecisions ?? []).map(
@@ -2201,7 +2206,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 adoptedPath={tab.surfaceIdentity ? tab.path : undefined}
                 adoptedBaseline={tab.surfaceIdentity ? adoptedBaselines.get(tab.path) : undefined}
                 content={restoredContent.get(tab.path) ?? ""}
-                initialChanges={restoredChangesRef.current.get(tab.path)}
+                initialAttribution={restoredAttributionRef.current.get(tab.path)}
                 liveOverCap={liveOverCapPaths.has(tab.path)}
                 recoveryContentOmitted={tab.recoveryContentOmitted === true}
                 unsupportedSource={tab.recoveredFrom !== undefined && !isSupportedDocumentPath(tab.recoveredFrom)}
@@ -2287,7 +2292,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 platform={platform}
                 providerStatuses={providerStatuses}
                 initialContent={restoredContent.get(tab.path)}
-                initialChanges={restoredChangesRef.current.get(tab.path)}
+                initialAttribution={restoredAttributionRef.current.get(tab.path)}
                 autosaveIntervalMs={autosaveIntervalMs}
                 revealMarkupAtCursor={revealMarkupAtCursor}
                 externalChangePollMs={externalChangePollMs}

@@ -18,7 +18,7 @@ import { Decoration, type DecorationSet, EditorView, type KeyBinding, keymap } f
 import { invertedEffects } from "@codemirror/commands";
 import { KEYMAP } from "./keymap";
 import { serializeDocumentState } from "./document";
-import type { UnsavedChange } from "./sessionPersistence";
+import type { UnsavedAttribution } from "./sessionPersistence";
 import {
   revealAtCursorEnabledField,
   setRevealAtCursorEnabled,
@@ -121,6 +121,10 @@ export interface TrackedChangesSeed {
   groups?: string[][];
   /** Agent notes by change id (from the MCP delivery, if any). */
   notes?: Record<string, string>;
+  /** The ids a restored buffer had already decided. */
+  decided?: string[];
+  /** An empty stand-in while a parse is pending, which says nothing about who made what. */
+  placeholder?: boolean;
 }
 
 /** Seed (or replace) the whole snapshot — dispatched when a document opens or an agent delivers. */
@@ -448,17 +452,20 @@ export function trackedChanges(state: EditorState): LiveChange[] {
   return state.field(trackedChangesField, false) ?? [];
 }
 
-/** The ids this buffer has accepted or rejected, kept in step with undo and redo. */
-export const decidedChangesField = StateField.define<string[]>({
-  create: () => [],
+/** The ids this buffer has accepted or rejected, kept in step with undo and redo; `null` until a
+ * parse has said what the buffer holds. */
+export const decidedChangesField = StateField.define<string[] | null>({
+  create: () => null,
   update(value, tr) {
     let next = value;
     for (const effect of tr.effects) {
-      if (effect.is(seedTrackedChanges)) next = [];
-      if (effect.is(dropTrackedChanges)) next = [...next, ...effect.value];
+      if (effect.is(seedTrackedChanges)) {
+        next = effect.value.placeholder ? null : (effect.value.decided ?? []);
+      }
+      if (effect.is(dropTrackedChanges)) next = [...(next ?? []), ...effect.value];
       if (effect.is(restoreTrackedChanges)) {
         const restored = new Set(effect.value.map((change) => change.id));
-        next = next.filter((id) => !restored.has(id));
+        next = next?.filter((id) => !restored.has(id)) ?? null;
       }
     }
     return next;
@@ -485,10 +492,13 @@ export function changesOf(view: EditorView | null, content: string): BufferChang
   return bufferChanges(view.state);
 }
 
-/** The attributed changes pending in a buffer that has not been saved (FR-ED-4), for hot exit. */
-export function unsavedChanges(state: EditorState): UnsavedChange[] {
+/** What an unsaved buffer knows about its changes (FR-ED-4), for hot exit; `undefined` before a
+ * parse has seeded it. */
+export function unsavedAttribution(state: EditorState): UnsavedAttribution | undefined {
+  const decided = state.field(decidedChangesField, false);
+  if (!decided) return undefined;
   const attributed = trackedChanges(state).filter((change) => change.author !== undefined);
-  return attributed.map((change) => ({
+  const changes = attributed.map((change) => ({
     id: change.id,
     ...innerSpan(change),
     group: attributed.filter((other) => other.groupId === change.groupId).length > 1
@@ -497,24 +507,24 @@ export function unsavedChanges(state: EditorState): UnsavedChange[] {
     author: change.author!,
     note: change.note ?? null,
   }));
+  return { changes, decided };
 }
 
 /** A parse of a restored unsaved buffer, with each change attributed as that buffer had it. The
- * parse alone joins records to the saved text, so it misses a change edited since, and can give one
- * change's record to another that now reads like it. */
+ * parse alone joins records to the saved text, so it misses a change edited since, and can give a
+ * record to a marker that now reads like its change. */
 export function restoreUnsavedChanges(
   parsed: ParsedChange[],
-  unsaved: readonly UnsavedChange[],
+  unsaved: UnsavedAttribution,
 ): ParsedChange[] {
-  const claimed = new Set(unsaved.map((change) => change.id));
   return parsed.map((change, ordinal) => {
     const inner = change.kind === "substitution" ? change.old : change.text;
-    const held = unsaved.find((other) => other.from === inner.from && other.to === inner.to);
+    const held = unsaved.changes.find((other) => other.from === inner.from && other.to === inner.to);
     if (held) {
       const { id, group, author, note } = held;
       return { ...change, id, recorded: true, group, author, note: note ?? undefined };
     }
-    if (!claimed.has(change.id)) return change;
+    if (!change.recorded) return change;
     const id = `snap:restored:${ordinal}`;
     return { ...change, id, recorded: false, group: null, author: undefined, note: undefined };
   });

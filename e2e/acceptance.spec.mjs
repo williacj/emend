@@ -8317,9 +8317,58 @@ test.describe("FR-ED-4 who made a change survives editing and a restart (#327)",
     await openDocument(page, project, "other.md");
     await page.getByRole("tab", { name: project.path, exact: false }).click();
     const sessionPath = join(project.root, ".emend", "tab-session.json");
-    await expect.poll(() => readFileSync(sessionPath, "utf8")).toMatch(/Yes\. Alpha.*very.*unsaved_changes/s);
+    await expect.poll(() => readFileSync(sessionPath, "utf8")).toMatch(/Yes\. Alpha.*very.*unsaved_attribution/s);
     expect(project.readSaved()).toBe(delivered);
 
     await restartAndExpectAttribution(page);
+  });
+
+  // Accepts the recorded insertion without saving, types an identical marker, then restarts.
+  async function acceptTypeTwinAndRestart(page) {
+    const original = "Alpha one.\n";
+    project = createFixtureProject(original);
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
+    await proposeChanges(project.root, project.path, original, [
+      { range: { offset: original.indexOf(" one"), length: 0 }, replacement: " bigger", note: "size" },
+    ], "Sized it.");
+    await expect(page.locator(".cm-redlineInsert")).toHaveText(" bigger");
+    await page.locator(".cm-redlineInsert").click();
+    await page.getByRole("dialog").getByRole("button", { name: "✓ Accept" }).click();
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.type("Typed {++ bigger++}\n");
+    writeFileSync(join(project.root, "other.md"), "Other.\n");
+    await openDocument(page, project, "other.md");
+    await page.getByRole("tab", { name: project.path, exact: false }).click();
+    const sessionPath = join(project.root, ".emend", "tab-session.json");
+    await expect.poll(() => readFileSync(sessionPath, "utf8")).toContain("Typed {++ bigger++}");
+    expect(project.readSaved()).toBe("Alpha{++ bigger++} one.\n");
+    await page.reload();
+    await page.getByRole("button", { name: "Rich text", exact: true }).click();
+  }
+
+  async function expectUnrecorded(page) {
+    await page.locator(".cm-content:visible .cm-redlineInsert").click();
+    const dialog = page.getByRole("dialog", { name: "no author recorded · insertion: review change" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).not.toContainText("why:");
+  }
+
+  test("a marker typed like an accepted change stays unrecorded after a restart with it unsaved", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page);
+    await expectUnrecorded(page);
+  });
+
+  test("a marker typed like an accepted change stays unrecorded once saved after a restart", async ({ page }) => {
+    await acceptTypeTwinAndRestart(page);
+    await expect(page.locator(".cm-content:visible .cm-redlineInsert")).toBeVisible();
+    await visibleEditor(page).click();
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe("Typed {++ bigger++}\n");
+    await page.reload();
+    await expectUnrecorded(page);
   });
 });

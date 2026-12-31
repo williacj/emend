@@ -2,7 +2,7 @@
 // ABOUTME: authority lives in Rust") — open/switch/close transitions, dirty tracking, the
 // ABOUTME: dirty-close guard predicate (FR-ED-3), and mapping to/from the persisted session shape.
 import type { SessionPayload } from "../editor/ipc";
-import type { UnsavedChange, UnsavedDecisionPayload } from "../editor/sessionPersistence";
+import type { UnsavedAttribution, UnsavedDecisionPayload } from "../editor/sessionPersistence";
 import { ancestorsOf, movedPath, type ProjectFileMove } from "./project";
 
 /** One open tab: its identity (`path`) and whether it currently differs from disk. */
@@ -526,7 +526,7 @@ export function toSessionPayload(
   state: TabsState,
   contentOf: (path: string) => string,
   unsavedDecisionsOf: (path: string) => UnsavedDecisionPayload[] = () => [],
-  unsavedChangesOf: (path: string) => UnsavedChange[] = () => [],
+  unsavedAttributionOf: (path: string) => UnsavedAttribution | undefined = () => undefined,
 ): SessionPayload {
   return {
     tabs: state.tabs.map((t) => {
@@ -539,7 +539,8 @@ export function toSessionPayload(
           : t.dirty || isRecoveredTab(t)
             ? content
             : null;
-      const unsavedChanges = unsavedContent === null ? [] : unsavedChangesOf(t.path);
+      const unsavedAttribution =
+        unsavedContent === null ? undefined : unsavedAttributionOf(t.path);
       return {
         path: t.path,
         ...(isRecoveredTab(t) && t.docId ? { docId: t.docId } : {}),
@@ -553,7 +554,7 @@ export function toSessionPayload(
           ? { lossNoticeCollapsed: true }
           : {}),
         ...(unsavedDecisions.length > 0 ? { unsavedDecisions } : {}),
-        ...(unsavedChanges.length > 0 ? { unsavedChanges } : {}),
+        ...(unsavedAttribution ? { unsavedAttribution } : {}),
       };
     }),
     activePath: state.activePath,

@@ -43,7 +43,7 @@ import {
   type SaveRunner,
 } from "./autosave";
 import { changesOf, type BufferChanges } from "./trackedChanges";
-import type { UnsavedChange } from "./sessionPersistence";
+import type { UnsavedAttribution } from "./sessionPersistence";
 import {
   createExternalChangePoller,
   DEFAULT_EXTERNAL_CHANGE_POLL_MS,
@@ -137,7 +137,7 @@ export interface UntitledDocumentProps {
     changes?: BufferChanges,
   ) => Promise<boolean>;
   /** Who made the changes pending in `content`, restored with it. */
-  initialChanges?: readonly UnsavedChange[];
+  initialAttribution?: UnsavedAttribution;
   autosaveIntervalMs?: number;
   /** App-global reveal preference, applied without remounting the pathless document (TD-26). */
   revealMarkupAtCursor?: boolean;
@@ -207,7 +207,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   onSaveAdopted,
   onAdoptedSaved,
   onSaveAsAdopted,
-  initialChanges,
+  initialAttribution,
   autosaveIntervalMs,
   revealMarkupAtCursor = false,
   externalChangePollMs,
@@ -381,7 +381,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   useEffect(() => {
     surfaceRef.current?.mount({
       content,
-      restoredChanges: initialChanges,
+      restoredAttribution: initialAttribution,
       revealMarkupAtCursor,
       parseDocument: docId && root ? { root, docId } : null,
       parseGeneration: null,
@@ -589,7 +589,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
 
   useImperativeHandle(ref, () => ({
     getContent: () => viewRef.current ? serializeDocumentState(viewRef.current.state) : undefined,
-    getUnsavedChanges: () => surfaceRef.current?.unsavedChanges(),
+    getUnsavedAttribution: () => surfaceRef.current?.unsavedAttribution(),
     captureDictationTarget: () => surfaceRef.current?.captureDictationTarget() ?? false,
     retireDictationTarget: () => surfaceRef.current?.retireDictationTarget(),
     beginDictation: (generation) => surfaceRef.current?.beginDictation(generation) ?? false,
