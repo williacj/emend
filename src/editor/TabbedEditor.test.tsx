@@ -4974,6 +4974,97 @@ describe("editor/TabbedEditor — a session draft is never older than a save (#4
 
     await waitFor(() => expect(events).toContain("file:newer text\n"));
     expect(sessionBeforeTheFile("/project")).toBe("session:/project:newer text\n");
+    // The flush itself is protected too, for text typed after the switch recorded the buffer.
+    const superseded = events.indexOf("superseded:/project:a.md:newer text\n");
+    expect(superseded).toBeGreaterThanOrEqual(0);
+    expect(superseded).toBeLessThan(events.indexOf("file:newer text\n"));
+  });
+
+  it("records text typed during a project switch's session write before it flushes the file", async () => {
+    restoreDraft("older draft\n");
+    const rendered = render(
+      <TabbedEditor request={request("/project", "a.md")} autosaveIntervalMs={60_000} />,
+    );
+    await waitForActiveEditorView();
+    replaceActiveTextbox("newer text\n");
+    let finishSessionWrite: (() => void) | undefined;
+    const write = saveTabSessionMock.getMockImplementation()!;
+    saveTabSessionMock.mockImplementation(async (root: string, payload: SessionPayload) => {
+      const receipt = await write(root, payload);
+      if (root === "/project" && payload.tabs[0]?.unsavedContent === "newer text\n") {
+        await new Promise<void>((resolve) => {
+          finishSessionWrite = resolve;
+        });
+      }
+      return receipt;
+    });
+
+    rendered.rerender(
+      <TabbedEditor request={request("/other", "b.md")} autosaveIntervalMs={60_000} />,
+    );
+    await waitFor(() => expect(finishSessionWrite).toBeTypeOf("function"));
+    replaceActiveTextbox("typed during the switch\n");
+    finishSessionWrite!();
+
+    await waitFor(() => expect(events).toContain("file:typed during the switch\n"));
+    const sessions = events
+      .slice(0, events.indexOf("file:typed during the switch\n"))
+      .filter((event) => event.startsWith("session:/project:"));
+    expect(sessions.slice(-1)[0]).toBe("session:/project:typed during the switch\n");
+  });
+
+  it("stays on the project, and writes no file, when a switch cannot protect an older draft", async () => {
+    restoreDraft("older draft\n");
+    const onError = vi.fn();
+    const tabbed = (root: string, path: string) => (
+      <TabbedEditor request={request(root, path)} autosaveIntervalMs={60_000} onError={onError} />
+    );
+    const rendered = render(tabbed("/project", "a.md"));
+    await waitForActiveEditorView();
+    await waitFor(() => expect(saveTabSessionMock).toHaveBeenCalled());
+    const unrecorded = new Error("app data unwritable");
+    saveTabSessionMock.mockRejectedValue(new Error("session disk full"));
+    supersedeSessionDraftMock.mockRejectedValue(unrecorded);
+    replaceActiveTextbox("newer text\n");
+
+    rendered.rerender(tabbed("/other", "b.md"));
+
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(unrecorded));
+    expect(saveDocumentMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("tab", { name: /b\.md/ })).toBeNull();
+    expectActiveTextbox("newer text\n");
+  });
+
+  it("carries a saved text, not the draft it superseded, into a later session write", async () => {
+    loadTabSessionMock.mockResolvedValueOnce({
+      tabs: [
+        { path: "a.md", unsavedContent: "older a\n", recoveredFrom: null },
+        { path: "b.md", unsavedContent: "older b\n", recoveredFrom: null },
+      ],
+      activePath: "a.md",
+    });
+    render(<TabbedEditor request={request("/project", "a.md")} autosaveIntervalMs={60_000} />);
+    await waitForActiveEditorView();
+    await waitFor(() => expect(saveTabSessionMock).toHaveBeenCalled());
+    const write = saveTabSessionMock.getMockImplementation()!;
+    saveTabSessionMock.mockRejectedValue(new Error("session disk full"));
+    replaceActiveTextbox("saved a\n");
+    pressSave();
+    await waitFor(() => expect(events).toContain("file:saved a\n"));
+
+    fireEvent.click(screen.getByRole("tab", { name: /b\.md/ }));
+    await waitForActiveEditorView();
+    replaceActiveTextbox("saved b\n");
+    // The session recovers only now, so its last commit still holds both restored drafts.
+    saveTabSessionMock.mockClear().mockImplementation(write);
+    pressSave();
+
+    await waitFor(() => expect(events).toContain("file:saved b\n"));
+    const written = saveTabSessionMock.mock.calls.map(
+      ([, payload]) => (payload as SessionPayload).tabs[0].unsavedContent,
+    );
+    expect(written).not.toEqual([]);
+    expect(written).not.toContain("older a\n");
   });
 
   it("restores a draft that matches its file as a saved tab", async () => {

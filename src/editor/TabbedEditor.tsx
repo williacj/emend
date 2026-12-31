@@ -682,6 +682,9 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
   // Whether the latest session write of this session succeeded. Until one has, the session file may
   // hold a draft that `lastPersistedSession` does not show.
   const sessionWriteSucceeded = useRef(false);
+  // Drafts in `lastPersistedSession` that a save superseded without replacing them, keyed by tab
+  // path: what a write built on that session carries instead.
+  const supersededDrafts = useRef(new Map<string, Partial<SessionPayload["tabs"][number]>>());
   const stagedDecisions = useRef(new Map<string, StagedDecision>());
   // What each tab's buffer has decided, against what it had decided when it last matched disk, so
   // that throwing the buffer away can take the difference back. The unsaved part rides in the tab
@@ -825,7 +828,10 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       : saveTabSession(projectRoot, payload, policy);
     const receipt = recoveryAttempt ? recoveryAttempt.sessionGate.save(payload, save) : save();
     void Promise.resolve(receipt).then(
-      () => { sessionWriteSucceeded.current = true; },
+      () => {
+        sessionWriteSucceeded.current = true;
+        supersededDrafts.current.clear();
+      },
       () => { sessionWriteSucceeded.current = false; },
     );
     return receipt;
@@ -848,7 +854,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
    * draft needs nothing, since it restores from its file.
    *
    * A session write that fails is reported, and the backend records instead that this write
-   * supersedes the session's draft, so the save goes ahead. Resolves `false`, to hold the write
+   * supersedes the session's draft, so the save goes ahead. So does a save flushed after a project
+   * switch, whose session is no longer this one's to write. Resolves `false`, to hold the write
    * back, only when neither could be recorded.
    */
   const recordDraftBeforeWrite = (
@@ -857,33 +864,41 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     content: string,
     written: string,
   ): Promise<boolean> => {
-    if (projectRoot !== rootRef.current) return Promise.resolve(true);
     const live = editorHandles.current.get(path)?.getContent();
     // Text typed since this write was asked for is newer still, and stays.
     const unsavedContent = live === undefined || live === content ? written : live;
     const attribution = live === undefined ? undefined : unsavedAttributionOf(path);
+    const draft = {
+      unsavedContent,
+      ...(attribution ? { unsavedAttribution: attribution } : {}),
+    };
     return queueSessionOperation(async () => {
-      const committed = lastPersistedSession.current;
-      const held = committed?.tabs.find((tab) => tab.path === path);
-      if (held?.unsavedContent === unsavedContent) return true;
-      if (committed && held && held.unsavedContent !== null) {
-        try {
-          const receipt = await saveRecoverySession(projectRoot, {
-            ...committed,
-            tabs: committed.tabs.map((tab) => tab === held
-              ? {
-                ...tab,
-                unsavedContent,
-                ...(attribution ? { unsavedAttribution: attribution } : {}),
-              }
-              : tab),
-          });
-          if (receipt?.session) lastPersistedSession.current = receipt.session;
+      // Read here rather than at the call: a project switch may have committed while this waited.
+      if (projectRoot === rootRef.current) {
+        const committed = lastPersistedSession.current;
+        const held = committed?.tabs.find((tab) => tab.path === path);
+        if (held?.unsavedContent === unsavedContent) {
+          supersededDrafts.current.delete(path);
           return true;
-        } catch (error: unknown) {
-          onError?.(error);
         }
-      } else if (sessionWriteSucceeded.current) {
+        if (committed && held && held.unsavedContent !== null) {
+          try {
+            const receipt = await saveRecoverySession(projectRoot, {
+              ...committed,
+              tabs: committed.tabs.map((tab) => tab === held
+                ? { ...tab, ...draft }
+                : { ...tab, ...supersededDrafts.current.get(tab.path) }),
+            });
+            if (receipt?.session) lastPersistedSession.current = receipt.session;
+            return true;
+          } catch (error: unknown) {
+            onError?.(error);
+          }
+        } else if (sessionWriteSucceeded.current) {
+          return true;
+        }
+        await supersedeSessionDraft(projectRoot, path, written);
+        supersededDrafts.current.set(path, draft);
         return true;
       }
       await supersedeSessionDraft(projectRoot, path, written);
@@ -1307,20 +1322,30 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           // authority boundary through an optimistically changed `rootRef`.
           await sessionSaveRef.current.catch(() => undefined);
           const session = await beginRecoverySession(request.root);
-          // The outgoing save and authority acquisition are asynchronous. A native close can latch
-          // finalization while either is pending, so recheck at the commit boundary as well as at
-          // effect entry; the immutable close payload must remain the only state that can win.
+          // The switch unmounts the outgoing editors, and each flushes its pending save. Their
+          // unsaved buffers go into the outgoing session first, until a pass finds nothing typed
+          // since. Where one cannot be protected, the switch is abandoned and the buffers stay.
+          const recorded = new Map<string, string>();
+          while (previousRoot) {
+            const unrecorded = tabsRef.current.tabs
+              .filter((tab) => tab.dirty)
+              .map((tab) => ({ path: tab.path, content: liveContentOf(tab.path) }))
+              .filter(({ path, content }) => recorded.get(path) !== content);
+            if (unrecorded.length === 0) break;
+            for (const { path, content } of unrecorded) {
+              if (!await recordDraftBeforeWrite(previousRoot, path, content, content)) {
+                await endRecoverySession(request.root);
+                return;
+              }
+              recorded.set(path, content);
+            }
+          }
+          // The waits above are asynchronous. A native close can latch finalization during one, so
+          // recheck at the commit boundary as well as at effect entry; the immutable close payload
+          // must remain the only state that can win.
           if (!mountedRef.current || sessionFinalizingRef.current) {
             await endRecoverySession(request.root);
             return;
-          }
-          // The switch unmounts the outgoing editors, and each flushes its pending save. Their
-          // unsaved buffers go into the outgoing session first, so no flushed save outruns its draft.
-          if (previousRoot) {
-            for (const tab of tabsRef.current.tabs.filter((candidate) => candidate.dirty)) {
-              const content = liveContentOf(tab.path);
-              await recordDraftBeforeWrite(previousRoot, tab.path, content, content);
-            }
           }
           loadedPaths.current.clear();
           rollbackPaths.current.clear();
@@ -1337,6 +1362,7 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           rootRef.current = request.root;
           lastPersistedSession.current = session;
           sessionWriteSucceeded.current = false;
+          supersededDrafts.current.clear();
           stagedDecisions.current.clear();
           setSessionFailure(null);
           setSessionFinalizing(false);

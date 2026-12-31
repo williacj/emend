@@ -494,11 +494,11 @@ pub fn save_tab_session_on(
         ));
     }
     crate::store::tab_session::save(&canonical, &materialized)?;
-    // The session is committed either way: a record kept too long only matches the same draft.
-    let _ = superseded_drafts::retain_held(
-        &superseded_path(&coordinator.app_local_data_dir, &canonical),
-        &materialized,
-    );
+    // The session is committed either way, so a record that cannot be removed does not fail it.
+    let _ = superseded_drafts::clear(&superseded_path(
+        &coordinator.app_local_data_dir,
+        &canonical,
+    ));
     let revision = session_revision(&materialized)?;
     Ok(TabSessionReceipt {
         revision,
@@ -899,9 +899,28 @@ mod tests {
             drafted.restored().as_deref(),
             Some("saved\nand typed since\n")
         );
+    }
 
-        // The record went with the draft it named, so the same text typed again is kept.
+    #[test]
+    fn a_draft_recorded_again_after_a_superseding_save_is_restored() {
+        let drafted = DraftedProject::new();
+        drafted.supersede("saved\n");
+        drafted.file_holds("saved\n");
+
+        // The same text as the superseded draft, typed again after the save.
         drafted.records(Some("old draft"));
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+    }
+
+    #[test]
+    fn a_fresh_draft_survives_the_file_returning_to_an_earlier_save() {
+        let drafted = DraftedProject::new();
+        drafted.supersede("first save\n");
+        drafted.supersede("second save\n");
+        drafted.file_holds("second save\n");
+        drafted.records(Some("old draft"));
+
+        drafted.file_holds("first save\n");
         assert_eq!(drafted.restored().as_deref(), Some("old draft"));
     }
 

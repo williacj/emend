@@ -171,10 +171,15 @@ of the superseded draft, and `saved`, the revision of each text a save then wrot
 LF line endings.
 `begin_tab_session` restores a tab from its file, as a saved tab, only when the session's draft
 matches `draft` and the file matches one of `saved`. A file that another program has since changed
-matches none, so the draft is restored. The next session write that no longer holds that draft drops
-the record. A missing or unreadable record supersedes nothing. If neither the session nor this
-record can be written, Emend does not write the document's file: the tab stays unsaved, and the
-failure is reported.
+matches none, so the draft is restored. The next successful session write removes the record file:
+what that write holds is current, even where it repeats a superseded draft, and Emend carries the
+saved text into it in place of one. A missing or unreadable record supersedes nothing. If neither
+the session nor this record can be written, Emend does not write the document's file: the tab stays
+unsaved, and the failure is reported.
+
+A project switch first writes the outgoing project's unsaved buffers to its session, and stays on
+that project if one cannot be protected. A save flushed after the switch records its draft as
+superseded.
 
 ## The per-tab unsaved-content cap
 

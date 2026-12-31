@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use textops::Revision;
 
 use crate::store::atomic;
-use crate::store::tab_session::Session;
 
 /// One tab's superseded draft, held as text revisions: the draft still in the session file, and
 /// each text a save then put in the document's file.
@@ -70,21 +69,11 @@ pub fn is_superseded(file: &Path, path: &str, draft: &str, on_disk: &str) -> boo
     })
 }
 
-/// Drops the records whose draft `session`, now durable, no longer holds.
-pub fn retain_held(file: &Path, session: &Session) -> io::Result<()> {
-    let mut records = load(file);
-    let before = records.len();
-    records.retain(|path, entry| {
-        session.tabs.iter().any(|tab| {
-            &tab.path == path
-                && tab
-                    .unsaved_content
-                    .as_deref()
-                    .is_some_and(|draft| text_hash(draft) == entry.draft)
-        })
-    });
-    if records.len() == before {
-        return Ok(());
+/// Drops every record, once a session write has succeeded. That write holds what each tab held
+/// when it was asked for, so a draft in it is current even where it repeats a superseded one.
+pub fn clear(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
-    store(file, &records)
 }
