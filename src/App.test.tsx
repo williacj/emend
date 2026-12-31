@@ -4121,62 +4121,62 @@ describe("App", () => {
     });
 
     describe("J13's outbound line on the message sent from the live editor", () => {
-    function sentCard(text: string): HTMLElement {
-      return screen.getByText(text).closest<HTMLElement>("article")!;
-    }
+      function sentCard(text: string): HTMLElement {
+        return screen.getByText(text).closest<HTMLElement>("article")!;
+      }
 
-    async function editActiveDocument(insert: string) {
-      window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
-      const view = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
-      await act(async () => { view.dispatch({ changes: { from: view.state.doc.length, insert } }); });
-      await waitFor(() => expect(document.querySelector('[role="tab"][data-dirty="true"]')).not.toBeNull());
-    }
+      async function editActiveDocument(insert: string) {
+        window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000);
+        const view = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+        await act(async () => { view.dispatch({ changes: { from: view.state.doc.length, insert } }); });
+        await waitFor(() => expect(document.querySelector('[role="tab"][data-dirty="true"]')).not.toBeNull());
+      }
 
-    it.each([
-      ["within", " unsaved", "carried outline.md as edited"],
-      ["over", "é".repeat(131_073), "carried outline.md by name only — over Emend’s size limit"],
-    ])("records on the sent message that unsaved text %s the size limit was in play, and keeps it through save, edit, switch and close", async (_size, insert, line) => {
-      openDocumentMock.mockResolvedValue({ content: "# Outline\n", revision: "r0" });
-      saveDocumentMock.mockResolvedValue("r1");
-      render(<App />);
-      await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
-      await waitForActiveEditorView();
-      await editActiveDocument(insert);
+      it.each([
+        ["within", " unsaved", "carried outline.md as edited"],
+        ["over", "é".repeat(131_073), "carried outline.md by name only — over Emend’s size limit"],
+      ])("records on the sent message that unsaved text %s the size limit was in play, and keeps it through save, edit, switch and close", async (_size, insert, line) => {
+        openDocumentMock.mockResolvedValue({ content: "# Outline\n", revision: "r0" });
+        saveDocumentMock.mockResolvedValue("r1");
+        render(<App />);
+        await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+        await waitForActiveEditorView();
+        await editActiveDocument(insert);
 
-      sendMessage("tighten this");
+        sendMessage("tighten this");
 
-      expect(within(sentCard("tighten this")).getByText(line)).toBeInTheDocument();
-      expect(within(sentCard("tighten this")).getByText("↑ OUT")).toBeInTheDocument();
-      await act(async () => { window.__EMEND_E2E__?.setAutosaveIntervalMs(1); });
-      await waitFor(() => expect(saveDocumentMock).toHaveBeenCalled());
-      await waitFor(() => expect(document.querySelector('[role="tab"][data-dirty="true"]')).toBeNull());
-      expect(within(sentCard("tighten this")).getByText(line)).toBeInTheDocument();
-      await editActiveDocument(" again");
-      await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/second.md"); });
-      expect(within(sentCard("tighten this")).getByText(line)).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "Close notes/outline.md" }));
-      const guard = screen.queryByRole("button", { name: /discard|don’t save/i });
-      if (guard) fireEvent.click(guard);
-      await waitFor(() => expect(screen.queryByRole("tab", { name: /outline\.md/ })).toBeNull());
-      expect(within(sentCard("tighten this")).getByText(line)).toBeInTheDocument();
-    });
-
-    it.each([
-      ["within", "SCRATCH SERMON TEXT", "carried all of “Untitled — recovered from notes/seed.md”"],
-      ["over", "é".repeat(131_073), "carried “Untitled — recovered from notes/seed.md” by name only — over Emend’s size limit"],
-    ])("names an untitled document %s the size limit by its tab's label on the sent message", async (_size, content, line) => {
-      loadTabSessionMock.mockResolvedValue({
-        tabs: [{ path: "untitled:1:notes/seed.md", unsavedContent: content, recoveredFrom: "notes/seed.md" }],
-        activePath: "untitled:1:notes/seed.md",
+        expect(within(sentCard("tighten this")).getByText(line)).toBeInTheDocument();
+        expect(within(sentCard("tighten this")).getByText("↑ OUT")).toBeInTheDocument();
+        await act(async () => { window.__EMEND_E2E__?.setAutosaveIntervalMs(1); });
+        await waitFor(() => expect(saveDocumentMock).toHaveBeenCalled());
+        await waitFor(() => expect(document.querySelector('[role="tab"][data-dirty="true"]')).toBeNull());
+        expect(within(sentCard("tighten this")).getByText(line)).toBeInTheDocument();
+        await editActiveDocument(" again");
+        await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/second.md"); });
+        expect(within(sentCard("tighten this")).getByText(line)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Close notes/outline.md" }));
+        const guard = screen.queryByRole("button", { name: /discard|don’t save/i });
+        if (guard) fireEvent.click(guard);
+        await waitFor(() => expect(screen.queryByRole("tab", { name: /outline\.md/ })).toBeNull());
+        expect(within(sentCard("tighten this")).getByText(line)).toBeInTheDocument();
       });
-      render(<App />);
-      window.__EMEND_E2E__?.openProjectFolder("/project");
-      await screen.findByRole("tab", { name: /recovered from notes\/seed\.md/ });
 
-      sendMessage("proofread this");
+      it.each([
+        ["within", "SCRATCH SERMON TEXT", "carried all of “Untitled — recovered from notes/seed.md”"],
+        ["over", "é".repeat(131_073), "carried “Untitled — recovered from notes/seed.md” by name only — over Emend’s size limit"],
+      ])("names an untitled document %s the size limit by its tab's label on the sent message", async (_size, content, line) => {
+        loadTabSessionMock.mockResolvedValue({
+          tabs: [{ path: "untitled:1:notes/seed.md", unsavedContent: content, recoveredFrom: "notes/seed.md" }],
+          activePath: "untitled:1:notes/seed.md",
+        });
+        render(<App />);
+        window.__EMEND_E2E__?.openProjectFolder("/project");
+        await screen.findByRole("tab", { name: /recovered from notes\/seed\.md/ });
 
-      expect(within(sentCard("proofread this")).getByText(line)).toBeInTheDocument();
-    });
+        sendMessage("proofread this");
+
+        expect(within(sentCard("proofread this")).getByText(line)).toBeInTheDocument();
+      });
     });
 
     it("supplies the set from a timeline comment card's [Address with AI] — not only the composer", async () => {
