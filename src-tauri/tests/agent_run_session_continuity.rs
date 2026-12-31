@@ -486,7 +486,7 @@ fn fresh_fallback_that_ends_after_init_without_a_result_is_failed() {
     assert_eq!(
         wait_for_terminal(&queue, &run),
         RunPhase::Failed {
-            message: "fresh provider session ended before a successful result".into()
+            message: "Claude Code ended before it finished answering.".into()
         }
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);

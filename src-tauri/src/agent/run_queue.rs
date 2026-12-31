@@ -27,6 +27,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::activity::ActivityLine;
+use super::failure;
 use super::session::{AgentSession, KillHandle, SessionError};
 
 /// Identifies one run, spawned or still queued — a fresh `run-<uuid>` per [`RunQueue::start`] call.
@@ -658,6 +659,11 @@ fn spawn_and_track(
     status
 }
 
+/// The words for a run whose end Emend could not observe.
+fn unreaped(error: std::io::Error) -> String {
+    failure::quoting("Emend could not tell how Claude Code ended.", error)
+}
+
 /// Pops pending requests in order until one spawns successfully or none remain. A failed spawn is
 /// still installed and returned for emission as that run's honest terminal status (FR-X-3); when
 /// another request follows, it is recorded in the terminal ledger before that successor displaces it.
@@ -791,7 +797,7 @@ fn drain_and_advance(
     // recreate the full-pipe deadlock #2395 fixes.
     let mut process_error = match session.reap() {
         Ok(exit) => exit.failure_message(),
-        Err(error) => Some(format!("reaping agent process: {error}")),
+        Err(error) => Some(unreaped(error)),
     };
 
     // A provider can reject an expired resume identity as a cleanly drained result. Recovery is
@@ -834,9 +840,8 @@ fn drain_and_advance(
                         .map(str::to_string);
                     provider_error = fresh.provider_error().map(str::to_string);
                     if read_error.is_none() && provider_error.is_none() && !recovered {
-                        provider_error = Some(
-                            "fresh provider session ended before a successful result".to_string(),
-                        );
+                        provider_error =
+                            Some("Claude Code ended before it finished answering.".to_string());
                     }
                     if let Some(session_id) = fresh.session_id() {
                         if let Err(error) = observer.session_established(&id, session_id) {
@@ -845,7 +850,7 @@ fn drain_and_advance(
                     }
                     process_error = match fresh.reap() {
                         Ok(exit) => exit.failure_message(),
-                        Err(error) => Some(format!("reaping agent process: {error}")),
+                        Err(error) => Some(unreaped(error)),
                     };
                 }
             },

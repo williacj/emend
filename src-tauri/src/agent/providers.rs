@@ -114,7 +114,7 @@ fn binary_exists_in(dirs: &[PathBuf], binary: &str) -> bool {
         .any(|dir| candidates.iter().any(|name| dir.join(name).is_file()))
 }
 
-fn is_installed_impl(path_value: &str, binary: &str) -> bool {
+pub(crate) fn is_installed_impl(path_value: &str, binary: &str) -> bool {
     binary_exists_in(&path_dirs(path_value), binary)
 }
 
