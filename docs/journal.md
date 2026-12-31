@@ -5,6 +5,14 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2026-12-31 — williacj/emend#331: running the D22 import when a project opens
+
+- **Technical Insights: an importer's "orphan" is not the loader's.** The importer refused a near match, then the comment loader ran `fuzzy_reanchor` on the same anchor and attached it to similar text. Orphaned v1 anchors are now placed by their quote alone (`import_v1::is_unplaced`).
+- **Technical Insights: v1 offsets are UTF-16 code units** (see the 2026-07-10 parser entry), so the importer tries that reading, over LF and as stored, before bytes. The v1 source was not read for this card: fetching it needed an approval a dispatched session does not have.
+- **Technical Insights: an exact offset match is not proof.** Text typed above two markers by exactly the gap between them puts the first marker on the second change's offset, so matching by offset first swapped their ids. Changes are paired with markers in document order, choosing the pairing that needs the fewest edits.
+- **Failed Approaches:** trusting offsets only up to the first change that had moved lost every later change once one marker had been accepted, including markers still at their recorded offset.
+- **Deferred Fixes:** the #330 item below is fixed. A failed store write now leaves the v1 folders for the next open.
+
 # 2026-12-31 — williacj/emend#330: making the D22 import safe to re-run
 
 - **Technical Insights: an append-only log needs a newline check.** A write cut off mid-line leaves no newline, so the next append joins the fragment and both lines are lost. A cut inside a multi-byte character also made `fold_comments` fail on the whole document. `SidecarStore` now starts a new line first and reads the log as bytes.
@@ -878,6 +886,14 @@ Review found that a refused script grant correctly left the callback pending but
 ## 2026-12-31 — #338: one attributes file per folder spelling multiplies
 
 A commit can hold one folder's `.gitattributes` in several spellings, and listing every choice of one per folder ran out of memory with 24 nested folders. `gives_filter_a_value` walks the ranks from the highest down instead, and keeps only the distinct sets of macro names that can still change `filter`. A macro that no matching line sets never expands, so it does not count. Macros that are set, and that two spellings assign differently, keep the sets apart, and the sets can double with each level. Choosing one file per folder so that `filter` gets a value can encode SAT, so no exact answer is known to be bounded in time. A limit on the sets that answered "filtered" was tried and rejected in review: it stopped history for a project that applied no filter. The walk is now depth-first and exact, and `MAX_REMEMBERED` bounds only what it remembers.
+
+## 2026-12-31 — #331: an unnamed library failure, and a project open that went unanswered
+
+A review run of `cargo test --workspace` at `c210fb9` failed in the `emend` library target, and its truncated output lost the test's name. It did not recur there in 20 passing runs of that target (4 workspace, 16 library-only, some at 256 test threads), so neither the test nor the cause is known. The same review built a base-commit copy into the same Cargo target directory while that run was active; that this caused it is unproven. Keep each run's whole output in a file, and give a base-commit build its own target directory.
+
+One full e2e run at that head also failed with `openProject` unanswered and `close_project` timing out; the file and the suite passed when rerun. Carded as #453.
+
+A review run at `0243497` saw `J7 script approval` exceed 30 s with an aborted driver request. It did not recur in full-suite runs, 40 repeats of that test or 5 repeats of the J7 tests beside `cargo test --workspace`. Carded as #459.
 
 ## 2026-12-30 — #325: a run reveal undone by tail-follow in a short feed
 

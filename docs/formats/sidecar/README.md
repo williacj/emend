@@ -146,8 +146,19 @@ rename or move updates only that map.
   (`"<algorithm>:<hex>"`, TD-6) naming the exact document text the anchor's
   `offset`/`length` were measured against. One exception: a comment the D22
   importer could not place keeps its v1 quote and offsets under a token that
-  names no document revision, with empty context, so a reader searches for the
-  quote and never trusts the offsets (D17).
+  names no document revision, with empty context, so a reader never trusts the
+  offsets and places it only where the quote occurs exactly once, never on
+  similar text (D17).
+- **The D22 importer writes through no link.** A project can bring symbolic or
+  hard links with it, and a write through one could land in a document. While
+  `.emend/`, `.emend/docs.json.tmp` or anything under `.emend/comments/` or
+  `.emend/changes/` is a symbolic link, or `.emend/docs.json.tmp` or a file under
+  those two folders has more than one name (a hard link), the importer writes
+  nothing, names the version 1 files it left, and tries again at the next open.
+- **A comment log's file name is its author with unsafe characters replaced.**
+  Control characters and `/ \ : * ? " < > |` become `_` in `<author>.jsonl`, and
+  an empty author is written to `_.jsonl`. The events keep the author as
+  written, and a reader folds every log whatever its name.
 - **A change record follows its marker across saves.** When a save moves a pending
   change's marker or alters the text inside it, Emend re-captures that record's
   `anchor` against the saved text and moves `updated_at`. When a save writes a
