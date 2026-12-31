@@ -25,8 +25,6 @@ use locks::{Branch, Checkout, Journal, ReflogLength, BRANCH};
 pub use scope::NameRules;
 use scope::Scope;
 
-use crate::store::gitignore::IgnoreProbe;
-
 const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
 const SKIP_WORKTREE: u16 = 1 << 14;
@@ -522,7 +520,10 @@ impl Transaction<'_> {
     /// The `.emend/.gitignore` on disk and the last commit's, or `None` where neither exists. An
     /// edit or a deletion that no commit holds yet must not let a file the committed rules ignore
     /// into this commit (TD-12).
-    fn sidecar_rules(&self, parent: &BTreeMap<String, Blob>) -> Result<Option<IgnoreProbe>, Stop> {
+    fn sidecar_rules(
+        &self,
+        parent: &BTreeMap<String, Blob>,
+    ) -> Result<Option<crate::store::gitignore::IgnoreProbe>, Stop> {
         let mut sources = Vec::new();
         for (path, blob) in parent {
             if self.scope.is_emend_gitignore(path) {
@@ -535,7 +536,9 @@ impl Transaction<'_> {
         }
         let directory = self.checkout.ignore_probe(&self.nonce);
         // In the Git directory, so no watcher sees it.
-        Ok(Some(IgnoreProbe::load(directory, &sources)?))
+        Ok(Some(crate::store::gitignore::IgnoreProbe::load(
+            directory, &sources,
+        )?))
     }
 
     fn write_tree(
