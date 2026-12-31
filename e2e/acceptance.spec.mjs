@@ -8348,10 +8348,19 @@ test.describe("FR-ED-4 who made a change survives editing and a restart (#327)",
       .toContainText('why: "size"');
   }
 
+  // The unsaved text the session holds for the document; null once the session records it as saved.
+  function sessionUnsaved() {
+    const session = JSON.parse(readFileSync(join(project.root, ".emend", "tab-session.json"), "utf8"));
+    return session.tabs.find((tab) => tab.path === project.path)?.unsaved_content ?? null;
+  }
+
   test("a change edited inside and beside, then saved, keeps its author and note after a restart", async ({ page }) => {
     await deliverAndEdit(page);
+    await expect.poll(sessionUnsaved).not.toBeNull();
     await page.keyboard.press(`${mod}+s`);
     await expect.poll(() => project.readSaved()).toMatch(/^Yes\. Alpha.*very/);
+    // The session follows the file. A restart between the two would restore the older unsaved text.
+    await expect.poll(sessionUnsaved).toBeNull();
 
     await restartAndExpectAttribution(page);
   });
@@ -8421,6 +8430,7 @@ test.describe("FR-ED-4 who made a change survives editing and a restart (#327)",
     await visibleEditor(page).click();
     await page.keyboard.press(`${mod}+s`);
     await expect.poll(() => project.readSaved()).toBe("Typed {++ bigger++}\n");
+    await expect.poll(sessionUnsaved).toBeNull();
     await page.reload();
     await expectUnrecorded(page);
   });
@@ -8439,8 +8449,10 @@ test.describe("FR-ED-4 who made a change survives editing and a restart (#327)",
     await page.keyboard.press(`${mod}+a`);
     await page.keyboard.press("ArrowRight");
     await page.keyboard.type("More.");
+    await expect.poll(sessionUnsaved).not.toBeNull();
     await page.keyboard.press(`${mod}+s`);
     await expect.poll(() => project.readSaved()).toBe(`${delivered}More.`);
+    await expect.poll(sessionUnsaved).toBeNull();
     await page.reload();
     await page.getByRole("button", { name: "Rich text", exact: true }).click();
     await expectUnrecorded(page);
