@@ -6,6 +6,7 @@
   --color-editor-canvas-bg: #fcfbf8;
   --color-welcome-quiet: #8c8779;
   --color-welcome-recent-hover: #f0ede6;
+  --color-welcome-recent-fg: #33302a;
   --color-dictation-ghost-fg: #8c8779;
   --color-dictation-ghost-underline: #bdb8ac;
   --color-dictation-held-bg: #e1e0f8;
@@ -402,6 +403,7 @@
   --color-editor-canvas-bg: var(--color-bg);
   --color-welcome-quiet: var(--color-muted);
   --color-welcome-recent-hover: var(--color-border);
+  --color-welcome-recent-fg: var(--color-fg);
   --color-dictation-ghost-fg: var(--color-muted);
   --color-dictation-ghost-underline: var(--color-muted);
   --color-dictation-held-bg: #23284d;
@@ -6218,7 +6220,7 @@ button.comment-thread-card__anchor--withdrawn {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: var(--color-fg);
+  color: var(--color-welcome-recent-fg);
   padding: 6px 8px;
   font: 400 12.5px "IBM Plex Sans", system-ui, sans-serif;
   text-align: left;

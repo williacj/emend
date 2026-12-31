@@ -754,6 +754,12 @@ test.describe("J8 welcome Recent list", () => {
     await expect(rows.nth(0)).toContainText("Today");
     await expect(rows.nth(0)).toHaveCSS("font-size", "12.5px");
     await expect(rows.nth(0).locator(".welcome-screen__recent-location")).toHaveCSS("color", "rgb(107, 102, 92)");
+    // Mock 23b gives the folder name its own ink in each theme.
+    const name = rows.nth(0).locator(".welcome-screen__recent-name");
+    await expect(name).toHaveCSS("color", "rgb(51, 48, 42)");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(name).toHaveCSS("color", "rgb(230, 231, 234)");
+    await page.emulateMedia({ colorScheme: "light" });
 
     // Tab reaches the first row from the button above it, so the focus is a keyboard focus.
     await open.focus();
