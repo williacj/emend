@@ -56,6 +56,8 @@ impl Source {
 
 /// A line of an attributes file, or `None` where Git takes nothing from it.
 fn parse_line(line: &[u8]) -> Option<Line> {
+    // Git reads a line only up to a NUL.
+    let line = line.split(|&byte| byte == 0).next()?;
     let start = line.iter().position(|&byte| !is_blank(byte))?;
     let line = &line[start..];
     if line[0] == b'#' {
@@ -151,13 +153,14 @@ fn assignments(mut rest: &[u8]) -> Option<Assignments> {
             return Some(found);
         }
         rest = after;
+        // A name ends at `=`, after `-` and `!` too, where the value counts for nothing.
+        let equals = word.iter().position(|&byte| byte == b'=');
+        let name = &word[..equals.unwrap_or(word.len())];
         let (name, state) = match word[0] {
-            b'-' => (&word[1..], State::Unset),
-            b'!' => (&word[1..], State::Unspecified),
-            _ => match word.iter().position(|&byte| byte == b'=') {
-                Some(equals) => (&word[..equals], State::Value),
-                None => (word, State::Set),
-            },
+            b'-' => (&name[1..], State::Unset),
+            b'!' => (&name[1..], State::Unspecified),
+            _ if equals.is_some() => (name, State::Value),
+            _ => (name, State::Set),
         };
         if !is_attribute_name(name) {
             return None;
@@ -246,8 +249,16 @@ impl<'a> Attributes<'a> {
             "" => FILE.to_string(),
             folder => format!("{folder}/{FILE}"),
         };
-        // Git takes the index's copy of a file that the working tree does not have.
-        let working = match read_attributes(&self.workdir.join(&file))? {
+        // Git takes the index's copy of a file that the working tree does not have, or has as a
+        // symbolic link, which Git does not follow.
+        let on_disk = self.workdir.join(&file);
+        let linked = fs::symlink_metadata(&on_disk).is_ok_and(|found| found.is_symlink());
+        let content = if linked {
+            None
+        } else {
+            read_attributes(&on_disk)?
+        };
+        let working = match content {
             Some(bytes) => bytes,
             None => match self.index.get_path(Path::new(&file), 0) {
                 Some(entry) => self.repo.find_blob(entry.id)?.content().to_vec(),
@@ -383,7 +394,17 @@ impl Glob<'_> {
     }
 
     fn step(&mut self, mut at: usize, from: usize) -> bool {
-        let next = self.text.get(from).copied();
+        // Git lowercases the path's byte and a plain byte of the pattern, but not an escaped one
+        // or one inside a class.
+        let ignores_case = self.ignores_case;
+        let fold = |byte: u8| {
+            if ignores_case {
+                byte.to_ascii_lowercase()
+            } else {
+                byte
+            }
+        };
+        let next = self.text.get(from).copied().map(fold);
         let Some(&token) = self.pattern.get(at) else {
             return next.is_none();
         };
@@ -396,15 +417,23 @@ impl Glob<'_> {
                 let after = &self.pattern[at..];
                 let crosses = at - first > 1
                     && (first == 0 || self.pattern[first - 1] == b'/')
-                    && (after.is_empty() || after.starts_with(b"/"));
-                // `**/` also matches no folder at all.
-                if crosses && !after.is_empty() && self.matches(at + 1, from) {
+                    && (after.is_empty() || after.starts_with(b"/") || after.starts_with(b"\\/"));
+                // `**/` also matches no folder at all, which `**\/` does not.
+                if crosses && after.starts_with(b"/") && self.matches(at + 1, from) {
                     return true;
                 }
-                self.matches(at, from)
-                    || next.is_some_and(|byte| {
-                        (crosses || byte != b'/') && self.matches(first, from + 1)
-                    })
+                // The stars take one more byte each time round. Only their first position may
+                // match no folder, so `**/b` does not match `db`.
+                let mut end = from;
+                loop {
+                    if self.matches(at, end) {
+                        return true;
+                    }
+                    match self.text.get(end) {
+                        Some(&byte) if crosses || byte != b'/' => end += 1,
+                        _ => return false,
+                    }
+                }
             }
             b'?' => next.is_some_and(|byte| byte != b'/') && self.matches(at + 1, from + 1),
             b'[' => next.is_some_and(|byte| {
@@ -417,11 +446,11 @@ impl Glob<'_> {
                         at += 1;
                         self.pattern.get(at).copied()
                     }
-                    token => Some(token),
+                    token => Some(fold(token)),
                 };
-                next.zip(literal).is_some_and(|(byte, literal)| {
-                    byte == literal || (self.ignores_case && byte.eq_ignore_ascii_case(&literal))
-                }) && self.matches(at + 1, from + 1)
+                next.zip(literal)
+                    .is_some_and(|(byte, literal)| byte == literal)
+                    && self.matches(at + 1, from + 1)
             }
         }
     }
@@ -431,42 +460,50 @@ impl Glob<'_> {
         let pattern = self.pattern;
         let negated = matches!(pattern.get(at), Some(b'!' | b'^'));
         at += usize::from(negated);
-        let forms = if self.ignores_case {
-            [byte.to_ascii_lowercase(), byte.to_ascii_uppercase()]
-        } else {
-            [byte, byte]
-        };
+        // The other form that a range or `[:upper:]` also takes where case is ignored.
+        let upper =
+            (self.ignores_case && byte.is_ascii_lowercase()).then(|| byte.to_ascii_uppercase());
         let mut found = false;
         let mut first = true;
+        // The character a `-` would start a range from. It is itself in the class, even where
+        // the range is empty.
+        let mut previous = None;
         loop {
-            let mut low = *pattern.get(at)?;
-            if low == b']' && !first {
+            let mut current = *pattern.get(at)?;
+            if current == b']' && !first {
                 return (found != negated).then_some(at + 1);
             }
             first = false;
+            if current == b'-' && pattern.get(at + 1).is_some_and(|&byte| byte != b']') {
+                if let Some(low) = previous.take() {
+                    at += 1;
+                    if pattern[at] == b'\\' {
+                        at += 1;
+                    }
+                    let high = *pattern.get(at)?;
+                    let range = low..=high;
+                    found |=
+                        range.contains(&byte) || upper.is_some_and(|upper| range.contains(&upper));
+                    at += 1;
+                    continue;
+                }
+            }
             if pattern[at..].starts_with(b"[:") {
                 let close = at + 2 + pattern[at + 2..].iter().position(|&byte| byte == b']')?;
                 if let Some(name) = pattern[at + 2..close].strip_suffix(b":") {
                     let is_in = posix_class(name)?;
-                    found |= forms.iter().any(is_in);
+                    found |= is_in(&byte) || (name == b"upper" && upper.is_some());
+                    previous = None;
                     at = close + 1;
                     continue;
                 }
             }
-            if low == b'\\' {
+            if current == b'\\' {
                 at += 1;
-                low = *pattern.get(at)?;
+                current = *pattern.get(at)?;
             }
-            let mut high = low;
-            if pattern.get(at + 1) == Some(&b'-') && pattern.get(at + 2).is_some_and(|&b| b != b']')
-            {
-                at += 2;
-                if pattern[at] == b'\\' {
-                    at += 1;
-                }
-                high = *pattern.get(at)?;
-            }
-            found |= forms.iter().any(|form| (low..=high).contains(form));
+            found |= current == byte;
+            previous = Some(current);
             at += 1;
         }
     }

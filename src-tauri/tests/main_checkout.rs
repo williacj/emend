@@ -1436,15 +1436,51 @@ fn a_filter_only_the_working_copy_names_defers() {
     assert_defers_untouched(&repo, Deferral::ExternalFilter);
 }
 
+/// Git also takes the index's copy where the working tree's file is a symbolic link, which it
+/// does not follow.
 #[test]
 fn a_staged_attributes_file_missing_from_disk_still_applies() {
-    let repo = attributed("*.md text\n");
-    repo.write(".gitattributes", FILTERED_DOCUMENTS);
-    repo.git(&["add", ".gitattributes"]);
-    fs::remove_file(repo.file(".gitattributes")).unwrap();
-    repo.write("a.md", "secret\n");
+    for folder in ["", "d/"] {
+        for linked in [false, true] {
+            // Only Unix lets a test make a symbolic link without extra rights.
+            if linked && !cfg!(unix) {
+                continue;
+            }
+            let attributes = format!("{folder}.gitattributes");
+            let document = format!("{folder}b.md");
+            let repo = attributed("code.rs text\n");
+            repo.write(&attributes, FILTERED_DOCUMENTS);
+            repo.git(&["add", &attributes]);
+            fs::remove_file(repo.file(&attributes)).unwrap();
+            #[cfg(unix)]
+            if linked {
+                repo.write("attributes-target", "*.md text\n");
+                let target = repo.file("attributes-target");
+                std::os::unix::fs::symlink(target, repo.file(&attributes)).unwrap();
+            }
+            repo.write(&document, "secret\n");
 
-    assert_defers_untouched(&repo, Deferral::ExternalFilter);
+            assert_defers_untouched(&repo, Deferral::ExternalFilter);
+
+            assert!(!repo.holds_plain_text_of(&document), "{document} {linked}");
+        }
+    }
+}
+
+/// A disk that ignores case makes Git lowercase the path, but not a letter inside a class.
+#[test]
+fn a_class_keeps_its_case_where_the_disk_ignores_case() {
+    let repo = attributed("[^B]* filter=emend-undefined\n");
+    repo.git(&["config", "core.ignorecase", "true"]);
+    repo.write("b.md", "secret\n");
+    assert_eq!(
+        repo.git(&["check-attr", "filter", "--", "b.md"]),
+        "b.md: filter: emend-undefined"
+    );
+
+    repo.assert_defers_under(CASELESS, "", Deferral::ExternalFilter);
+
+    assert!(!repo.holds_plain_text_of("b.md"));
 }
 
 #[test]
@@ -1513,6 +1549,15 @@ fn a_checkpoint_reads_attributes_as_git_does() {
         (&[(ROOT, "d**b.md filter=x\n")], "d/b.md"),
         (&[(ROOT, "d**/b.md filter=x\n")], "d/e/f/b.md"),
         (&[(ROOT, "/b.md filter=x\n")], "d/b.md"),
+        (&[(ROOT, "d/**\\/b.md filter=x\n")], "d/e/f/b.md"),
+        (&[(ROOT, "d/**\\/b.md filter=x\n")], "d/b.md"),
+        (&[(ROOT, "**\\/b.md filter=x\n")], "d/e/b.md"),
+        (&[(ROOT, "d/**\\/**\\/b.md filter=x\n")], "d/e/f/b.md"),
+        (&[(ROOT, "**/b.md filter=x\n")], "db.md"),
+        (&[(ROOT, "[z-a].md filter=x\n")], "z.md"),
+        (&[(ROOT, "*.md -filter=y filter=x\n")], "b.md"),
+        (&[(ROOT, "*.md filter=x\nb.md !filter=y\n")], "b.md"),
+        (&[(ROOT, "*.md filter=x bad\0\n")], "b.md"),
         (&[(ROOT, "d/ filter=x\n")], "d/b.md"),
         (&[(ROOT, "\"my b.md\" filter=x\n")], "my b.md"),
         (&[(ROOT, "\"my\\040b.md\" filter=x\n")], "my b.md"),
@@ -1605,6 +1650,7 @@ fn a_checkpoint_reads_attributes_as_git_does() {
                 }
             }
             repo.write(document, "words\n");
+            let (refs, index) = (repo.refs(), repo.index_bytes());
 
             // What Git answers from the working tree, and from the last commit.
             let values = [None, Some("--source=main")].map(|source| {
@@ -1625,6 +1671,14 @@ fn a_checkpoint_reads_attributes_as_git_does() {
                 filtered,
                 "{files:?} {document:?} committed={committed}: Git says {values:?}, {outcome:?}"
             );
+            if filtered {
+                assert_eq!(repo.refs(), refs, "{files:?} {document:?}");
+                assert_eq!(repo.index_bytes(), index, "{files:?} {document:?}");
+                assert!(
+                    !repo.holds_plain_text_of(document),
+                    "{files:?} {document:?}"
+                );
+            }
         }
     }
 }

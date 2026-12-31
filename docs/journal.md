@@ -878,6 +878,8 @@ The #2538 browser journey landed its run card at 329.55px, not 12px, in 6 of 30 
 
 libgit2 1.9.7's `git_attr_get` misses a C-quoted pattern (`"my doc.md" filter=x`) and a macro used on a line before its `[attr]` definition. Git applies both. `gitops::main_checkout` therefore evaluates the `filter` attribute itself (`main_checkout/attributes.rs`), and `a_checkpoint_reads_attributes_as_git_does` holds it to `git check-attr`. Add a case there before trusting a new pattern form. Git strips a byte-order mark from a `.gitattributes` it reads on disk, and not from one it reads in a commit (`check-attr --source`).
 
+Hand-picked cases did not find every difference in that evaluator. Comparing it with `git check-attr` over generated patterns and lines found more: `**\/`, a `**/` that matched in the middle of a name, the character before `-` in a class, case folding inside a class, and a `-name=value` word. Run that comparison again before changing the matcher or the parser: write many patterns into one `.gitattributes`, each with its own attribute name, and read them with one `check-attr -a`. Git also does not follow a symbolic-linked `.gitattributes` in the checkout, and reads the index's copy instead.
+
 ## 2026-12-30 — #361: what to read when a fixture folder removal stalls
 
 The cause is still unknown. The next stall prints `fixture cleanup evidence:` lines (`e2e/support/removalStallEvidence.mjs`); put them on a new card with the test output. The write-and-delete probe uses the same libuv threadpool as the removal, so a slow probe can mean a busy pool as well as a slow disk. The event-loop delay tells a blocked process from a blocked file system call.
