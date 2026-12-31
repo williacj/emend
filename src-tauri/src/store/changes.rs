@@ -477,10 +477,7 @@ pub fn carried_anchors(
         };
         let text = &new[markup.full.clone()];
         if start != record.anchor.offset || text != record.anchor.text_snapshot {
-            carried.insert(
-                record.id.clone(),
-                Anchor::new(&document, start, text.len()),
-            );
+            carried.insert(record.id.clone(), Anchor::new(&document, start, text.len()));
         }
     }
     carried
@@ -623,6 +620,23 @@ mod carried_anchor_tests {
         let longer = "éè {++a++} é";
         let carried = carried_anchors(old, longer, &[&held], &BufferDecisions::new(), &[]);
         assert_eq!(carried["chg-1"].offset, longer.find('{').unwrap());
+    }
+
+    #[test]
+    fn an_anchor_keeps_up_with_a_marker_edited_inside_while_text_is_typed_around_it() {
+        let old = "{++blue++}";
+        let held = record(old, 0, old.len());
+        for new in ["é {++bluest++} é", "é{++red++}é"] {
+            let carried = carried_anchors(old, new, &[&held], &BufferDecisions::new(), &[]);
+            let start = new.find('{').unwrap();
+            let marker = &new[start..new.rfind('}').unwrap() + 1];
+            assert_eq!(carried["chg-1"].offset, start);
+            assert_eq!(carried["chg-1"].text_snapshot, marker);
+        }
+
+        // A marker of another kind left in its place is not the change.
+        let other = "{--blue--}";
+        assert!(carried_anchors(old, other, &[&held], &BufferDecisions::new(), &[]).is_empty());
     }
 
     #[test]
