@@ -559,6 +559,14 @@ impl RunObserver for OpenProjectRunObserver {
         }
     }
 
+    fn run_completed(&self, run_id: &str) {
+        self.with_watchdog(|watchdog| {
+            if let Err(error) = watchdog.conclude_completed_run(run_id) {
+                eprintln!("Emend could not conclude a completed run on its comments: {error}");
+            }
+        });
+    }
+
     fn delivery_landed(&self, run_id: &str) -> bool {
         self.session
             .lock()

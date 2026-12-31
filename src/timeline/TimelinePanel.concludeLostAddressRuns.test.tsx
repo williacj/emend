@@ -110,7 +110,7 @@ describe("timeline/TimelinePanel — clearing a lost address run (issue #1381)",
     ));
   });
 
-  it("a clean completion never calls conclude_address_run — that path belongs to the delivery/defense events already covering it", async () => {
+  it("a clean completion never calls conclude_address_run — the backend clears its marks itself", async () => {
     const working = thread("a", { pending_run: "run-1" });
     const card = createCommentCard("/project", "doc.md", working, { id: "card-a" });
     render(<TimelinePanel initialCards={[card]} commentThreads={[working]} commentPath="doc.md" root="/project" />);

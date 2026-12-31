@@ -643,6 +643,13 @@ impl Watchdog {
             .map_err(WatchdogError::from)
     }
 
+    /// Clears the pending mark a normally completed `run` still holds on any comment (FR-CMT-2).
+    pub fn conclude_completed_run(&self, run: &str) -> Result<(), WatchdogError> {
+        self.store
+            .conclude_completed_run(run)
+            .map_err(WatchdogError::from)
+    }
+
     /// Whether `run` successfully began against this watchdog's open project. The production
     /// observer checks this before its terminal reconciliation scan, so an unrelated run cannot
     /// cause side effects in the current project's watchdog merely by ending.
