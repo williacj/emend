@@ -3,11 +3,19 @@
 // ABOUTME: for not-installed, a pointer at the CLI's own sign-in command for signed-out/expired).
 import { useState } from "react";
 import { formatActionFailure } from "../backend";
+import { beginAppStatusRequest, setUserAppStatus } from "../stores/appStatus";
 import { openExternalLink } from "./ipc";
 import { PROVIDER_META } from "./providerMeta";
 import type { ProviderStatusEntry } from "./types";
 
-export function ProviderChip({ entry }: { entry: ProviderStatusEntry }) {
+export function ProviderChip({
+  entry,
+  onInstallRequest,
+}: {
+  entry: ProviderStatusEntry;
+  /** Lets the shell retire any status it owns outside `stores/appStatus` (J9's project-open line). */
+  onInstallRequest?: () => void;
+}) {
   const meta = PROVIDER_META[entry.provider];
   const [showSignInHelp, setShowSignInHelp] = useState(false);
 
@@ -31,7 +39,11 @@ export function ProviderChip({ entry }: { entry: ProviderStatusEntry }) {
         )}
       </div>
       {entry.state === "not_installed" && (
-        <InstallLink displayName={meta.displayName} url={meta.installUrl} />
+        <InstallLink
+          displayName={meta.displayName}
+          url={meta.installUrl}
+          onRequest={onInstallRequest}
+        />
       )}
       {entry.state === "installed_signed_out" && (
         <SignInHelp
@@ -46,31 +58,34 @@ export function ProviderChip({ entry }: { entry: ProviderStatusEntry }) {
 
 /**
  * A button rather than an anchor: the webview must never navigate to the address, and an anchor
- * would still offer middle-click and the context menu. The user's own browser opens it.
+ * would still offer middle-click and the context menu. The user's own browser opens it. A failure
+ * reports in the shell's shared status region (FR-X-5, ux-design §4).
  */
-function InstallLink({ displayName, url }: { displayName: string; url: string }) {
-  const [failed, setFailed] = useState(false);
-
+function InstallLink({
+  displayName,
+  url,
+  onRequest,
+}: {
+  displayName: string;
+  url: string;
+  onRequest?: () => void;
+}) {
   async function openInBrowser() {
-    setFailed(false);
+    onRequest?.();
+    beginAppStatusRequest();
     try {
       await openExternalLink(url);
     } catch {
-      setFailed(true);
+      // The address is the whole detail: the region clips to one line, so any words around it
+      // would push its end out of view at the minimum window width.
+      setUserAppStatus(formatActionFailure(url));
     }
   }
 
   return (
-    <>
-      <button type="button" className="provider-chip__action" onClick={openInBrowser}>
-        Get {displayName}
-      </button>
-      {failed && (
-        <p className="provider-chip__failure" role="alert">
-          {formatActionFailure(`Open ${url} in your browser.`)}
-        </p>
-      )}
-    </>
+    <button type="button" className="provider-chip__action" onClick={openInBrowser}>
+      Get {displayName}
+    </button>
   );
 }
 

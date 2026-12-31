@@ -7,6 +7,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderChip } from "./ProviderChip";
 import { PROVIDER_META } from "./providerMeta";
+import { beginAppStatusRequest, getAppStatus, setUserAppStatus } from "../stores/appStatus";
 import type { ProviderStatusEntry } from "./types";
 
 const callBackendMock = vi.fn();
@@ -32,6 +33,7 @@ describe("ProviderChip install links", () => {
   beforeEach(() => {
     callBackendMock.mockReset();
     callBackendMock.mockResolvedValue(null);
+    beginAppStatusRequest();
   });
 
   it("the install addresses are exactly the backend's fixed list", () => {
@@ -84,31 +86,39 @@ describe("ProviderChip install links", () => {
     }
   });
 
-  it("shows the install address when the browser cannot be opened", async () => {
+  it("publishes the install address to the shared status when the browser cannot be opened", async () => {
     for (const [provider, name, url] of INSTALL_LINKS) {
       callBackendMock.mockRejectedValueOnce({ kind: "open_failed", message: "no browser" });
       const { unmount } = renderNotInstalled(provider);
-      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("button", { name }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        `Emend couldn’t complete the requested action. Open ${url} in your browser.`,
+      await waitFor(() =>
+        expect(getAppStatus()?.authorMessage).toBe(
+          `Emend couldn’t complete the requested action. ${url}`,
+        ),
       );
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       unmount();
     }
   });
 
-  it("clears the failure message once a retry opens the browser", async () => {
-    callBackendMock.mockRejectedValueOnce({ kind: "open_failed", message: "no browser" });
-    renderNotInstalled("claude_code");
-    const control = screen.getByRole("button", { name: "Get Claude Code" });
-    fireEvent.click(control);
-    await screen.findByRole("alert");
+  it("choosing an install link clears the prior status and reports that a request started", () => {
+    const onInstallRequest = vi.fn();
+    setUserAppStatus("An older requested-action status.");
+    render(
+      <ul>
+        <ProviderChip
+          entry={{ provider: "claude_code", state: "not_installed" }}
+          onInstallRequest={onInstallRequest}
+        />
+      </ul>,
+    );
 
-    fireEvent.click(control);
+    fireEvent.click(screen.getByRole("button", { name: "Get Claude Code" }));
 
-    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(getAppStatus()).toBeNull();
+    expect(onInstallRequest).toHaveBeenCalledOnce();
   });
 });
 

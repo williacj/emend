@@ -970,6 +970,24 @@ function AuthorWorkspace({
   }, [project]);
 
   const workshopMode = isWorkshopMode(hasOpenTabs);
+
+  /** Takes the J9 line off the region; an in-flight request still returns with its outcome. */
+  function dismissProjectOpenStatus() {
+    if (projectOpenStatus?.phase === "requesting") {
+      dismissedProjectOpenInFlight.current = {
+        requestId: projectOpenStatus.requestId,
+        retryRoot: null,
+      };
+    } else if (projectOpenStatus?.phase === "finished" && projectOpenStatus.retryPending) {
+      dismissedProjectOpenInFlight.current = {
+        requestId: null,
+        retryRoot: projectOpenStatus.outcome.root,
+      };
+    }
+    closeRefusalFocus.current = null;
+    setProjectOpenStatus(null);
+  }
+
   const statusRegion = projectOpenStatus ? (
     <ProjectOpenStatusRegion
       ref={projectOpenStatusRegionRef}
@@ -977,21 +995,7 @@ function AuthorWorkspace({
       status={projectOpenStatus}
       onRetry={handleProjectOpenRetry}
       onShowRun={handleShowRun}
-      onDismiss={() => {
-        if (projectOpenStatus.phase === "requesting") {
-          dismissedProjectOpenInFlight.current = {
-            requestId: projectOpenStatus.requestId,
-            retryRoot: null,
-          };
-        } else if (projectOpenStatus.phase === "finished" && projectOpenStatus.retryPending) {
-          dismissedProjectOpenInFlight.current = {
-            requestId: null,
-            retryRoot: projectOpenStatus.outcome.root,
-          };
-        }
-        closeRefusalFocus.current = null;
-        setProjectOpenStatus(null);
-      }}
+      onDismiss={dismissProjectOpenStatus}
     />
   ) : appStatus ? (
     <MessageStatusRegion status={appStatus} audience="author" />
@@ -1488,7 +1492,12 @@ function AuthorWorkspace({
       <div className="app-shell app-shell--welcome">
         <WindowChrome platform={platform} title="Emend" />
         {statusRegion}
-        <WelcomeScreen onOpenFolder={handleOpenFolder} providerStatuses={providerStatuses} platform={platform} />
+        <WelcomeScreen
+          onOpenFolder={handleOpenFolder}
+          onInstallRequest={dismissProjectOpenStatus}
+          providerStatuses={providerStatuses}
+          platform={platform}
+        />
       </div>
     );
   }

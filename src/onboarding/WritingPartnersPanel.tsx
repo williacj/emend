@@ -14,8 +14,10 @@ export function WritingPartnersPanel() {
 /** Pure projection used when the app shell already owns the one shared live provider probe. */
 export function WritingPartnersPanelView({
   entries,
+  onInstallRequest,
 }: {
   entries: ProviderStatuses;
+  onInstallRequest?: () => void;
 }) {
   const zeroProviders = isZeroProviders(entries);
 
@@ -29,7 +31,11 @@ export function WritingPartnersPanelView({
       ) : (
         <ul className="provider-chip-list">
           {entries.map((entry) => (
-            <ProviderChip key={entry.provider} entry={entry} />
+            <ProviderChip
+              key={entry.provider}
+              entry={entry}
+              onInstallRequest={onInstallRequest}
+            />
           ))}
         </ul>
       )}

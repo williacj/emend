@@ -7,10 +7,12 @@ import { WritingPartnersPanel, WritingPartnersPanelView } from "./WritingPartner
 
 export function WelcomeScreen({
   onOpenFolder,
+  onInstallRequest,
   providerStatuses,
   platform = "win",
 }: {
   onOpenFolder: () => void;
+  onInstallRequest?: () => void;
   /** When supplied, reuse the app shell's live provider probe instead of starting a second one. */
   providerStatuses?: ProviderStatuses;
   platform?: "win" | "mac";
@@ -29,7 +31,10 @@ export function WelcomeScreen({
         {providerStatuses === undefined ? (
           <WritingPartnersPanel />
         ) : (
-          <WritingPartnersPanelView entries={providerStatuses} />
+          <WritingPartnersPanelView
+            entries={providerStatuses}
+            onInstallRequest={onInstallRequest}
+          />
         )}
         <section aria-label="GitHub" className="welcome-screen__github">
           <p>GitHub: not connected — needed only when you share or review.</p>

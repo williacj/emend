@@ -149,7 +149,9 @@ vi.mock("./stores/menu", async (importActual) => {
 
 const pickProjectFolderMock = vi.fn();
 const detectProvidersMock = vi.fn();
+const openExternalLinkMock = vi.fn();
 vi.mock("./onboarding/ipc", () => ({
+  openExternalLink: (...args: unknown[]) => openExternalLinkMock(...args),
   pickProjectFolder: (...args: unknown[]) => pickProjectFolderMock(...args),
   detectProviders: (...args: unknown[]) => detectProvidersMock(...args),
 }));
@@ -418,6 +420,7 @@ function resetAppMocks() {
       },
     });
     isProjectPathEnumerableMock.mockReset().mockResolvedValue(true);
+    openExternalLinkMock.mockReset().mockResolvedValue(undefined);
     // Quiet default (zero providers) — individual tests override where the provider state matters.
     detectProvidersMock.mockResolvedValue([
       { provider: "claude_code", state: "not_installed" },
@@ -557,6 +560,71 @@ describe("App", () => {
       expect(within(status).getByText("Claude Code · signed out")).toBeVisible(),
     );
     expect(detectProvidersMock).toHaveBeenCalledTimes(2);
+  });
+
+  describe("provider install links (FR-X-7, J8)", () => {
+    const failure =
+      "Emend couldn’t complete the requested action. " +
+      "https://code.claude.com/docs/en/quickstart";
+    const failedOpen = {
+      status: "failed" as const,
+      root: "/launch-plan",
+      reason: "launch_failed" as const,
+      failureRoute: "launch" as const,
+    };
+    const chooseInstallLink = async () =>
+      fireEvent.click(await screen.findByRole("button", { name: "Get Claude Code" }));
+
+    it("reports a browser that cannot be opened in the one dismissible status region", async () => {
+      openExternalLinkMock.mockRejectedValueOnce({ kind: "open_failed" });
+      render(<App />);
+      await screen.findByRole("button", { name: "Get Claude Code" });
+      act(() => setUserAppStatus("An older requested-action status."));
+
+      await chooseInstallLink();
+
+      expect(await screen.findByText(failure)).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(failure);
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss message" }));
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("replaces a finished project-open outcome with the install-link failure", async () => {
+      openExternalLinkMock.mockRejectedValueOnce({ kind: "open_failed" });
+      render(<App />);
+      await waitFor(() => expect(projectRoutingEmit).not.toBeNull());
+      act(() => projectRoutingEmit?.({
+        status: "finished", request_id: "request-1", outcome: failedOpen,
+      }));
+      expect(screen.getByRole("status")).toHaveTextContent("Emend couldn’t open launch-plan");
+
+      await chooseInstallLink();
+
+      expect(await screen.findByText(failure)).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(failure);
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("keeps an in-flight project open from covering the failure, then shows its outcome", async () => {
+      openExternalLinkMock.mockRejectedValueOnce({ kind: "open_failed" });
+      render(<App />);
+      await waitFor(() => expect(projectRoutingEmit).not.toBeNull());
+      const requesting = {
+        status: "requesting" as const, request_id: "request-1", root: "/launch-plan",
+      };
+      act(() => projectRoutingEmit?.({ ...requesting, queued: 1 }));
+
+      await chooseInstallLink();
+      expect(await screen.findByText(failure)).toBeInTheDocument();
+      act(() => projectRoutingEmit?.({ ...requesting, queued: 0 }));
+
+      expect(screen.getByRole("status")).toHaveTextContent(failure);
+      act(() => projectRoutingEmit?.({
+        status: "finished", request_id: "request-1", outcome: failedOpen,
+      }));
+      expect(screen.getByRole("status")).toHaveTextContent("Emend couldn’t open launch-plan");
+    });
   });
 
   describe("unattributed internal failures (TD-25, #2102)", () => {
