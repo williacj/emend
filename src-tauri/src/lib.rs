@@ -170,6 +170,7 @@ pub fn run() {
             commands::comments::re_anchor_comment_by_id,
             commands::comments::decide_linked_changes_by_id,
             commands::diagnostics::report_render_failure,
+            commands::external_link::open_external_link,
             commands::changes::parse_changes,
             commands::changes::parse_changes_by_id,
             commands::changes::standing_changes,

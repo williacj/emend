@@ -6247,6 +6247,14 @@ button.comment-thread-card__anchor--withdrawn {
   cursor: pointer;
 }
 
+.provider-chip__failure {
+  margin: 6px 0 0 19px;
+  color: var(--color-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .provider-chip__signin-detail {
   margin: 6px 0 0 19px;
   color: var(--color-muted);

@@ -2,6 +2,8 @@
 // ABOUTME: visibly and textually distinct remediation affordance for each (FR-X-9: install link
 // ABOUTME: for not-installed, a pointer at the CLI's own sign-in command for signed-out/expired).
 import { useState } from "react";
+import { formatActionFailure } from "../backend";
+import { openExternalLink } from "./ipc";
 import { PROVIDER_META } from "./providerMeta";
 import type { ProviderStatusEntry } from "./types";
 
@@ -29,14 +31,7 @@ export function ProviderChip({ entry }: { entry: ProviderStatusEntry }) {
         )}
       </div>
       {entry.state === "not_installed" && (
-        <a
-          className="provider-chip__action"
-          href={meta.installUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Get {meta.displayName}
-        </a>
+        <InstallLink displayName={meta.displayName} url={meta.installUrl} />
       )}
       {entry.state === "installed_signed_out" && (
         <SignInHelp
@@ -46,6 +41,36 @@ export function ProviderChip({ entry }: { entry: ProviderStatusEntry }) {
         />
       )}
     </li>
+  );
+}
+
+/**
+ * A button rather than an anchor: the webview must never navigate to the address, and an anchor
+ * would still offer middle-click and the context menu. The user's own browser opens it.
+ */
+function InstallLink({ displayName, url }: { displayName: string; url: string }) {
+  const [failed, setFailed] = useState(false);
+
+  async function openInBrowser() {
+    setFailed(false);
+    try {
+      await openExternalLink(url);
+    } catch {
+      setFailed(true);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="provider-chip__action" onClick={openInBrowser}>
+        Get {displayName}
+      </button>
+      {failed && (
+        <p className="provider-chip__failure" role="alert">
+          {formatActionFailure(`Open ${url} in your browser.`)}
+        </p>
+      )}
+    </>
   );
 }
 
