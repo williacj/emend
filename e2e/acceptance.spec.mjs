@@ -5863,12 +5863,25 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
   });
 
   test("#324 the message box says unsaved text will go, in the mock's type, wrapping at 372px", async ({ page }) => {
-    // Enough lines to scroll, and past D31's bound once the padding is typed: the longest of J13's
-    // four lines is the over-bound untitled one, but the over-bound file line is the longest a
-    // fixture-backed file reaches.
-    project = createFixtureProject(`${"A line of the draft.\n".repeat(200)}${"é".repeat(131_073)}\n`);
+    // Enough lines to scroll, and past D31's bound, so the first keystroke makes it name-only.
+    const overBound = "é".repeat(131_073);
+    project = createFixtureProject(`${"A line of the draft.\n".repeat(200)}${overBound}\n`);
+    // A restored untitled tab whose long label and over-bound text give the longest of J13's lines.
+    const recoveredFrom = "notes/a-long-sermon-draft-for-the-third-sunday.md";
+    mkdirSync(join(project.root, ".emend"), { recursive: true });
+    writeFileSync(join(project.root, ".emend", "tab-session.json"), JSON.stringify({
+      schema_version: 1,
+      tabs: [
+        { path: project.path, unsaved_content: null },
+        { path: `untitled:1:${recoveredFrom}`, unsaved_content: overBound, recovered_from: recoveredFrom },
+      ],
+      active_path: project.path,
+    }));
     await page.setViewportSize({ width: 1400, height: 800 });
-    await openDoc(page, { pauseAutosave: true });
+    // Not `openDoc`: the restored untitled tab keeps a second, hidden editor mounted.
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDocument(page, project);
     const line = page.locator(".message-composer__standing-line");
     await expect(line).toHaveCount(0);
 
@@ -5890,10 +5903,10 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     const inputBox = await page.locator(".message-input").boundingBox();
     expect(lineBox.y + lineBox.height).toBeLessThanOrEqual(inputBox.y);
 
-    // The longest of the four: the untitled over-bound line, with a long label. It is set directly
-    // to measure layout, which is all this measures; App's tests prove when it is shown.
-    const longest = "“Untitled — recovered from notes/a-long-sermon-draft-for-the-third-sunday.md” goes by name only — over Emend’s size limit; Save As… so the agent can read it";
-    await line.evaluate((element, text) => { element.textContent = text; }, longest);
+    await page.getByRole("tab", { name: /recovered from/ }).click();
+    await expect(line).toHaveText(
+      `“Untitled — recovered from ${recoveredFrom}” goes by name only — over Emend’s size limit; Save As… so the agent can read it`,
+    );
     const layout = await line.evaluate((element) => {
       const range = document.createRange();
       range.selectNodeContents(element);

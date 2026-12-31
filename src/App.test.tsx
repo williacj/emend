@@ -4355,20 +4355,28 @@ describe("App", () => {
         await waitFor(() => expect(standingLine()).toBeNull());
       });
 
-      it.each(["autosave", "a save by hand"])("disappears, with no row left, on %s", async (how) => {
+      async function makeUnsaved() {
         await openOutline();
         await type(" unsaved");
         await waitFor(() => expect(standingLine()).not.toBeNull());
+      }
 
-        if (how === "autosave") {
-          await act(async () => { window.__EMEND_E2E__?.setAutosaveIntervalMs(1); });
-        } else {
-          fireEvent.keyDown(activeView().contentDOM, { key: "s", code: "KeyS", ctrlKey: true });
-        }
-
+      async function expectLineGoneOnceSaved() {
         await waitFor(() => expect(saveDocumentMock).toHaveBeenCalled());
         await waitFor(() => expect(standingLine()).toBeNull());
         expect(composer().children).toHaveLength(1);
+      }
+
+      it("disappears, with no row left, on autosave", async () => {
+        await makeUnsaved();
+        await act(async () => { window.__EMEND_E2E__?.setAutosaveIntervalMs(1); });
+        await expectLineGoneOnceSaved();
+      });
+
+      it("disappears, with no row left, on a save by hand", async () => {
+        await makeUnsaved();
+        fireEvent.keyDown(activeView().contentDOM, { key: "s", code: "KeyS", ctrlKey: true });
+        await expectLineGoneOnceSaved();
       });
 
       it("describes the newly active tab, and shows nothing for a clean one beside an unsaved one", async () => {
@@ -4388,13 +4396,22 @@ describe("App", () => {
         await waitFor(() => expect(standingLine()).toBeNull());
       });
 
-      it.each([
-        ["within", "SCRATCH", `“${UNTITLED}” goes in full — it has no file to read`],
-        ["over", BIG, `“${UNTITLED}” goes by name only — over Emend’s size limit; Save As… so the agent can read it`],
-      ])("names an untitled document %s the size limit by its tab's label", async (_size, content, line) => {
+      async function restoreUntitled(content: string) {
         await restore([{ path: "untitled:1:notes/seed.md", unsavedContent: content, recoveredFrom: "notes/seed.md" }]);
+      }
 
-        await waitFor(() => expect(standingLine()?.textContent).toBe(line));
+      it("names an untitled document within the size limit by its tab's label", async () => {
+        await restoreUntitled("SCRATCH");
+
+        await waitFor(() => expect(standingLine()?.textContent).toBe(`“${UNTITLED}” goes in full — it has no file to read`));
+      });
+
+      it("names an untitled document over the size limit by its tab's label", async () => {
+        await restoreUntitled(BIG);
+
+        await waitFor(() => expect(standingLine()?.textContent).toBe(
+          `“${UNTITLED}” goes by name only — over Emend’s size limit; Save As… so the agent can read it`,
+        ));
       });
 
       it("shows nothing with no document open", async () => {
