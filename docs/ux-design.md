@@ -13,7 +13,14 @@ ABOUTME: Companion to docs/functional-spec.md (decisions cited as D#/FR-#). Buil
 - **§2's *Conversation states*.** The *Document missing* row includes a document deleted in Emend.
 - **§3's *Delete a doc with history*.** Its prompt, `Delete the document and its history?`, is replaced. TD-33 makes it untrue: deleting a document does not delete its comments, change records or conversation.
 
-**UXR-Q33** lists what still needs a drawing and what this leaves for the owner. `docs/test-matrix.md`, *Rename and delete a document from the rail*, names the tests planned for each outcome. Generated `docs/design/` is unchanged. Traces D21, FR-AGENT-2, FR-CONV-7, FR-ED-3, FR-ED-7, FR-ED-8, FR-ED-9, FR-X-5, TD-33, Principles 2 and 7, J2 and J9.
+**UXR-Q34** lists what still needs a drawing and what this leaves for the owner. `docs/test-matrix.md`, *Rename and delete a document from the rail*, names the tests planned for each outcome. Generated `docs/design/` is unchanged. Traces D21, FR-AGENT-2, FR-CONV-7, FR-ED-3, FR-ED-7, FR-ED-8, FR-ED-9, FR-X-5, TD-33, Principles 2 and 7, J2 and J9.
+
+**Amendment — where the user finds Emend's log files, 2026-12-31 (williacj/emend#342) — proposed until the owner's verdict:** `docs/tech-design.md` §3.6 asks for a way to reveal Emend's log files for support, and this document gave it no place. It is now a button, `Show log files`, in **Settings → General** on macOS and Windows. §2 gains *Log files control*, which holds the behaviour: what the user sees, the exact words, and where the button is absent. This entry also amends each of these passages:
+
+- **§4's *Settings* inventory.** It lists the button.
+- **J8's Screen 1.** It says that the Settings trigger is on the welcome screen, which J8-Q1's *"available anytime in Settings"* already implied.
+
+Reviewer mode does not have the button, and J6 is unchanged. **UXR-Q33** carries what this leaves for the owner, its appearance included. Generated `docs/design/` is unchanged. Traces FR-X-2, FR-X-5, Principles 4 and 7, J6 and J8.
 
 **Amendment — a batch run does not take focus from a user who has moved on during its save, 2026-12-30 (williacj/emend#413; the owner's ruling of 2026-12-30 on that card):** this narrows CJ's ruling of 2026-10-04 (#2676, below), under which the admitted run card took focus after every successful `Address all…` submission. That rule still holds on a document that already has a file. Where `Address all…` saved an untitled document first, the run card takes focus only if keyboard focus is still on the control it returned to when the chooser closed. Otherwise focus and the text selection stay where the user has them. It amends J4's *Batch* and the #2676 entry in §5, and answers **UXR-Q31**. **UXR-Q32** carries what it leaves for the owner. Generated `docs/design/` is unchanged. Traces D40, FR-ED-10, Principle 2, J4 and J12.
 
@@ -538,6 +545,58 @@ Deferrals that share a string are one reason here, so a skip that gives the same
 - One `Locked` or `CheckoutChanged` skip takes any other reason off the screen, although that reason may still hold. The author sees nothing about it until a later checkpoint is skipped for it. The line then shows, and is announced, again.
 - An unattributed failure that keeps recurring can show again after each dismissal, because this line returns to the region in between and clears that failure's memory. Dismissing this line as well ends that.
 - A versioning tool that stopped partway and left a lock looks the same as a busy one, so the author learns of it only at the third such skip in a row.
+
+### Log files control (§4; FR-X-5; `docs/tech-design.md` §3.6; williacj/emend#342) — **proposed 2026-12-31**
+
+When something goes wrong, the user may need to send Emend's log files to whoever is helping them. This control takes the user to the files. Emend itself sends nothing: the user chooses what to send, and to whom.
+
+**Where it is.** It is a button in **Settings → General**, reached from the Settings trigger, in the same place on macOS and on Windows. No menu carries it on either platform. It is a button and not a setting, so using it saves nothing.
+
+**Its label** is `Show log files` on both platforms.
+
+**What the user is told first.** This sentence always shows with the button, so the user can read it before they reach the files:
+
+`Log files record what Emend has done on this computer, such as when an agent run started or failed. Check them before you send them to anyone.`
+
+The sentence never says that the files are safe to share, or that they leave something out. `docs/tech-design.md` TD-34 owns what the files hold. It keeps out document text, prompts, agent replies and the user's file and folder names, so the sentence does not warn about them (the owner, 2026-12-31). If TD-34 ever admits one of these, this sentence must name it.
+
+**Which folder it shows.** It always shows **the log folder**, the one `logs/` folder that `docs/tech-design.md` TD-34 gives Emend on each platform. TD-34 puts the log files one level down: in `app` for Emend itself, and in one folder for each project. The user therefore sees those folders first, and opens one to reach its files. Emend never shows one of them directly, because a failure can be recorded in `app`, in a project's folder, or in both.
+
+**What counts as a log file.** A log file is the current file or a rotated file of any log TD-34 defines: `app`'s and every project's, whichever project is open. The `lock` file beside them is not a log file.
+
+**What using it does.**
+
+| Case | What the user sees |
+|---|---|
+| Emend finds at least one log file, and the file manager opens the log folder | The computer's own file manager, Finder on macOS or File Explorer on Windows, has a window open on the log folder, listing `app` and the project folders that exist. Emend opens no file and shows no message, because that window is the outcome |
+| Emend finds no log file, and no folder it had to look in was unreadable. A log folder that does not exist is this case | The file manager does not open. Emend says `There are no log files yet.` |
+| The log folder cannot be shown. Either Emend finds a log file but the file manager does not open the log folder, or Emend finds none and could not look in the log folder or in a folder in it | Emend says `Emend couldn’t show the log folder. You can try opening it yourself:`, then the log folder's full path on its own line, then `<detail>` |
+
+- `<detail>` is the failure's own text, placed last and inserted verbatim, under *Unattributed internal failure*'s rules for a failure Emend can attribute. It is omitted when there is none.
+- Emend never says that there are no log files when there was a folder it could not look in. Where it finds a log file in another folder, it shows the log folder as usual.
+- The user can select and copy the path.
+
+**Where the messages show.** Each one shows in Settings, with the button, because Settings covers the status region. Emend announces it once, and focus stays on the button. It goes when the user uses the button again or closes Settings. Settings stays open in every case.
+
+**When it is available.**
+
+- **With a project open:** yes, in authoring and in workshop mode.
+- **With no project open:** yes. The welcome screen has the Settings trigger (J8), because a project that will not open is itself a reason to need the files. The button shows the same log folder with or without a project open.
+- **When Settings cannot load or save its values:** yes. The button depends on no stored setting.
+- **In reviewer mode:** no. The button and its sentence are absent, not disabled (J6, *Mode boundary*). Reviewer chrome exposes no folder or filesystem control (*Review workspace states*), and Principle 7 keeps local project paths from a reviewer.
+
+**What its tests must prove.** williacj/emend#343 builds this control and writes its tests. Three pending rows in `docs/test-matrix.md` state what those tests must prove, and that card fills them in:
+
+- `NI-log-files-control-folder`: which files count, which case applies, and which folder is shown.
+- `NI-log-files-control-messages`: what the user reads, and where.
+- `NI-log-files-control-availability`: where the button is, and where it is absent.
+
+**The costs, stated rather than implied:**
+
+- A reviewer whose review fails cannot reach the files from that window. They need an Emend window in author mode or on the welcome screen. UXR-Q33 asks the owner whether that is acceptable.
+- J15's fallback offers only `[Reload window]`, so the user cannot reach the button until the window has recovered or they have opened Emend again.
+- The log folder can list several project folders, and a project folder's name does not say which project it is (TD-34's accepted cost 3). A user who has opened more than one project may have to send more than the log that matters.
+- Where Emend has never been able to write a log file, the user reads `There are no log files yet.`, which is true but does not say why.
 
 ### Render-failure fallback states (J15; FR-X-5; #2130) — **ratified by the owner 2026-12-26**
 
@@ -1471,6 +1530,7 @@ The author's explicit activation is navigation they requested: if necessary it e
 - Provider detection distinguishes **not installed** (link to get it) from **installed, signed out** (walk through the CLI's own login — FR-X-9); status re-checks live so finishing a login in the terminal updates the card without restart.
 - **GitHub sign-in is deferred by design** — first mention here, first *demand* only when J5 needs it (D12) — but `[Connect now]` on the welcome card lets you do it upfront (J8-Q1: also available anytime in Settings).
 - Zero providers → no nagging: full editor-only mode with one quiet status chip.
+- **The Settings trigger is on this screen** (J8-Q1), so the user can reach Settings, and `Show log files` in it, before any project is open (§2 *Log files control*; proposed 2026-12-31, williacj/emend#342).
 
 **Screen 2 — project open.** Grounding is visible from minute one: timeline shows a one-time project card — *"Found 9 skills, 5 workflows, claude.md"* (tap to list them; FR-SKILL-1) — then workshop mode (J2) if no doc, or restored tabs (FR-ED-3).
 
@@ -2196,7 +2256,7 @@ Submit does **not** change the active facet: a filter the user deliberately set 
 
 This paragraph scopes **submit** only. Whether the document→timeline deep-link (Principle 6) should likewise restore a facet that hides its target thread is the same silent-no-op shape one interaction over, and is deliberately **not** decided here.
 
-**Settings (inventory only — the MUSTs need an address, not a wireframe):** theme (FR-X-6) · autosave on/off + interval (FR-ED-2) · **Reveal markup at cursor (off by default; §2, #2389)** · provider default for this project (FR-X-7) · GitHub account connect/disconnect + status (FR-X-9) · voice: enable, model download/manage, input device (FR-ED-5) · notifications: completion toggle (J7) · feedback entry (FR-X-6). `Reveal markup at cursor` belongs in **General** and uses `docs/design/` `1m`'s existing switch-row pattern; it earns no authoring-chrome slot under the toolbar budget above. Placement note for FR-SKILL-3b when it lands: overflow action on the timeline header ("Distill lessons from this session…").
+**Settings (inventory only — the MUSTs need an address, not a wireframe):** theme (FR-X-6) · autosave on/off + interval (FR-ED-2) · **Reveal markup at cursor (off by default; §2, #2389)** · provider default for this project (FR-X-7) · GitHub account connect/disconnect + status (FR-X-9) · voice: enable, model download/manage, input device (FR-ED-5) · notifications: completion toggle (J7) · feedback entry (FR-X-6) · `Show log files`, a button in **General** (§2 *Log files control*; proposed 2026-12-31, williacj/emend#342). `Reveal markup at cursor` belongs in **General** and uses `docs/design/` `1m`'s existing switch-row pattern; it earns no authoring-chrome slot under the toolbar budget above. Placement note for FR-SKILL-3b when it lands: overflow action on the timeline header ("Distill lessons from this session…").
 
 ---
 
@@ -2334,7 +2394,13 @@ This paragraph scopes **submit** only. Whether the document→timeline deep-link
   2. **A checkpoint that fails, or does not run, for a reason §3.2c (5)'s table does not list.** Examples are a disk error, and an ignore rule Emend cannot restore (`docs/tech-design.md` §3.2c, *Before each checkpoint*). §2 covers the listed deferrals only, so nothing yet says what the author sees. Non-blocking.
 - [x] **UXR-Q31 — whether a batch run takes focus when the user has moved on during its save (raised 2026-12-26 by williacj/emend#388; answered by the owner 2026-12-30).** **The number is proposed, not claimed** (§5's numbering preamble). When this was raised, J4 gave focus to the run card once any `Address all…` run was admitted (CJ, 2026-10-04). On a saved document that follows the user's submission at once. On an untitled document the save comes between them, and the user may be typing in the document when the run is admitted (J12 Phase G). Principle 2 argues for leaving focus where it is then. Non-blocking. **Answered 2026-12-30 (williacj/emend#413): it does not.** Where focus has left the control it returned to when the chooser closed, focus and the text selection stay where the user has them. Where focus is still on that control, the run card takes it. On a document that already has a file, the 2026-10-04 rule holds unchanged. J4 *Batch* records it.
 - [ ] **UXR-Q32 — what the user sees when Timeline expands over the comments column they are working in (raised 2026-12-30 by williacj/emend#413, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble). Where Timeline is collapsed, an admitted `Address all…` run expands it, and Timeline takes the comments column's place (UXR-Q16.4, §4). On an untitled document the user may by then be typing a reply in that column. J4 keeps their focus and text selection where they have them, and UXR-Q16.4 replaces the column that holds them. Whether Timeline stays collapsed until the user leaves the column, or expands and carries the reply, focus and selection to the same thread's card there, is the owner's to rule. Blocking for that case in the card that implements `Address all…` on an untitled document, and for nothing else here.
-- [ ] **UXR-Q33 — rename and delete: what still needs a drawing, and what J2 leaves for the owner (raised 2026-12-31 by williacj/emend#353, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble). `docs/design/` turn 20 (`20a`–`20f`, `specs/document-rename-delete.md`) draws the row menu, the field, five refused names, the plain question, the unsaved-text questions and the failed move.
+- [ ] **UXR-Q33 — the log files control: what §2's *Log files control* leaves for the owner (raised 2026-12-31 by williacj/emend#342, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble).
+  1. **Appearance, for the owner's design project.** `docs/design/` draws none of these. Blocking for the card that builds the control (williacj/emend#343), and for nothing else here.
+     - The button and its sentence in General: their order among the other rows, and how the sentence wraps in a narrow Settings dialog.
+     - The two messages that show with the button, and how a long folder path fits.
+     - The Settings trigger on the welcome screen, on macOS and on Windows.
+  2. **Whether a reviewer needs a route to the log files.** §2 gives reviewer mode none, because J6 and Principle 7 keep folders and local paths out of it. A reviewer who never opens a project may then have no easy way to send the files when a review fails. A route would need an exception to those rules. Until the owner rules, reviewer mode has none. Non-blocking.
+- [ ] **UXR-Q34 — rename and delete: what still needs a drawing, and what J2 leaves for the owner (raised 2026-12-31 by williacj/emend#353, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble). `docs/design/` turn 20 (`20a`–`20f`, `specs/document-rename-delete.md`) draws the row menu, the field, five refused names, the plain question, the unsaved-text questions and the failed move.
   1. **Each part that still needs a drawing** from the owner's design project:
      - the delete question for a document with comments, changes or a conversation, with J2's words. `20d` draws two wordings, and neither is true as drawn (`docs/tech-design.md` §3.2d (8));
      - the unsaved-text question (`20e`) for a document that also has comments, changes or a conversation;
