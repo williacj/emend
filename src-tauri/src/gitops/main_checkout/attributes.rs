@@ -44,8 +44,12 @@ struct Source(Vec<Line>);
 // Git reads a file on disk line by line and a blob as one C string, and what each makes of the
 // same bytes differs.
 impl Source {
-    /// A file on disk.
-    fn from_file(bytes: &[u8]) -> Source {
+    /// A file on disk, or `None` where it is too large for Git to read.
+    fn from_file(bytes: &[u8]) -> Option<Source> {
+        // Git measures the file before it strips the byte-order mark.
+        if bytes.len() >= MAX_FILE {
+            return None;
+        }
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let lines = bytes.split_inclusive(|&byte| byte == b'\n').map(|line| {
             let line = line
@@ -55,21 +59,21 @@ impl Source {
             // A NUL ends its line.
             before_nul(line)
         });
-        Source::from_lines(bytes.len(), lines)
+        Some(Source::from_lines(lines))
     }
 
     /// A blob of the index or of a commit, which keeps its byte-order mark and each line's CR.
     fn from_blob(bytes: &[u8]) -> Source {
-        // A NUL ends the whole blob.
-        let lines = before_nul(bytes).split(|&byte| byte == b'\n');
-        Source::from_lines(bytes.len(), lines)
-    }
-
-    fn from_lines<'a>(size: usize, lines: impl Iterator<Item = &'a [u8]>) -> Source {
-        // Git ignores a larger file whole.
-        if size >= MAX_FILE {
+        // Git ignores a larger blob whole.
+        if bytes.len() >= MAX_FILE {
             return Source::default();
         }
+        // A NUL ends the whole blob.
+        let lines = before_nul(bytes).split(|&byte| byte == b'\n');
+        Source::from_lines(lines)
+    }
+
+    fn from_lines<'a>(lines: impl Iterator<Item = &'a [u8]>) -> Source {
         Source(
             lines
                 // Git ignores a longer line, and the limit bounds how deep a pattern recurses.
@@ -224,7 +228,7 @@ impl<'a> Attributes<'a> {
     ) -> Result<Attributes<'a>, CheckpointError> {
         let mut outside = Vec::new();
         for file in outside_files(repo, workdir)? {
-            outside.extend(read_attributes(&file)?.map(|bytes| Source::from_file(&bytes)));
+            outside.extend(read_attributes(&file)?.and_then(|bytes| Source::from_file(&bytes)));
         }
         let info = read_attributes(&repo.commondir().join("info").join("attributes"))?;
         let mut committed = BTreeMap::new();
@@ -241,7 +245,9 @@ impl<'a> Attributes<'a> {
             repo,
             rules,
             outside,
-            info: Source::from_file(&info.unwrap_or_default()),
+            info: info
+                .and_then(|bytes| Source::from_file(&bytes))
+                .unwrap_or_default(),
             committed,
             folders: HashMap::new(),
         })
@@ -278,8 +284,8 @@ impl<'a> Attributes<'a> {
             "" => FILE.to_string(),
             folder => format!("{folder}/{FILE}"),
         };
-        // Git takes the index's copy of a file that the working tree does not have, or has as a
-        // symbolic link, which Git does not follow.
+        // Git takes the index's copy of a file that the working tree does not have, has too large
+        // to read, or has as a symbolic link, which Git does not follow.
         let on_disk = self.workdir.join(&file);
         let linked = fs::symlink_metadata(&on_disk).is_ok_and(|found| found.is_symlink());
         let content = if linked {
@@ -287,8 +293,8 @@ impl<'a> Attributes<'a> {
         } else {
             read_attributes(&on_disk)?
         };
-        let working = match content {
-            Some(bytes) => Source::from_file(&bytes),
+        let working = match content.and_then(|bytes| Source::from_file(&bytes)) {
+            Some(source) => source,
             None => match self.index.get_path(Path::new(&file), 0) {
                 Some(entry) => Source::from_blob(self.repo.find_blob(entry.id)?.content()),
                 None => Source::default(),

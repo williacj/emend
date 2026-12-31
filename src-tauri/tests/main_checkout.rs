@@ -1747,25 +1747,71 @@ fn a_checkpoint_reads_attributes_as_git_does() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+/// `text` followed by blank lines up to the size at which Git ignores an attributes file whole.
+fn too_large_for_git(text: &str) -> String {
+    let mut huge = text.to_string();
+    huge.push_str(&"\n".repeat(100 * 1024 * 1024 - huge.len()));
+    huge
+}
+
 #[test]
 fn an_attributes_file_too_large_for_git_overrides_nothing() {
-    // Only the working tree names the filter, and `d/b.md` is the only document, so nothing else
-    // can answer for the override.
-    let repo = Repo::empty();
-    repo.write("code.rs", "fn main() {}\n");
-    repo.commit_all("start");
+    // Git measures the whole file, the byte-order mark it goes on to strip included.
+    for mark in ["", "\u{feff}"] {
+        for (path, deleted) in [
+            ("d/b.md", false),
+            (".emend/changes/a.json", false),
+            ("d/b.md", true),
+        ] {
+            // Only the working tree names the filter, and `path` is the only file in scope, so
+            // nothing else can answer for the override.
+            let repo = Repo::empty();
+            repo.write("code.rs", "fn main() {}\n");
+            if deleted {
+                repo.write(path, "old\n");
+            }
+            repo.commit_all("start");
+            repo.write(
+                ".gitattributes",
+                "*.md filter=emend-undefined\n*.json filter=emend-undefined\n",
+            );
+            let (folder, name) = path.rsplit_once('/').unwrap();
+            repo.write(
+                &format!("{folder}/.gitattributes"),
+                &too_large_for_git(&format!("{mark}{name} -filter\n")),
+            );
+            if deleted {
+                fs::remove_file(repo.file(path)).unwrap();
+            } else {
+                repo.write(path, "secret\n");
+            }
+            assert_eq!(
+                repo.git(&["check-attr", "filter", "--", path]),
+                format!("{path}: filter: emend-undefined")
+            );
+
+            assert_defers_untouched(&repo, Deferral::ExternalFilter);
+
+            assert!(deleted || !repo.holds_plain_text_of(path), "{path}");
+        }
+    }
+}
+
+/// Git takes the index's copy of an attributes file that is too large to read on disk.
+#[test]
+fn a_staged_attributes_file_applies_where_the_one_on_disk_is_too_large_for_git() {
+    let repo = attributed("code.rs text\n");
     repo.write(".gitattributes", FILTERED_DOCUMENTS);
-    let mut huge = "*.md -filter\n".to_string();
-    huge.push_str(&"\n".repeat(100 * 1024 * 1024 - huge.len()));
-    repo.write("d/.gitattributes", &huge);
-    repo.write("d/b.md", "secret\n");
+    repo.git(&["add", ".gitattributes"]);
+    repo.write(".gitattributes", &too_large_for_git(""));
+    repo.write("a.md", "secret\n");
     assert!(repo
-        .git(&["check-attr", "filter", "--", "d/b.md"])
-        .ends_with("d/b.md: filter: emend-undefined"));
+        .git(&["check-attr", "filter", "--", "a.md"])
+        .ends_with("a.md: filter: emend-undefined"));
 
     assert_defers_untouched(&repo, Deferral::ExternalFilter);
 
-    assert!(!repo.holds_plain_text_of("d/b.md"));
+    assert!(!repo.holds_plain_text_of("a.md"));
 }
 
 /// A disk that ignores case has one file for `.GitAttributes` and `.gitattributes`.
