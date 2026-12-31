@@ -101,9 +101,25 @@ impl Checkout {
             .read(true)
             .write(true)
             .open(self.git_dir.join(LANE_FILE))?;
+        #[cfg(test)]
+        if let Some(observer) = BEFORE_LANE_WAIT.with(|slot| slot.borrow_mut().take()) {
+            observer();
+        }
         FileExt::lock(&file)?;
         Ok(file)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_LANE_WAIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
+}
+
+/// Runs `observer` when this thread next asks for a lane, before it can block on it, so a test
+/// knows the thread has got that far.
+#[cfg(test)]
+pub(super) fn before_next_lane_wait(observer: impl FnOnce() + 'static) {
+    BEFORE_LANE_WAIT.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
 }
 
 /// A file's identity on its filesystem, which no other file shares while it exists.

@@ -167,6 +167,10 @@ pub struct McpContext {
     /// test can order a save against that interval.
     #[cfg(test)]
     pub(crate) between_read_and_write: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Runs inside `propose_changes`, after the change records are written and before the
+    /// document is, so a test can order a checkpoint against that half-delivered state.
+    #[cfg(test)]
+    pub(crate) between_records_and_document: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl McpContext {
@@ -244,6 +248,8 @@ impl McpContext {
             permissions: None,
             #[cfg(test)]
             between_read_and_write: None,
+            #[cfg(test)]
+            between_records_and_document: None,
         }
     }
 
@@ -740,6 +746,10 @@ impl McpContext {
             .store
             .get_or_mint_for_path(&self.relative_to_root(&identity)?)?;
         self.store.append_change_records(doc_id, &records)?;
+        #[cfg(test)]
+        if let Some(between) = &self.between_records_and_document {
+            between();
+        }
         atomic::write(&identity, new_text.as_bytes()).map_err(|e| ToolError::Io(e.to_string()))?;
         // From here a save based on older bytes is refused rather than replacing this revision.
         hold.insert(new_rev.clone());
