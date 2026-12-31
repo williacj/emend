@@ -144,7 +144,10 @@ rename or move updates only that map.
   `provider-contract/mcp-tool-call.schema.json` uses for its own, simpler,
   agent-facing anchor `$def`). `base_revision` is a content-hash token
   (`"<algorithm>:<hex>"`, TD-6) naming the exact document text the anchor's
-  `offset`/`length` were measured against.
+  `offset`/`length` were measured against. One exception: a comment the D22
+  importer could not place keeps its v1 quote and offsets under a token that
+  names no document revision, with empty context, so a reader searches for the
+  quote and never trusts the offsets (D17).
 
 ## Validation helper
 

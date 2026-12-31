@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::{Arc, Barrier, Condvar, TryLockError};
@@ -120,6 +120,12 @@ impl CommentTransaction<'_> {
         event: &CommentEvent,
     ) -> Result<(), SidecarError> {
         self.store.append_comment_event_unlocked(id, event)
+    }
+
+    /// The ids of every event `id`'s logs hold.
+    pub(crate) fn comment_event_ids(&self, id: Uuid) -> Result<BTreeSet<String>, SidecarError> {
+        let events = self.store.read_comment_events(id)?;
+        Ok(events.into_iter().map(|event| event.id).collect())
     }
 }
 
@@ -626,11 +632,21 @@ impl SidecarStore {
         fs::create_dir_all(&dir)?;
         let mut file = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(self.comment_author_file(id, &event.author))?;
         let mut line = serde_json::to_string(event)
             .map_err(|e| SidecarError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
         line.push('\n');
+        // A write cut off mid-line leaves no newline; this event must not join that fragment.
+        if file.metadata()?.len() > 0 {
+            let mut last = [0];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            if last != *b"\n" {
+                line.insert(0, '\n');
+            }
+        }
         file.write_all(line.as_bytes())?;
         Ok(())
     }
@@ -817,6 +833,10 @@ impl SidecarStore {
     /// fold, mirroring `store::comments`'s own "unknown event types skipped, not fatal" policy for
     /// genuinely malformed input.
     pub fn fold_comments(&self, id: Uuid) -> Result<comments::Fold, SidecarError> {
+        Ok(comments::fold(self.read_comment_events(id)?))
+    }
+
+    fn read_comment_events(&self, id: Uuid) -> Result<Vec<CommentEvent>, SidecarError> {
         let dir = self.comments_dir(id);
         let mut events = Vec::new();
         if dir.exists() {
@@ -830,18 +850,15 @@ impl SidecarStore {
             // reproducible for debugging/logging.
             entries.sort();
             for path in entries {
-                let content = fs::read_to_string(&path)?;
-                for line in content.lines() {
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    if let Ok(event) = serde_json::from_str::<CommentEvent>(line) {
+                // Read as bytes: a torn line can end inside a multi-byte character.
+                for line in fs::read(&path)?.split(|byte| *byte == b'\n') {
+                    if let Ok(event) = serde_json::from_slice::<CommentEvent>(line) {
                         events.push(event);
                     }
                 }
             }
         }
-        Ok(comments::fold(events))
+        Ok(events)
     }
 
     // --- track changes (single JSON map, last-write-wins, TD-4/D19) ---------------------------
