@@ -78,10 +78,16 @@ vi.mock("./timeline/ipc", () => ({
 
 const startRunMock = vi.fn();
 const startAddressRunMock = vi.fn();
+// Unset, the real activity listener runs; a test that pushes run statuses itself sets it.
+const listenToAgentActivityMock = vi.fn();
 vi.mock("./timeline/agentActivity", async (importActual) => {
   const actual = await importActual<typeof import("./timeline/agentActivity")>();
   return {
     ...actual,
+    listenToAgentActivity: (onStatus: Parameters<typeof actual.listenToAgentActivity>[0]) =>
+      listenToAgentActivityMock.getMockImplementation()
+        ? listenToAgentActivityMock(onStatus)
+        : actual.listenToAgentActivity(onStatus),
     startRun: (...args: unknown[]) => startRunMock(...args),
     startAddressRun: (...args: unknown[]) => startAddressRunMock(...args),
   };
@@ -375,6 +381,7 @@ function resetAppMocks() {
     captureAnchorMock.mockReset();
     resolveAnchorMock.mockReset();
     loadTranscriptMock.mockReset().mockResolvedValue([]);
+    listenToAgentActivityMock.mockReset();
     getPermissionStateMock.mockReset().mockResolvedValue({ projectId: null, runId: null, revision: 0, requests: [] });
     appendTranscriptEventMock.mockReset().mockResolvedValue(undefined);
     startRunMock.mockReset().mockResolvedValue({ id: "run-1", queuedPosition: null });
@@ -1024,6 +1031,30 @@ describe("App", () => {
         "aria-current",
       );
     });
+  });
+
+  it("#333 Review what landed opens the document a stopped run created", async () => {
+    openDocumentMock.mockResolvedValue({ content: "hello\n", revision: "r0" });
+    let report: (status: unknown) => void = () => {};
+    listenToAgentActivityMock.mockImplementation(async (onStatus: (status: unknown) => void) => {
+      report = onStatus;
+      return () => {};
+    });
+    render(<App />);
+    await act(async () => { await window.__EMEND_E2E__?.openProject("/project", "notes/outline.md"); });
+    await waitForActiveEditorView();
+    sizeContainer(document.body, 800);
+    act(() => report({
+      id: "run-333",
+      phase: { phase: "stopped", delivered: true },
+      activity: [],
+      elapsedSecs: 1,
+      landed: [{ kind: "document", path: "notes/second.md" }],
+    }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Review what landed" }));
+
+    await waitFor(() => expect(openDocumentMock).toHaveBeenCalledWith("/project", "notes/second.md"));
   });
 
   describe("collapsed Timeline shell (#2535, UXR-Q13)", () => {

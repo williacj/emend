@@ -28,10 +28,12 @@ import {
   startRun,
   stopRun,
   type AdmittedCommentRun,
+  type LandedWork,
   type RunStatus,
   type StartRunResult,
 } from "./agentActivity";
 import { AgentWorkingCard } from "./AgentWorkingCard";
+import { reviewTarget, type ReviewTarget } from "./landedWork";
 import { batchChangeSetCardFor } from "./batchChangeSetCard";
 import { ChangeSetCard } from "./ChangeSetCard";
 import { ChatMessageCard } from "./ChatMessageCard";
@@ -106,6 +108,7 @@ function foldRunStatus(prev: TimelineCard[], status: AgentRunCardStatus, timesta
       phase: status.phase,
       activity: status.activity,
       elapsedSecs: status.elapsedSecs,
+      landed: status.landed,
     };
   }
   if (!isBackendRunStatus(status)) return next;
@@ -614,6 +617,8 @@ export interface TimelinePanelProps {
    * identical "no destination, no dead click" convention for its own `onFocusChange`.
    */
   onFocusQuote?: (anchor: Anchor) => void;
+  /** Opens a project file a stopped or failed run delivered into ([Review what landed], J7). */
+  onOpenDocument?: (path: string) => void;
   /** Opens a comment's recorded passage in its owning document. */
   onFocusCommentAnchor?: (root: string, path: string, anchor: Anchor) => void;
   /** Opens a passage in the currently active UUID-owned untitled document. */
@@ -687,6 +692,7 @@ interface RenderCardOptions {
   batchAccounting?: { outcome: BatchAddressOutcome; batchNumber: number; conclusion?: "cancelled" };
   onCommentRunLink: TimelinePanelProps["onCommentRunLink"];
   onStopRun: (runId: string) => void;
+  onReviewLanded: (landed: LandedWork[]) => void;
   permissionState: PermissionState | null;
   onPermissionDecision: (runId: string, requestId: string, decision: PermissionDecision) => Promise<void>;
   permissionRunId: string | null;
@@ -771,6 +777,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
   const {
     batchAccounting,
     onStopRun,
+    onReviewLanded,
     initialCollapsed,
     onCollapsedChange,
     onChangeSetDecide,
@@ -886,6 +893,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
           card={card}
           batchAccounting={batchAccounting}
           onStop={onStopRun}
+          onReviewLanded={onReviewLanded}
           permissionState={permissionState}
           onPermissionDecision={onPermissionDecision}
           focusPermissionRequest={
@@ -1000,6 +1008,7 @@ export function TimelinePanel({
   incomingQuote,
   standingDisclosure,
   onFocusQuote,
+  onOpenDocument,
   onFocusCommentAnchor,
   onFocusPathlessCommentAnchor,
   onFocusCommentChange,
@@ -1269,7 +1278,46 @@ export function TimelinePanel({
     }
   }, []);
 
+  // [Review what landed] (J7): the delivered card to bring into view, held until the stream has it.
+  // A comment's card arrives only once its document has been opened.
+  const [landedReveal, setLandedReveal] = useState<
+    Extract<ReviewTarget, { kind: "change-set" | "thread" }> | null
+  >(null);
+  const reviewLandedContext = useRef({ cards, onOpenDocument });
+  reviewLandedContext.current = { cards, onOpenDocument };
+  const handleReviewLanded = useCallback((landed: LandedWork[]) => {
+    const { cards, onOpenDocument } = reviewLandedContext.current;
+    const target = reviewTarget(landed, (changeSetId) =>
+      cards.some((card) => card.kind === "change-set" && card.changeSetId === changeSetId));
+    if (target?.kind === "document") onOpenDocument?.(target.path);
+    else if (target?.kind === "thread") onOpenDocument?.(target.doc);
+    setLandedReveal(target?.kind === "document" ? null : target);
+  }, []);
+
+  useEffect(() => {
+    if (!landedReveal) return;
+    const delivered = (card: TimelineCard) => landedReveal.kind === "change-set"
+      ? card.kind === "change-set" && card.changeSetId === landedReveal.changeSetId
+      : card.kind === "comment" && card.thread.id === landedReveal.threadId;
+    const target = cards.find(delivered);
+    if (!target) return;
+    const facetId =
+      filterCardsByFacet([target], activeFacetId).length > 0 ? activeFacetId : ALL_FACET_ID;
+    if (facetId !== activeFacetId) {
+      setActiveFacetId(facetId);
+      onCommentModeChange?.(false);
+      setNewInFacet(undefined);
+    }
+    setScrollRequest({
+      index: filterCardsByFacet(cards, facetId).findIndex(delivered),
+      reveal: "top-with-clearance",
+      topClearance: 6,
+    });
+    setLandedReveal(null);
+  }, [landedReveal, cards, activeFacetId, onCommentModeChange]);
+
   const handleFacetSelect = (facetId: string) => {
+    setLandedReveal(null);
     setActiveFacetId(facetId);
     onCommentModeChange?.(facetId === "comments");
     // Every facet change dismisses a pending `N new in <Facet> →` affordance (P2b-1c, UXR-Q2's
@@ -1962,6 +2010,7 @@ export function TimelinePanel({
       renderCard(card, {
         batchAccounting: card.kind === "agent-working" ? batchAccountingByRun.get(card.runId) : undefined,
         onStopRun: handleStopRun,
+        onReviewLanded: handleReviewLanded,
         permissionState,
         onPermissionDecision: handlePermissionDecision,
         permissionRunId,
@@ -2011,6 +2060,7 @@ export function TimelinePanel({
       }),
     [
       handleStopRun,
+      handleReviewLanded,
       batchAccountingByRun,
       permissionState,
       handlePermissionDecision,
@@ -2108,6 +2158,7 @@ export function TimelinePanel({
 
   // @anchor:timeline-panel-handle-submit
   const handleSubmit = (text: string, quote: QuotedExcerpt | null) => {
+    setLandedReveal(null);
     // Read once, at the submit, so the card's J13 line and the turn it describes come from the same
     // snapshot. A run queued behind an active one (FR-AGENT-7) therefore still names what the user
     // was looking at when they pressed Send. Without a `root` nothing runs, so nothing is carried.
