@@ -570,6 +570,12 @@ The sentence never says that the files are safe to share, or that they leave som
 - **When Settings cannot load or save its values:** yes. The button depends on no stored setting.
 - **In reviewer mode:** no. The button and its sentence are absent, not disabled (J6, *Mode boundary*). Reviewer chrome exposes no folder or filesystem control (*Review workspace states*), and Principle 7 keeps local project paths from a reviewer.
 
+**What its tests must prove.** williacj/emend#343 builds this control and writes its tests. Three pending rows in `docs/test-matrix.md` state what those tests must prove, and that card fills them in:
+
+- `NI-log-files-control-folder`: which case applies, and which folder is shown.
+- `NI-log-files-control-messages`: what the user reads, and where.
+- `NI-log-files-control-availability`: where the button is, and where it is absent.
+
 **The costs, stated rather than implied:**
 
 - A reviewer whose review fails cannot reach the files from that window. They need an Emend window in author mode or on the welcome screen. UXR-Q32 asks the owner whether that is acceptable.
