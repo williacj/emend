@@ -887,6 +887,12 @@ Review found that a refused script grant correctly left the callback pending but
 
 A commit can hold one folder's `.gitattributes` in several spellings, and listing every choice of one per folder ran out of memory with 24 nested folders. `gives_filter_a_value` walks the ranks from the highest down instead, and keeps only the distinct sets of macro names that can still change `filter`. A macro that no matching line sets never expands, so it does not count. Macros that are set, and that two spellings assign differently, keep the sets apart, and the sets can double with each level. Choosing one file per folder so that `filter` gets a value can encode SAT, so no exact answer is known to be bounded in time. A limit on the sets that answered "filtered" was tried and rejected in review: it stopped history for a project that applied no filter. The walk is now depth-first and exact, and `MAX_REMEMBERED` bounds only what it remembers.
 
+## 2026-12-31 — #331: an unnamed library failure, and a project open that went unanswered
+
+A review run of `cargo test --workspace` at `c210fb9` failed in the `emend` library target, and its truncated output lost the test's name. It did not recur there in 20 passing runs of that target (4 workspace, 16 library-only, some at 256 test threads), so neither the test nor the cause is known. The same review built a base-commit copy into the same Cargo target directory while that run was active; that this caused it is unproven. Keep each run's whole output in a file, and give a base-commit build its own target directory.
+
+One full e2e run at that head also failed with `openProject` unanswered and `close_project` timing out; the file and the suite passed when rerun. Carded as #453.
+
 ## 2026-12-30 — #325: a run reveal undone by tail-follow in a short feed
 
 The #2538 browser journey landed its run card at 329.55px, not 12px, in 6 of 30 repeats. A clearance reveal in a feed shorter than the viewport scrolls into its own trailing inset. Tail-follow computes the maximum scroll without that inset (0), so it read the reader as at the tail, and when the comment card above grew it wrote `scrollTop = 0`. `VirtualList` now holds such a reveal until the reader scrolls. Whether the growth came before or after the reveal was the race. Logging `scrollTop` state, the DOM `scrollTop` and the row offsets on each commit showed it.
