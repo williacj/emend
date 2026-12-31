@@ -1,5 +1,5 @@
 // ABOUTME: Chromium launch options for the e2e suite: on Windows, turns off Chromium's TCP port randomization (#72).
-// ABOUTME: Merges that feature into Playwright's own --disable-features list, read at runtime, so it passes one switch.
+// ABOUTME: On Linux, keeps the desktop's display and audio server variables from the headless browser (#360).
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -50,15 +50,34 @@ function playwrightDisabledFeatures(source) {
   return names;
 }
 
+// #360: the headless browser on Linux is not given these. A shell started from Windows through
+// `wsl.exe` inherits them from WSLg, pointing at the Windows desktop's display and audio servers, and
+// with them set browser tests hung for 30 seconds in 4 of 8 runs. A headless browser needs none of them.
+const DESKTOP_SERVER_VARIABLES = ["DISPLAY", "WAYLAND_DISPLAY", "PULSE_SERVER"];
+
+/** Whether `PWDEBUG`, which `--debug` also sets, makes Playwright show the browser for its Inspector. */
+function inspectorOpens(env) {
+  return !["", "0", "false", "console"].includes(env.PWDEBUG ?? "");
+}
+
 /**
- * Playwright `launchOptions` for the e2e Chromium. On Windows, Playwright's own `--disable-features`
- * switch is dropped through `ignoreDefaultArgs` and one merged switch takes its place. Elsewhere there
- * are no options, and Playwright's source is never read.
+ * Playwright `launchOptions` for the e2e Chromium.
+ *
+ * On Windows, Playwright's own `--disable-features` switch is dropped through `ignoreDefaultArgs` and
+ * one merged switch takes its place. On Linux, a headless browser is given `env` without the desktop
+ * server variables. A visible one (`headed`, or the Inspector) needs a display, so it keeps them.
+ * macOS has no options. Playwright's source is read on Windows alone.
  */
 export function chromiumLaunchOptions({
   platform = process.platform,
+  env = process.env,
+  headed = false,
   readPlaywrightSource = readInstalledPlaywrightSource,
 } = {}) {
+  if (platform === "linux" && !headed && !inspectorOpens(env)) {
+    const kept = Object.entries(env).filter(([name]) => !DESKTOP_SERVER_VARIABLES.includes(name));
+    return { env: Object.fromEntries(kept) };
+  }
   if (platform !== "win32") return {};
   let source;
   try {
