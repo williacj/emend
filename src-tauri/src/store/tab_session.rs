@@ -813,6 +813,10 @@ mod ignore_rule_tests {
             "!tab-session.jso?",
             "!tab-session.jso[n]",
             "!tab-session.json   ",
+            // Bytes and escapes libgit2 reads differently from Git.
+            "!*.json\n\u{feff}tab-session.json",
+            "!*.json\n*\\",
+            "!tab-session.jso[n\x0b]",
         ] {
             let before = format!("tab-session.json\n{cancel}\n# trailing\n");
             let dir = project(Some(before.as_bytes()));
@@ -853,6 +857,14 @@ mod ignore_rule_tests {
             "tab-session.json\n# !tab-session.json\n",
             "!tab-session.json\ntab-session.json\n",
             "tab-session.json\n!tab-*\n*.json\n",
+            "tab-session.json\n!\u{feff}tab-session.json\n",
+            "tab-session.json\n!\x0btab-session.json\n",
+            "tab-session.json\n!*\x0c\n",
+            "tab-session.json\n!tab-session.json\t\n",
+            "tab-session.json\n!tab-session.json\\\n",
+            "tab-session.json\n!tab-session.json\\ \n",
+            "tab-session.json\n!*\r\0\n",
+            "tab-session.json\0\n",
         ] {
             let dir = project(Some(before.as_bytes()));
             assert!(git_ignores_the_session_file(dir.path()), "{before:?}");
@@ -925,10 +937,15 @@ mod ignore_rule_tests {
 
     #[test]
     fn saving_a_session_restores_a_rule_a_later_line_cancelled() {
-        let dir = project(Some(b"tab-session.json\n!*.json\n"));
+        for before in [
+            &b"tab-session.json\n!*.json\n"[..],
+            b"tab-session.json\n!*.json\n\xef\xbb\xbftab-session.json\n",
+        ] {
+            let dir = project(Some(before));
 
-        save(dir.path(), &Session::default()).unwrap();
+            save(dir.path(), &Session::default()).unwrap();
 
-        assert!(git_ignores_the_session_file(dir.path()));
+            assert!(git_ignores_the_session_file(dir.path()), "{before:?}");
+        }
     }
 }

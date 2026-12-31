@@ -59,7 +59,10 @@ pub fn ensure_pattern(emend_dir: &Path, pattern: &str, comment: &str) -> io::Res
 /// line that matches a name, so only the lines after the rule can.
 fn is_in_force(emend_dir: &Path, content: &[u8], pattern: &str) -> io::Result<bool> {
     let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
-    let lines: Vec<&[u8]> = content.split(|&byte| byte == b'\n').map(trim_end).collect();
+    let lines: Vec<&[u8]> = content
+        .split(|&byte| byte == b'\n')
+        .map(as_git_reads)
+        .collect();
     let Some(rule) = lines.iter().rposition(|line| *line == pattern.as_bytes()) else {
         return Ok(false);
     };
@@ -70,7 +73,7 @@ fn is_in_force(emend_dir: &Path, content: &[u8], pattern: &str) -> io::Result<bo
     // Each line is asked alone and without its `!`, so that the answer is only whether it matches.
     let alone: Vec<Vec<u8>> = later
         .iter()
-        .map(|line| line.strip_prefix(b"!").unwrap_or(line).to_vec())
+        .map(|line| for_libgit2(line.strip_prefix(b"!").unwrap_or(line)))
         .collect();
     let scratch = tempfile::tempdir()?;
     let probe = IgnoreProbe::load(scratch.path().join("probe"), &alone)?;
@@ -86,13 +89,35 @@ fn is_in_force(emend_dir: &Path, content: &[u8], pattern: &str) -> io::Result<bo
     Ok(true)
 }
 
-/// A line without the carriage return and trailing spaces Git disregards.
-fn trim_end(line: &[u8]) -> &[u8] {
-    let mut line = line.strip_suffix(b"\r").unwrap_or(line);
+/// A line without what Git disregards: the carriage return of a CRLF ending, a NUL and all after
+/// it, and trailing spaces.
+fn as_git_reads(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let mut line = line.split(|&byte| byte == 0).next().unwrap_or(line);
     while let Some(shorter) = line.strip_suffix(b" ") {
         line = shorter;
     }
     line
+}
+
+/// `line` with every byte outside printable ASCII replaced, so that libgit2 matches it as Git does.
+/// libgit2 ends a pattern at a vertical tab or form feed (and never returns from one that starts
+/// with either), trims a trailing tab, and reads a leading byte-order mark as the file's. The names
+/// asked about are printable ASCII, and each replacement is on the same side of all of them as the
+/// byte it replaces, so a line matches the same names, bracket ranges included. A line ending in a
+/// backslash that escapes nothing matches no name in Git, but can in libgit2, so it is left empty.
+fn for_libgit2(line: &[u8]) -> Vec<u8> {
+    let backslashes = line.iter().rev().take_while(|&&byte| byte == b'\\').count();
+    if backslashes % 2 == 1 {
+        return Vec::new();
+    }
+    line.iter()
+        .map(|&byte| match byte {
+            0x00..=0x1f => 0x01,
+            0x20..=0x7e => byte,
+            _ => 0x7f,
+        })
+        .collect()
 }
 
 /// Versions of `.emend/.gitignore` alone, asked through a scratch repository so that none of the
