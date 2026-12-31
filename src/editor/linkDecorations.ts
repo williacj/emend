@@ -77,20 +77,25 @@ export function definedLabels(state: EditorState, from: number): ReadonlySet<str
 }
 
 /**
- * The syntax parts of a `Link` node, or `null` where it must be shown as written: the parser calls
- * any bracketed text a link, so a reference form counts only when the document defines its label. A
- * footnote (`[^1]`) and a link with no text, which would leave nothing to see, are shown as written.
+ * Whether a `Link` node really is a link: the parser calls any bracketed text one, so a reference
+ * form counts only when the document defines its label. A footnote (`[^1]`) is not a link.
  */
-export function linkParts(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): LinkParts | null {
+export function isLink(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): boolean {
   const [open, close, paren] = node.getChildren("LinkMark");
-  if (!open || !close || close.from === open.to) return null;
-  if (!paren || doc.sliceString(paren.from, paren.to) !== "(") {
-    const label = node.getChild("LinkLabel");
-    // `[text][]` and `[text]` take their label from the text.
-    const reference = label && label.to - label.from > 2
-      ? doc.sliceString(label.from + 1, label.to - 1)
-      : doc.sliceString(open.to, close.from);
-    if (reference.startsWith("^") || !defined().has(normalizeLabel(reference))) return null;
-  }
+  if (!open || !close) return false;
+  if (paren && doc.sliceString(paren.from, paren.to) === "(") return true;
+  const label = node.getChild("LinkLabel");
+  // `[text][]` and `[text]` take their label from the text.
+  const reference = label && label.to - label.from > 2
+    ? doc.sliceString(label.from + 1, label.to - 1)
+    : doc.sliceString(open.to, close.from);
+  return !reference.startsWith("^") && defined().has(normalizeLabel(reference));
+}
+
+/** The syntax parts of a `Link` node, or `null` where it must be shown as written: it is no link, or
+ * it has no text, so that hiding its syntax would leave nothing to see. */
+export function linkParts(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): LinkParts | null {
+  const [open, close] = node.getChildren("LinkMark");
+  if (!isLink(node, doc, defined) || close.from === open.to) return null;
   return { open: { from: open.from, to: open.to }, close: { from: close.from, to: node.to } };
 }

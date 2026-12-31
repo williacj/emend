@@ -18,28 +18,43 @@ import { GFM, InlineContext, type InlineParser, parser } from "@lezer/markdown";
  * data facet to the parser's top node via `languageDataProp`.
  */
 const markdownLanguageData = defineLanguageFacet();
+const stockParser = parser.configure(GFM);
+
+/** How many characters after a `]` the stock parser takes into the link: an address or a label. */
+function linkTail(rest: string): number {
+  return stockParser.parseInline(`[x]${rest}`, 0)[0].to - 3;
+}
+
 /**
- * Brackets inside link text (`[the [draft] guide](guide.md)`). The stock parser closes `[draft]` as a
- * link of its own and, links not nesting, gives up on the outer one. This closes a bare inner pair
- * without that, so the outer `[` can still open the link.
+ * Brackets inside link text (`[the [draft] guide](guide.md)`). The stock parser closes `[draft]` or
+ * `[draft][none]` as a link of its own and, links not nesting, gives up on the outer one. This closes
+ * such a pair without that, so the outer `[` can still open the link. Only the document's definitions
+ * say whether a reference form is a link, so the decorations decide that.
  */
 const bracketsInLinkText: InlineParser = {
   name: "BracketsInLinkText",
   before: "LinkEnd",
   parse(cx, next, pos) {
-    // Only a `]` with nothing after it to make its pair a link in its own right.
-    if (next !== 93 /* ] */ || cx.char(pos + 1) === 40 /* ( */ || cx.char(pos + 1) === 91 /* [ */) return -1;
+    if (next !== 93 /* ] */) return -1;
     const inner = cx.findOpeningDelimiter(InlineContext.linkStart);
     if (inner === null || (cx.findOpeningDelimiter(InlineContext.imageStart) ?? -1) > inner) return -1;
     let outer = inner - 1;
     while (outer >= 0 && cx.getDelimiterAt(outer)?.type !== InlineContext.linkStart) outer--;
     if (outer < 0) return -1;
+    const after = cx.char(pos + 1);
+    let tail = linkTail(cx.slice(pos + 1, cx.end));
+    // A pair with an address is a link in its own right.
+    if (after === 40 /* ( */ && tail > 0) return -1;
+    // A "label" that has an address of its own is that link instead.
+    const labelEnd = pos + 1 + tail;
+    if (tail > 0 && cx.char(labelEnd) === 40 && linkTail(cx.slice(labelEnd, cx.end)) > 0) tail = 0;
     const { from, to } = cx.getDelimiterAt(inner)!;
-    if (pos === to) return -1;
+    // The stock parser leaves a lone `[]` as text.
+    if (pos === to && after !== 40 && after !== 91 /* [ */) return -1;
     const content = cx.takeContent(inner);
-    return cx.addElement(
-      cx.elt("Link", from, pos + 1, [cx.elt("LinkMark", from, to), ...content, cx.elt("LinkMark", pos, pos + 1)]),
-    );
+    const children = [cx.elt("LinkMark", from, to), ...content, cx.elt("LinkMark", pos, pos + 1)];
+    if (tail > 0) children.push(cx.elt("LinkLabel", pos + 1, pos + 1 + tail));
+    return cx.addElement(cx.elt("Link", from, pos + 1 + tail, children));
   },
 };
 const markdownParser = parser.configure([

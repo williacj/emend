@@ -74,6 +74,28 @@ describe("editor/linkDecorations — what a link shows (#328)", () => {
     expect(shown(view)).toBe(`the [draft] guide${END}`);
   });
 
+  it("renders a link whose text holds reference-shaped text that is no link", () => {
+    for (const inner of [
+      "[draft][missing]",
+      "[draft][]",
+      "[][missing]",
+      "**[draft][missing]**",
+      "[draft](not an address)",
+      "[draft][not [a] label]",
+      "[a][b][c]",
+    ]) {
+      for (const [source, rest] of [
+        [`[see ${inner} guide](guide.md)`, ""],
+        [`[see ${inner} guide][g]`, "\n\n[g]: guide.md"],
+      ]) {
+        const view = mount(source + rest + END);
+        const read = `see ${inner.split("**").join("")} guide`;
+        expect({ source, shown: shown(view).split("\n")[0], coloured: coloured(view).join("") })
+          .toEqual({ source, shown: read, coloured: read });
+      }
+    }
+  });
+
   it("leaves the outer brackets as written when the inner pair is itself a defined link", () => {
     for (const [inner, read] of [
       ["[g]", "g"],
@@ -81,6 +103,11 @@ describe("editor/linkDecorations — what a link shows (#328)", () => {
       ["*~~**[g]**~~*", "~~g~~"],
       ["[a **[g]** b]", "[a g b]"],
       ["![a [g]](i.png)", "![a [g]](i.png)"],
+      ["[a][g]", "a"],
+      ["[g][]", "g"],
+      ["[][g]", "[][g]"],
+      ["[a](b.md)", "a"],
+      ["[a][none](b.md)", "[a]none"],
     ]) {
       const view = mount(`[see ${inner} here](u.md)\n\n[g]: g.md${END}`);
       expect(shown(view).split("\n")[0]).toBe(`[see ${read} here](u.md)`);

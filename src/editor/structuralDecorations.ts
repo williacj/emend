@@ -25,7 +25,7 @@ import {
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { isMac } from "./keymap";
-import { definedLabels, definitionCandidatesField, linkParts, WEB_ADDRESS } from "./linkDecorations";
+import { definedLabels, definitionCandidatesField, isLink, linkParts, WEB_ADDRESS } from "./linkDecorations";
 import { headingHighlightStyle, markdownLanguage } from "./markdownLanguage";
 import {
   decorationsEnabled,
@@ -508,7 +508,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     if (!parts) return;
     const inside = [...descendants(node)];
     // Links do not nest: brackets around a link, however deep it sits, are ordinary text.
-    if (inside.some((inner) => inner.name === "Link" && linkParts(inner, doc, defined))) return;
+    if (inside.some((inner) => inner.name === "Link" && isLink(inner, doc, defined))) return;
     let textFrom = parts.open.to;
     // An image inside the text keeps its own appearance, and so do any images inside that one.
     for (const image of inside) {
