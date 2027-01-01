@@ -9,6 +9,7 @@ pub mod docs_map;
 pub mod gitignore;
 pub mod import_v1;
 pub mod lock;
+pub mod log;
 pub mod project_identity;
 pub mod recent_projects;
 #[cfg(test)]

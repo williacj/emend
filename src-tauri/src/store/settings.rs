@@ -35,6 +35,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 
 use crate::store::atomic;
+use crate::store::log::{AppEvent, AppLog, ErrorValue};
 
 /// Bumped whenever the settings shape changes (TD-4: "every file carries `schema_version`").
 /// Version 3 adds FR-ED-5's app-local voice preference; version 4 retains the selected device's
@@ -424,10 +425,15 @@ impl SettingsService {
     /// visible to commands until a later read or successful patch recovers it. Document editing is
     /// never held behind this optional settings subscription.
     pub fn degraded(path: &Path, observer: Arc<dyn SettingsObserver>) -> Self {
+        Self::degraded_logging(path, observer, AppLog::default())
+    }
+
+    /// [`SettingsService::degraded`], recording a failed load in `log`.
+    pub fn degraded_logging(path: &Path, observer: Arc<dyn SettingsObserver>, log: AppLog) -> Self {
         let initial = match load(path) {
             Ok(settings) => Some(settings),
             Err(error) => {
-                eprintln!("Emend could not load settings: {error}");
+                log.record(AppEvent::SettingsLoadFailed(ErrorValue::io(&error)));
                 None
             }
         };
@@ -446,6 +452,15 @@ impl SettingsService {
     /// subscribing and hydrating. A later invalid replacement is ignored and the last-good
     /// snapshot remains available; the next valid replacement can still advance it.
     pub fn watch(path: &Path, observer: Arc<dyn SettingsObserver>) -> io::Result<Self> {
+        Self::watch_logging(path, observer, AppLog::default())
+    }
+
+    /// [`SettingsService::watch`], recording a failed load or reload in `log`.
+    pub fn watch_logging(
+        path: &Path,
+        observer: Arc<dyn SettingsObserver>,
+        log: AppLog,
+    ) -> io::Result<Self> {
         let parent = path.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "settings path has no parent")
         })?;
@@ -462,7 +477,7 @@ impl SettingsService {
                 // Editing remains available because the frontend owns its safe pre-hydration
                 // value. Keep the invalid/newer file and the load failure honest; a later valid
                 // replacement can establish this service's first last-good snapshot.
-                eprintln!("Emend could not load settings: {error}");
+                log.record(AppEvent::SettingsLoadFailed(ErrorValue::io(&error)));
                 None
             }
         };
@@ -483,7 +498,7 @@ impl SettingsService {
                     continue;
                 }
                 if let Err(error) = worker.refresh_from_disk() {
-                    eprintln!("Emend could not reload settings after a file change: {error}");
+                    log.record(AppEvent::SettingsReloadFailed(ErrorValue::io(&error)));
                 }
             }
         });

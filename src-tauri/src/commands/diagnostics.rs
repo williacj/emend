@@ -5,6 +5,9 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::store::log::{AppEvent, AppLog};
 
 static NEXT_RENDER_FAILURE_EVENT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -48,9 +51,32 @@ pub fn report_render_failure_on(input: RenderFailureDiagnosticInput) -> Result<(
         .map_err(|_| "render diagnostic unavailable".to_string())
 }
 
+/// Writes the TD-28 line to `output`, then records the same three values in `log` (TD-34). The
+/// write to `output` alone decides success.
+pub fn report_render_failure_logging(
+    input: RenderFailureDiagnosticInput,
+    output: impl Write,
+    log: &AppLog,
+) -> Result<(), String> {
+    let record = report_render_failure_to(input, output)
+        .map_err(|_| "render diagnostic unavailable".to_string())?;
+    log.record(AppEvent::RenderFailed {
+        kind: record.kind,
+        event_id: record.event_id,
+        phase: match record.phase {
+            RenderFailurePhase::Initial => "initial",
+            RenderFailurePhase::Remount => "remount",
+        },
+    });
+    Ok(())
+}
+
 #[tauri::command]
-pub fn report_render_failure(input: RenderFailureDiagnosticInput) -> Result<(), String> {
-    report_render_failure_on(input)
+pub fn report_render_failure(
+    input: RenderFailureDiagnosticInput,
+    log: State<AppLog>,
+) -> Result<(), String> {
+    report_render_failure_logging(input, io::stderr(), log.inner())
 }
 
 #[cfg(test)]

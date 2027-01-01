@@ -20,6 +20,7 @@ use super::{
 };
 use crate::agent::project::{OpenProject, ProjectObservers, ProjectRoutingSession};
 use crate::store::lock;
+use crate::store::log::{AppEvent, ErrorValue, OpenRoute, OpenStage};
 use crate::store::project_identity;
 use crate::store::recent_projects;
 
@@ -379,6 +380,17 @@ impl ProjectRouteOperation {
         }
     }
 
+    /// Records an open the user asked for that failed (TD-34).
+    fn failed_open(&self, stage: OpenStage, error: ErrorValue) {
+        self.project_observers
+            .log
+            .record(AppEvent::ProjectOpenFailed {
+                route: OpenRoute::InApp,
+                stage,
+                error,
+            });
+    }
+
     fn adopt(
         &self,
         root: &Path,
@@ -394,14 +406,16 @@ impl ProjectRouteOperation {
             self.project_observers.clone(),
         ) {
             Ok(project) => project,
-            Err(_) => {
+            Err(error) => {
+                self.failed_open(OpenStage::Open, ErrorValue::io(&error));
                 return ProjectRouteOutcome::failed_undetermined(
                     root_text,
                     RouteFailure::OpenFailed,
-                )
+                );
             }
         };
         if clock.now_ms() >= deadline_from_ask(asked_at_ms, self.launch_budget) {
+            self.failed_open(OpenStage::Open, ErrorValue::OTHER);
             return ProjectRouteOutcome::failed_undetermined(
                 root_text,
                 RouteFailure::DeadlineExpired,
@@ -411,20 +425,23 @@ impl ProjectRouteOperation {
         let service =
             match OwnerActivationService::start(registry_dir, Arc::clone(&self.owner_window)) {
                 Ok(service) => service,
-                Err(_) => {
+                Err(error) => {
+                    self.failed_open(OpenStage::Open, ErrorValue::io(&error));
                     return ProjectRouteOutcome::failed_undetermined(
                         root_text,
                         RouteFailure::RegistryUnavailable,
-                    )
+                    );
                 }
             };
         if !project.install_owner_activation(service) {
+            self.failed_open(OpenStage::Open, ErrorValue::OTHER);
             return ProjectRouteOutcome::failed_undetermined(
                 root_text,
                 RouteFailure::RegistryUnavailable,
             );
         }
         if !self.session.adopt_if_empty(project) {
+            self.failed_open(OpenStage::Open, ErrorValue::OTHER);
             return ProjectRouteOutcome::failed_undetermined(
                 root_text,
                 RouteFailure::RegistryUnavailable,
@@ -437,8 +454,10 @@ impl ProjectRouteOperation {
 
 impl RouteOperation for ProjectRouteOperation {
     fn canonicalize(&self, chosen_root: &Path) -> Result<PathBuf, RouteFailure> {
-        project_identity::require_canonical_root(chosen_root)
-            .map_err(|_| RouteFailure::ProjectUnavailable)
+        project_identity::require_canonical_root(chosen_root).map_err(|error| {
+            self.failed_open(OpenStage::Resolve, ErrorValue::io(&error));
+            RouteFailure::ProjectUnavailable
+        })
     }
 
     fn perform(
@@ -454,15 +473,16 @@ impl RouteOperation for ProjectRouteOperation {
             .unwrap_or(SelfState::Empty);
         let action = match resolve(canonical_root, self_state, &self.registry) {
             Ok(action) => action,
-            Err(_) => {
+            Err(error) => {
+                self.failed_open(OpenStage::Resolve, ErrorValue::io(&error));
                 return ProjectRouteOutcome::failed_undetermined(
                     canonical_root.to_string_lossy().into_owned(),
                     RouteFailure::RegistryUnavailable,
-                )
+                );
             }
         };
 
-        match action {
+        let outcome = match action {
             Action::AlreadyOpenHere { root } => ProjectRouteOutcome::AlreadyOpenHere {
                 root: root.to_string_lossy().into_owned(),
             },
@@ -507,7 +527,18 @@ impl RouteOperation for ProjectRouteOperation {
                     ProjectFailureRoute::Launch,
                 )
             }
+        };
+        // `adopt` records its own failures, with the error it holds.
+        if matches!(
+            outcome,
+            ProjectRouteOutcome::Failed {
+                failure_route: ProjectFailureRoute::Raise | ProjectFailureRoute::Launch,
+                ..
+            }
+        ) {
+            self.failed_open(OpenStage::Open, ErrorValue::OTHER);
         }
+        outcome
     }
 }
 

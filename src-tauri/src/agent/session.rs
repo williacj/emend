@@ -29,6 +29,7 @@ use super::failure;
 use super::providers::is_installed_impl;
 use super::reply::{provider_error_text, reply_text, successful_result, unusable_resumed_session};
 use super::watchdog::announced_path_identity;
+use crate::store::log::{ErrorValue, FailureCause};
 
 /// The `mcp__emend__<tool>` name the stream carries for our own `propose_changes` tool calls
 /// (`agent::claude::MCP_SERVER_NAME`, `agent::activity`).
@@ -130,7 +131,9 @@ pub struct AgentSession {
     /// Whether this process was spawned with a saved provider session identity.
     resume_attempted: bool,
     /// The card's words for the failure, when the provider's result says the turn did not succeed.
-    provider_error: Option<String>,
+    provider_error: Option<failure::RunFailure>,
+    /// Why [`next_event`](Self::next_event) failed, once it has.
+    stream_failure: Option<(FailureCause, Option<ErrorValue>)>,
     /// The `error` category on the turn's latest assistant message, when it carries one.
     error_category: Option<String>,
     /// Credentials from this run's configuration, removed from any provider text.
@@ -180,6 +183,25 @@ impl std::fmt::Display for SessionError {
 }
 
 impl std::error::Error for SessionError {}
+
+impl SessionError {
+    /// The card's words for this error, with what the log records of it.
+    pub fn failure(&self) -> failure::RunFailure {
+        let (cause, error) = match self {
+            SessionError::Spawn(e) => (FailureCause::SpawnFailed, Some(ErrorValue::io(e))),
+            SessionError::NotInstalled => (FailureCause::NotInstalled, None),
+            SessionError::ProjectFolderMissing(e) => {
+                (FailureCause::ProjectFolderMissing, Some(ErrorValue::io(e)))
+            }
+            SessionError::NoStdout | SessionError::NoStderr => (FailureCause::SpawnFailed, None),
+        };
+        failure::RunFailure {
+            message: self.to_string(),
+            cause,
+            error,
+        }
+    }
+}
 
 /// Why `program` did not start in `cwd`. The OS answers "not found" both for an absent program and
 /// for an absent working directory, so each is checked. A program that is present but still could
@@ -347,6 +369,7 @@ impl AgentSession {
             reply: None,
             resume_attempted,
             provider_error: None,
+            stream_failure: None,
             error_category: None,
             redactions,
             resume_rejected: false,
@@ -375,6 +398,8 @@ impl AgentSession {
             self.check_stdin_writer()?;
             let mut line = String::new();
             let n = self.stdout.read_line(&mut line).map_err(|error| {
+                self.stream_failure =
+                    Some((FailureCause::StreamFailed, Some(ErrorValue::io(&error))));
                 let words = failure::quoting("Emend could not read Claude Code's answer.", &error);
                 std::io::Error::new(error.kind(), words)
             })?;
@@ -392,7 +417,10 @@ impl AgentSession {
             };
             fold_init_field(&value, "session_id", &mut self.session_id);
             fold_init_field(&value, "claude_code_version", &mut self.provider_version);
-            check_emend_binding(&value)?;
+            if let Err(error) = check_emend_binding(&value) {
+                self.stream_failure = Some((FailureCause::Other, None));
+                return Err(error);
+            }
             if is_propose_changes_call(&value) {
                 self.saw_propose_changes = true;
             }
@@ -466,7 +494,7 @@ impl AgentSession {
             Err(TryRecvError::Disconnected) => return Err(prompt_unsent()),
         };
         self.stdin_result = None;
-        result.map_err(stdin_error)
+        self.sent(result)
     }
 
     /// At stdout EOF the run queue is about to stop and reap the process anyway. Kill first so a
@@ -478,7 +506,31 @@ impl AgentSession {
         };
         let _ = self.kill_handle().kill();
         let result = receiver.recv().map_err(|_| prompt_unsent())?;
-        result.map_err(stdin_error)
+        self.sent(result)
+    }
+
+    fn sent(&mut self, result: std::io::Result<()>) -> std::io::Result<()> {
+        result.map_err(|error| {
+            self.stream_failure = Some((FailureCause::StreamFailed, Some(ErrorValue::io(&error))));
+            stdin_error(error)
+        })
+    }
+
+    /// `error`, as [`next_event`](Self::next_event) returned it, as a failed run.
+    pub fn stream_failure(&self, error: &std::io::Error) -> failure::RunFailure {
+        let (cause, value) = self
+            .stream_failure
+            .unwrap_or((FailureCause::StreamFailed, None));
+        failure::RunFailure {
+            message: error.to_string(),
+            cause,
+            error: value,
+        }
+    }
+
+    /// Whether this process was spawned to resume a saved provider session.
+    pub fn resume_attempted(&self) -> bool {
+        self.resume_attempted
     }
 
     /// The provider's own session id, once a `system/init` event has been seen — pass this back
@@ -530,8 +582,8 @@ impl AgentSession {
         self.reply.as_deref()
     }
 
-    pub fn provider_error(&self) -> Option<&str> {
-        self.provider_error.as_deref()
+    pub fn provider_error(&self) -> Option<&failure::RunFailure> {
+        self.provider_error.as_ref()
     }
 
     pub fn resume_rejected(&self) -> bool {
@@ -617,17 +669,41 @@ impl SessionExit {
     /// successfully. Stderr is ignored on success because providers routinely write harmless
     /// warnings and connection diagnostics there.
     pub fn failure_message(&self) -> Option<String> {
+        self.failure().map(|failure| failure.message)
+    }
+
+    /// The leader's exit code, unless the group had to be killed after its output closed.
+    pub fn code(&self) -> Option<i32> {
+        self.status.code().filter(|_| !self.forced_after_stdout)
+    }
+
+    /// Whether the provider wrote any error output.
+    pub fn wrote_stderr(&self) -> bool {
+        !self.stderr.bytes.is_empty() || self.stderr.omitted > 0
+    }
+
+    /// [`failure_message`](Self::failure_message), with its cause.
+    pub fn failure(&self) -> Option<failure::RunFailure> {
         if self.status.success() && !self.forced_after_stdout {
             return None;
         }
         let retained: Vec<u8> = self.stderr.bytes.iter().copied().collect();
         let stderr = String::from_utf8_lossy(&retained).trim().to_string();
-        let sentence = if self.forced_after_stdout {
-            "Claude Code did not close after it finished."
+        let (cause, sentence) = if self.forced_after_stdout {
+            (
+                FailureCause::DidNotClose,
+                "Claude Code did not close after it finished.",
+            )
         } else if stderr.is_empty() {
-            "Claude Code ended without saying why."
+            (
+                FailureCause::ExitedWithError,
+                "Claude Code ended without saying why.",
+            )
         } else {
-            "Claude Code ended with an error."
+            (
+                FailureCause::ExitedWithError,
+                "Claude Code ended with an error.",
+            )
         };
         // An ellipsis marks quoted text whose beginning was not retained.
         let stderr = if stderr.is_empty() || self.stderr.omitted == 0 {
@@ -635,7 +711,10 @@ impl SessionExit {
         } else {
             format!("…{stderr}")
         };
-        Some(failure::quoting(sentence, stderr))
+        Some(failure::RunFailure::new(
+            cause,
+            failure::quoting(sentence, stderr),
+        ))
     }
 }
 

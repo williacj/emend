@@ -21,12 +21,19 @@ use std::path::{Path, PathBuf};
 
 use git2::Repository;
 
+use super::log::{ErrorValue, ProjectEvent, ProjectLog};
+
 /// Ensures a `pattern` line in `emend_dir`'s `.gitignore` is in force, appending `comment` and that
 /// line where the rule is missing or a later line cancels it (TD-12 amended #265). Only ever
 /// appends, so every existing byte stays where it is, and writes nothing while the rule is in
 /// force. `pattern` is a plain file name in `emend_dir`, which is the project's `.emend/` directory
 /// itself (not the project root) and is created if missing. An error means the rule is not in force.
-pub fn ensure_pattern(emend_dir: &Path, pattern: &str, comment: &str) -> io::Result<()> {
+pub fn ensure_pattern(
+    emend_dir: &Path,
+    pattern: &str,
+    comment: &str,
+    log: &ProjectLog,
+) -> io::Result<()> {
     fs::create_dir_all(emend_dir)?;
     let path = emend_dir.join(".gitignore");
     // Git does not read a `.gitignore` that is a symbolic link, so no rule in one is in force.
@@ -40,7 +47,7 @@ pub fn ensure_pattern(emend_dir: &Path, pattern: &str, comment: &str) -> io::Res
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
-    if is_in_force(emend_dir, &existing, pattern)? {
+    if is_in_force(emend_dir, &existing, pattern, log)? {
         return Ok(());
     }
     let separator = if existing.is_empty() || existing.ends_with(b"\n") {
@@ -57,7 +64,12 @@ pub fn ensure_pattern(emend_dir: &Path, pattern: &str, comment: &str) -> io::Res
 
 /// Whether `content` holds the `pattern` line and no later line cancels it. Git goes by the last
 /// line that matches a name, so only the lines after the rule can.
-fn is_in_force(emend_dir: &Path, content: &[u8], pattern: &str) -> io::Result<bool> {
+fn is_in_force(
+    emend_dir: &Path,
+    content: &[u8],
+    pattern: &str,
+    log: &ProjectLog,
+) -> io::Result<bool> {
     let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
     let lines: Vec<&[u8]> = content
         .split(|&byte| byte == b'\n')
@@ -76,7 +88,8 @@ fn is_in_force(emend_dir: &Path, content: &[u8], pattern: &str) -> io::Result<bo
         .map(|line| for_libgit2(line.strip_prefix(b"!").unwrap_or(line)))
         .collect();
     let scratch = tempfile::tempdir()?;
-    let probe = IgnoreProbe::load(scratch.path().join("probe"), &alone)?;
+    let mut probe = IgnoreProbe::load(scratch.path().join("probe"), &alone)?;
+    probe.log = log.clone();
     probe.fold_case_as(emend_dir)?;
     for (version, line) in later.iter().enumerate().rev() {
         if probe
@@ -127,6 +140,8 @@ pub(crate) struct IgnoreProbe {
     directory: PathBuf,
     repo: Repository,
     versions: usize,
+    /// Where a probe that cannot be removed is recorded.
+    pub(crate) log: ProjectLog,
 }
 
 impl IgnoreProbe {
@@ -137,6 +152,7 @@ impl IgnoreProbe {
             directory,
             repo,
             versions: versions.len(),
+            log: ProjectLog::default(),
         };
         probe
             .repo
@@ -189,7 +205,10 @@ impl IgnoreProbe {
 impl Drop for IgnoreProbe {
     fn drop(&mut self) {
         if let Err(error) = fs::remove_dir_all(&self.directory) {
-            eprintln!("Emend could not remove its ignore-rule probe: {error}");
+            self.log
+                .record(ProjectEvent::IgnoreProbeRemovalFailed(ErrorValue::io(
+                    &error,
+                )));
         }
     }
 }
@@ -208,7 +227,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let emend_dir = dir.path().join(".emend");
 
-        ensure_pattern(&emend_dir, SESSION_PATTERN, "# comment").unwrap();
+        ensure_pattern(
+            &emend_dir,
+            SESSION_PATTERN,
+            "# comment",
+            &ProjectLog::default(),
+        )
+        .unwrap();
 
         let content = fs::read_to_string(emend_dir.join(".gitignore")).unwrap();
         assert!(content.lines().any(|l| l == "# comment"));
@@ -222,7 +247,13 @@ mod tests {
         fs::create_dir_all(&emend_dir).unwrap();
         fs::write(emend_dir.join(".gitignore"), "custom-entry\n").unwrap();
 
-        ensure_pattern(&emend_dir, SESSION_PATTERN, "# comment").unwrap();
+        ensure_pattern(
+            &emend_dir,
+            SESSION_PATTERN,
+            "# comment",
+            &ProjectLog::default(),
+        )
+        .unwrap();
 
         let content = fs::read_to_string(emend_dir.join(".gitignore")).unwrap();
         assert!(content.lines().any(|l| l == "custom-entry"));
@@ -237,7 +268,13 @@ mod tests {
         let existing = format!("custom-entry\n{SESSION_PATTERN}\n");
         fs::write(emend_dir.join(".gitignore"), &existing).unwrap();
 
-        ensure_pattern(&emend_dir, SESSION_PATTERN, "# comment").unwrap();
+        ensure_pattern(
+            &emend_dir,
+            SESSION_PATTERN,
+            "# comment",
+            &ProjectLog::default(),
+        )
+        .unwrap();
 
         assert_eq!(
             fs::read_to_string(emend_dir.join(".gitignore")).unwrap(),
@@ -250,11 +287,18 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let emend_dir = dir.path().join(".emend");
 
-        ensure_pattern(&emend_dir, SESSION_PATTERN, "# tab session").unwrap();
+        ensure_pattern(
+            &emend_dir,
+            SESSION_PATTERN,
+            "# tab session",
+            &ProjectLog::default(),
+        )
+        .unwrap();
         ensure_pattern(
             &emend_dir,
             "some-future-sidecar.json",
             "# a future addition",
+            &ProjectLog::default(),
         )
         .unwrap();
 
@@ -269,7 +313,13 @@ mod tests {
         let emend_dir = dir.path().join(".emend");
         assert!(!emend_dir.exists());
 
-        ensure_pattern(&emend_dir, SESSION_PATTERN, "# comment").unwrap();
+        ensure_pattern(
+            &emend_dir,
+            SESSION_PATTERN,
+            "# comment",
+            &ProjectLog::default(),
+        )
+        .unwrap();
 
         assert!(emend_dir.join(".gitignore").exists());
     }

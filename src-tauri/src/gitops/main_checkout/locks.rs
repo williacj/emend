@@ -9,6 +9,8 @@ use fs4::FileExt;
 use git2::{ErrorCode, Oid, Repository};
 use serde::{Deserialize, Serialize};
 
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
+
 const LANE_FILE: &str = "emend-checkout.lock";
 const JOURNAL_FILE: &str = "emend-checkpoint.json";
 const PIN_PREFIXES: [&str; 3] = ["emend-index-", "emend-head-", "emend-ref-"];
@@ -23,6 +25,7 @@ pub(super) const BRANCH: &str = "refs/heads/main";
 pub(super) struct Checkout {
     pub git_dir: PathBuf,
     pub common_dir: PathBuf,
+    pub log: ProjectLog,
 }
 
 impl Checkout {
@@ -87,7 +90,8 @@ impl Checkout {
         remove_if_present(&link)?;
         remove_if_present(&file)?;
         if let Err(error) = &linked {
-            eprintln!("Emend's checkpoint needs hard links, which were refused: {error}");
+            self.log
+                .record(ProjectEvent::CheckpointLinksRefused(ErrorValue::io(error)));
         }
         Ok(linked.is_ok())
     }

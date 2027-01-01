@@ -214,6 +214,16 @@ impl fmt::Display for SidecarError {
 
 impl std::error::Error for SidecarError {}
 
+impl SidecarError {
+    /// What the log records of this error.
+    pub fn value(&self) -> crate::store::log::ErrorValue {
+        match self {
+            SidecarError::Io(error) => crate::store::log::ErrorValue::io(error),
+            _ => crate::store::log::ErrorValue::OTHER,
+        }
+    }
+}
+
 /// What sidecar data exists for a doc, for the caller to prompt the user about on delete
 /// (FR-ED-8: "deleting a document prompts about its sidecar data" — this service surfaces the
 /// data, the UI decision belongs to its consumer).

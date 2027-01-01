@@ -19,6 +19,7 @@ use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
 
+use super::log::{ErrorValue, ProjectEvent, ProjectLog};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use uuid::Uuid;
@@ -60,6 +61,11 @@ impl SidecarWatcher {
     /// Starts watching `emend_dir` (a project's `.emend/` directory, which must already
     /// exist) recursively for externally-landed changes.
     pub fn watch(emend_dir: &Path) -> notify::Result<SidecarWatcher> {
+        SidecarWatcher::watch_logging(emend_dir, ProjectLog::default())
+    }
+
+    /// [`watch`](Self::watch), recording a folder that cannot be watched in `log`.
+    pub fn watch_logging(emend_dir: &Path, log: ProjectLog) -> notify::Result<SidecarWatcher> {
         let (raw_tx, raw_rx) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(raw_tx)?;
         watcher.watch(emend_dir, RecursiveMode::Recursive)?;
@@ -91,7 +97,7 @@ impl SidecarWatcher {
                         && is_directory(&path)
                         && path.canonicalize().is_ok_and(|found| found != root)
                     {
-                        watch_new_directory(&native, &path);
+                        watch_new_directory(&native, &path, &log);
                         if !send_files_under(&tx, &path) {
                             return;
                         }
@@ -125,7 +131,11 @@ fn is_directory(path: &Path) -> bool {
 /// the directory exists, and possibly after its event reaches us. This returns once the watch is in
 /// place, so a listing made afterwards and the events that follow leave no gap between them. The
 /// other platforms watch a whole tree natively.
-fn watch_new_directory(native: &Weak<Mutex<RecommendedWatcher>>, directory: &Path) {
+fn watch_new_directory(
+    native: &Weak<Mutex<RecommendedWatcher>>,
+    directory: &Path,
+    log: &ProjectLog,
+) {
     if !cfg!(target_os = "linux") {
         return;
     }
@@ -134,7 +144,7 @@ fn watch_new_directory(native: &Weak<Mutex<RecommendedWatcher>>, directory: &Pat
     };
     let mut watcher = watcher.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(error) = watcher.watch(directory, RecursiveMode::Recursive) {
-        eprintln!("could not watch {}: {error}", directory.display());
+        log.record(ProjectEvent::SidecarWatchFailed(ErrorValue::notify(&error)));
     }
 }
 

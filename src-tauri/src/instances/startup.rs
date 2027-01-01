@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 use super::{resolve, Action, AnswerStatus, InstanceRegistry, RouteSuccess, SelfState};
 use crate::agent::project::{ProjectObservers, SharedOpenProject};
-use crate::commands::project::{adopt_project_with_ownership_on, current_project_on};
+use crate::commands::project::{adopt_for_route, current_project_on};
 use crate::store::lock::{self, RendezvousOutcome};
+use crate::store::log::{AppEvent, ErrorValue, OpenRoute, OpenStage};
 use crate::store::recent_projects;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +114,9 @@ pub fn route_startup_intent(
     match intent {
         StartupIntent::Cold => StartupCompletion::Show,
         StartupIntent::Invalid { reason } => {
-            eprintln!("Emend ignored invalid startup arguments: {reason}");
+            observers
+                .log
+                .record(AppEvent::StartupArgumentsInvalid(reason));
             StartupCompletion::Show
         }
         StartupIntent::DirectProject { root } => {
@@ -146,19 +149,21 @@ fn route_direct_project(
         .as_deref()
         .map(SelfState::Holding)
         .unwrap_or(SelfState::Empty);
+    let log = observers.log.clone();
+    let failed = |stage: OpenStage, error: &io::Error| {
+        log.record(AppEvent::ProjectOpenFailed {
+            route: OpenRoute::Direct,
+            stage,
+            error: ErrorValue::io(error),
+        });
+    };
     match resolve(root, state, registry) {
         Ok(Action::AdoptHere { root, ownership }) => {
-            match adopt_project_with_ownership_on(
-                session,
-                &root,
-                ownership,
-                observers,
-                app_local_data_dir,
-            ) {
+            match adopt_for_route(session, &root, ownership, observers, app_local_data_dir) {
                 Ok(()) => {
                     recent_projects::remember(app_local_data_dir, &root, registry.clock.now_ms())
                 }
-                Err(error) => eprintln!("Emend could not open the startup project: {error:?}"),
+                Err(error) => failed(OpenStage::Open, &error),
             }
             StartupCompletion::Show
         }
@@ -168,7 +173,7 @@ fn route_direct_project(
             StartupCompletion::Show
         }
         Err(error) => {
-            eprintln!("Emend could not resolve the startup project: {error}");
+            failed(OpenStage::Resolve, &error);
             StartupCompletion::Show
         }
     }
@@ -207,10 +212,18 @@ fn route_routed_project_with_writer(
         .as_deref()
         .map(SelfState::Holding)
         .unwrap_or(SelfState::Empty);
+    let log = observers.log.clone();
+    let failed = |stage: OpenStage, error: &io::Error| {
+        log.record(AppEvent::ProjectOpenFailed {
+            route: OpenRoute::Routed,
+            stage,
+            error: ErrorValue::io(error),
+        });
+    };
     let action = match resolve(root, state, registry) {
         Ok(action) => action,
         Err(error) => {
-            eprintln!("Emend could not resolve the routed startup project: {error}");
+            failed(OpenStage::Resolve, &error);
             return routed_non_adoption_completion();
         }
     };
@@ -226,16 +239,7 @@ fn route_routed_project_with_writer(
         request_id,
         RouteSuccess::Opened,
         registry.clock.as_ref(),
-        || {
-            adopt_project_with_ownership_on(
-                session,
-                &root,
-                ownership,
-                observers,
-                app_local_data_dir,
-            )
-            .map_err(|error| io::Error::other(format!("{error:?}")))
-        },
+        || adopt_for_route(session, &root, ownership, observers, app_local_data_dir),
         || rollback_routed_adoption(session, &rollback_root),
         write_outcome,
     );
@@ -249,7 +253,7 @@ fn route_routed_project_with_writer(
             AnswerStatus::AlreadyAnswered | AnswerStatus::Expired | AnswerStatus::MissingOrCorrupt,
         ) => routed_non_adoption_completion(),
         Err(error) => {
-            eprintln!("Emend could not complete routed startup: {error}");
+            failed(OpenStage::Open, &error);
             routed_non_adoption_completion()
         }
     }
