@@ -779,9 +779,9 @@ Drawing any of these is a view operation. Only ticking a task box edits the file
 |---|---|
 | Its file is inside the project and can be read | The image. Its alternative text is its accessible name |
 | It is on the web | The placeholder says that the image is on the web and was not loaded, and gives its address and its alternative text. Emend never loads it, and offers no control that does (TD-9) |
-| Its file is missing | The placeholder says that the image was not found, and gives its path and its alternative text |
-| Its file is there but cannot be read as an image | The placeholder says that Emend can't show the image, and gives its path and its alternative text |
-| Its file is outside the project, or its address is of any other kind | The placeholder says that the image was not loaded, and gives its address and its alternative text. Emend does not read the file |
+| Its file is missing, or is outside the project | The placeholder says that the image was not found, and gives its path and its alternative text. Emend reads no image data from a file outside the project (TD-35) |
+| Its file is there but cannot be read as an image, or is larger than TD-35's limit | The placeholder says that Emend can't show the image, and gives its path and its alternative text |
+| Its address is of any other kind, such as `data:` | The same placeholder as for an image that cannot be read, with the address in place of the path |
 
 The accepted words for the web, missing and unreadable cases are in `specs/formatted-view.md`, *Images*.
 
@@ -798,13 +798,13 @@ The accepted words for the web, missing and unreadable cases are in `specs/forma
 
 A `file:` address gets the last row even where it names a project document. A link to a project document that also names a heading opens the document, and does not go to the heading. Emend states each refusal in §4's status region, under that region's rules, and leaves the document, cursor and focus as they were. If the browser cannot be opened, the region uses §4's sentence for other failures.
 
-**Relative addresses** of images and links start from the folder that holds the document. An untitled document has no folder, so there they start from the project root, where the first ask saves it (D40). *Inside the project* is judged by where the file really is, so a shortcut inside the project to a file elsewhere counts as outside.
+**Relative addresses** of images and links start from the folder that holds the document. An untitled document has no folder. Its links start from the project root, where the first ask saves it (D40). Its images with a relative address show as not found until the document is saved, because TD-35 finds an image only from a saved document's path. *Inside the project* is judged by where the file really is, so a shortcut inside the project to a file elsewhere counts as outside.
 
 **Reviewer mode (J6)** draws code, task boxes and tables as above. A reviewer has a review set and no project, so the rules above settle neither images nor links there. Which images a reviewer sees, and what stands in place of the others, is open (UXR-Q37.5), and so is what opening a link does (UXR-Q37.1). An image on the web is not loaded there either (TD-9).
 
 **What still needs a drawing.** Refresh (36) draws the rest. These parts need one from the owner's design project:
 
-- **The placeholder for an image that is outside the project, or whose address is of any other kind,** and its words. `17e` draws only the missing, unreadable and web cases.
+- **The words of two placeholders.** `17e`'s words for an unreadable image say that it `isn't an image Emend can read`. That is not exact for an image larger than TD-35's limit, or for an address of any other kind. Until they are drawn, both show `17e`'s words.
 - **The explanation on a checkbox that cannot be ticked in Display: None and in reviewer mode.** `17c` draws it for Display: Original only.
 - **The status region's lines for a link that did not open.** No drawing shows the region with one.
 
