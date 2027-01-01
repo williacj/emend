@@ -806,8 +806,29 @@ mod tests {
         (dir, root, thread_ids)
     }
 
-    /// Delivers two changes through the dispatch a spawned CLI reaches, as `run_id`.
+    /// Delivers two changes that name no comment, as `run_id`.
     fn deliver_as_run(root: &str, run_id: &str) -> Vec<String> {
+        applied_ids(&propose_as_run(
+            root,
+            run_id,
+            json!([
+                { "range": { "offset": 0, "length": 5 }, "replacement": "Howdy" },
+                { "range": { "offset": 11, "length": 1 }, "replacement": "!" },
+            ]),
+        ))
+    }
+
+    fn applied_ids(response: &Value) -> Vec<String> {
+        response["result"]["structuredContent"]["applied"]
+            .as_array()
+            .unwrap_or_else(|| panic!("delivery refused: {response}"))
+            .iter()
+            .map(|change| change["change_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Calls `propose_changes` on `draft.md` through the dispatch a spawned CLI reaches.
+    fn propose_as_run(root: &str, run_id: &str, edits: Value) -> Value {
         let ctx = McpContext::new(root, Vec::new());
         let revision = ctx.get_document_state("draft.md").unwrap()["revision"].clone();
         let body = json!({
@@ -815,22 +836,12 @@ mod tests {
             "params": { "name": "propose_changes", "arguments": {
                 "doc": "draft.md",
                 "revision": revision,
-                "edits": [
-                    { "range": { "offset": 0, "length": 5 }, "replacement": "Howdy" },
-                    { "range": { "offset": 11, "length": 1 }, "replacement": "!" },
-                ],
+                "edits": edits,
                 "summary": "Reworded.",
                 "change_set_meta": {},
             }},
         });
-        let response: Value =
-            serde_json::from_str(&dispatch(&body.to_string(), &ctx, Some(run_id))).unwrap();
-        response["result"]["structuredContent"]["applied"]
-            .as_array()
-            .unwrap_or_else(|| panic!("delivery refused: {response}"))
-            .iter()
-            .map(|change| change["change_id"].as_str().unwrap().to_string())
-            .collect()
+        serde_json::from_str(&dispatch(&body.to_string(), &ctx, Some(run_id))).unwrap()
     }
 
     fn reload(root: &str) -> Vec<comments::ThreadWire> {
@@ -859,15 +870,91 @@ mod tests {
         assert_eq!(linked, delivered);
     }
 
+    fn linked_ids(root: &str, thread_id: &str) -> Vec<String> {
+        reload(root)
+            .into_iter()
+            .find(|thread| thread.id == thread_id)
+            .unwrap()
+            .linked_changes
+            .into_iter()
+            .map(|change| change.change_id)
+            .collect()
+    }
+
     #[test]
-    fn a_delivery_by_a_run_addressing_two_comments_links_nothing() {
-        let (_dir, root, _) = addressed_project(&["Reword this.", "And this."]);
+    fn a_delivery_by_a_two_comment_run_links_each_change_to_the_comments_it_names() {
+        let (_dir, root, ids) = addressed_project(&["Reword this.", "And this."]);
 
-        deliver_as_run(&root, "run-1");
+        let delivered = applied_ids(&propose_as_run(
+            &root,
+            "run-1",
+            json!([
+                { "range": { "offset": 0, "length": 5 }, "replacement": "Howdy",
+                  "answers": [ids[0]] },
+                { "range": { "offset": 11, "length": 1 }, "replacement": "!",
+                  "answers": [ids[0], ids[1]] },
+            ]),
+        ));
 
+        assert_eq!(linked_ids(&root, &ids[0]), delivered);
+        assert_eq!(linked_ids(&root, &ids[1]), vec![delivered[1].clone()]);
+    }
+
+    #[test]
+    fn a_call_with_a_missing_or_unknown_comment_id_is_refused_whole_and_writes_nothing() {
+        let (dir, root, ids) = addressed_project(&["Reword this.", "And this."]);
+
+        for (second, reason) in [
+            (
+                json!({ "range": { "offset": 11, "length": 1 }, "replacement": "!" }),
+                "edit 1: no comment named",
+            ),
+            (
+                json!({ "range": { "offset": 11, "length": 1 }, "replacement": "!",
+                        "answers": ["cmt-nowhere"] }),
+                "edit 1: no such comment cmt-nowhere",
+            ),
+        ] {
+            let response = propose_as_run(
+                &root,
+                "run-1",
+                json!([
+                    { "range": { "offset": 0, "length": 5 }, "replacement": "Howdy",
+                      "answers": [ids[0]] },
+                    second,
+                ]),
+            );
+            let message = response["error"]["message"].as_str().unwrap();
+            assert!(message.contains(reason), "{message}");
+            assert!(
+                message.contains(&ids[0]) && message.contains(&ids[1]),
+                "{message}"
+            );
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("draft.md")).unwrap(),
+            "Hello world.\n"
+        );
         for thread in reload(&root) {
             assert!(thread.linked_changes.is_empty());
         }
+    }
+
+    #[test]
+    fn a_run_cannot_name_a_comment_it_was_not_given() {
+        let (_dir, root, ids) = addressed_project(&["Reword this."]);
+
+        let response = propose_as_run(
+            &root,
+            "run-chat",
+            json!([{ "range": { "offset": 0, "length": 5 }, "replacement": "Howdy",
+                     "answers": [ids[0]] }]),
+        );
+
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(message.contains("not given to this run"), "{message}");
+        assert!(reload(&root)[0].linked_changes.is_empty());
     }
 
     #[test]

@@ -136,6 +136,17 @@ pub struct RunStatus {
     /// other phase.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub landed: Vec<LandedWork>,
+    /// The replies and defenses an ended run posted, whatever its phase, for `Address all`'s card.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<PostedReply>,
+}
+
+/// One reply a run posted on a thread; `defense` marks a reply-only defense (FR-CMT-4).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostedReply {
+    pub thread_id: String,
+    pub defense: bool,
 }
 
 /// A still-queued run and its 1-based position (FR-AGENT-7 "visibly" — position 1 runs next).
@@ -372,6 +383,8 @@ struct ActiveRun {
     activity: Vec<ActivityLine>,
     /// [`RunStatus::landed`].
     landed: Vec<LandedWork>,
+    /// [`RunStatus::replies`].
+    replies: Vec<PostedReply>,
     started_at: Instant,
     /// Set once the run resolves to a terminal phase — freezes [`RunStatus::elapsed_secs`] at that
     /// instant rather than letting it keep drifting forward on every later poll.
@@ -390,6 +403,7 @@ impl ActiveRun {
                 .saturating_duration_since(self.started_at)
                 .as_secs(),
             landed: self.landed.clone(),
+            replies: self.replies.clone(),
         }
     }
 }
@@ -650,6 +664,7 @@ fn spawn_and_track(
                 completing: false,
                 activity: Vec::new(),
                 landed: Vec::new(),
+                replies: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: None,
             };
@@ -701,6 +716,7 @@ fn spawn_and_track(
                 completing: false,
                 activity: Vec::new(),
                 landed: Vec::new(),
+                replies: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: Some(Instant::now()),
             }
@@ -1009,6 +1025,18 @@ fn drain_and_advance(
     let mut final_status = None;
     if is_still_active {
         if let Some(active) = &mut inner.active {
+            active.replies = landed
+                .iter()
+                .filter_map(|work| match work {
+                    LandedWork::Reply {
+                        thread_id, defense, ..
+                    } => Some(PostedReply {
+                        thread_id: thread_id.clone(),
+                        defense: *defense,
+                    }),
+                    _ => None,
+                })
+                .collect();
             if matches!(phase, RunPhase::Stopped { .. } | RunPhase::Failed { .. }) {
                 active.landed = landed;
             }
@@ -1098,6 +1126,7 @@ mod tests {
             activity: Vec::new(),
             elapsed_secs: 0,
             landed: Vec::new(),
+            replies: Vec::new(),
         }
     }
 
@@ -1337,6 +1366,7 @@ mod tests {
             completing: false,
             activity: Vec::new(),
             landed: Vec::new(),
+            replies: Vec::new(),
             started_at: Instant::now(),
             finished_at: None,
         });
@@ -1448,6 +1478,7 @@ mod tests {
             completing: false,
             activity: Vec::new(),
             landed: Vec::new(),
+            replies: Vec::new(),
             started_at,
             finished_at: Some(started_at + Duration::from_secs(finished_after_secs)),
         }

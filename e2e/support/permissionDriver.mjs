@@ -1,4 +1,4 @@
-// ABOUTME: A dedicated D23 driver spawns the deterministic permission provider through production argv.
+// ABOUTME: A dedicated D23 driver spawns a deterministic fixture provider through production argv.
 // ABOUTME: Browser routing substitutes only the HTTP address; every handler and event stays real.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -10,14 +10,14 @@ export function builtBinary(name, env = process.env, platform = process.platform
   return resolve(target, "debug", name + (platform === "win32" ? ".exe" : ""));
 }
 
-export async function permissionDriver(page) {
-  await buildPermissionProvider();
+export async function permissionDriver(page, provider = "permission-provider") {
+  await buildProvider(provider);
   const binary = (name) => builtBinary(name);
   const child = spawn(binary("test-driver"), ["0"], {
     env: {
       ...process.env,
       EMEND_TEST_DRIVER_ALLOW_REAL_CLAUDE_SPAWN: "1",
-      EMEND_CLAUDE_BIN: binary("permission-provider"),
+      EMEND_CLAUDE_BIN: binary(provider),
       EMEND_COPILOT_BIN: "emend-test-no-copilot-installed",
     },
     stdio: ["ignore", "ignore", "pipe"],
@@ -69,7 +69,7 @@ export async function permissionDriver(page) {
   }
 }
 
-async function buildPermissionProvider() {
+async function buildProvider(provider) {
   const child = spawn(
     "cargo",
     [
@@ -80,7 +80,7 @@ async function buildPermissionProvider() {
       "-p",
       "fake-agent",
       "--bin",
-      "permission-provider",
+      provider,
     ],
     { stdio: ["ignore", "ignore", "pipe"] },
   );
@@ -90,7 +90,7 @@ async function buildPermissionProvider() {
   });
   const [code, signal] = await once(child, "close");
   if (code !== 0) {
-    throw new Error(`permission provider build failed (${signal ?? code}): ${stderr}`);
+    throw new Error(`${provider} build failed (${signal ?? code}): ${stderr}`);
   }
 }
 

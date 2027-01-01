@@ -4,7 +4,7 @@
 // ABOUTME: correct decision set — plus that this card claims no *document-level* triage shortcuts
 // ABOUTME: (P2a-5 owns those); its only key handling is Escape dismissing an open overflow menu.
 // ABOUTME: Also covers P2b-3b's grouped-by-comment batch variant (J4) of the same card.
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeSetCard } from "./ChangeSetCard";
 import {
@@ -459,9 +459,9 @@ const COMMENT_GROUPS: ChangeSetCommentGroup[] = [
 ];
 const DEFENSES: ChangeSetDefense[] = [{ commentId: "t3", label: '"daily" wording' }];
 const COMMENT_CHANGES: ChangeSetChange[] = [
-  { id: "1", kind: "substitution", section: "§2 Body", commentId: "t1", oldText: "NKJV", newText: "ESV" },
-  { id: "2", kind: "insertion", section: "§2 Body", commentId: "t1", newText: "(ESV)" },
-  { id: "3", kind: "substitution", section: "§3 Application", commentId: "t2", oldText: "emptying", newText: "self-emptying" },
+  { id: "1", kind: "substitution", section: "§2 Body", commentIds: ["t1"], oldText: "NKJV", newText: "ESV" },
+  { id: "2", kind: "insertion", section: "§2 Body", commentIds: ["t1"], newText: "(ESV)" },
+  { id: "3", kind: "substitution", section: "§3 Application", commentIds: ["t2"], oldText: "emptying", newText: "self-emptying" },
 ];
 
 function batchCard(changes: ChangeSetChange[] = COMMENT_CHANGES) {
@@ -504,6 +504,17 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
     expect(screen.getByText('defended: "daily" wording')).toBeTruthy();
   });
 
+  it("counts and lists each of two defenses on one comment", () => {
+    const consoleError = vi.spyOn(console, "error");
+    render(<ChangeSetCard card={{ ...batchCard(), defenses: [...DEFENSES, ...DEFENSES] }} />);
+
+    expect(screen.getByText("ADDRESSED 3 COMMENTS · Agent")).toBeTruthy();
+    expect(screen.getByText("3 changes · 5 replies · 2 defenses")).toBeTruthy();
+    expect(screen.getAllByText('defended: "daily" wording')).toHaveLength(2);
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
   it("deciding one comment's group scopes the decision to only that comment's changes — not the whole batch", () => {
     const onDecide = vi.fn();
     render(<ChangeSetCard card={batchCard()} onDecide={onDecide} />);
@@ -541,49 +552,74 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
     expect(screen.getByLabelText("Added text").textContent).toBe("ESV");
   });
 
-  it("a change whose commentId names no declared group is never swept by Accept all/Reject all — but is still reachable via Review 1-by-1", () => {
-    const onDecide = vi.fn();
-    const orphan: ChangeSetChange = {
-      id: "4",
-      kind: "insertion",
-      section: "§4 Closing",
-      commentId: "t-unknown",
-      newText: "Amen.",
-    };
-    render(<ChangeSetCard card={batchCard([...COMMENT_CHANGES, orphan])} onDecide={onDecide} />);
+  const unlinked: ChangeSetChange = {
+    id: "4",
+    kind: "insertion",
+    section: "§4 Closing",
+    commentIds: [],
+    newText: "Amen.",
+  };
+  const withUnlinked = () => batchCard([...COMMENT_CHANGES, unlinked]);
+  const unlinkedGroup = () =>
+    screen.getByText("Not linked to a comment (1)").closest("details") as HTMLElement;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+  it("lists changes linked to no comment under their own heading, after the comments' groups and before the defenses (#302)", () => {
+    const { container } = render(<ChangeSetCard card={withUnlinked()} />);
 
-    // Only the changes actually listed under a `▸` group are swept — the orphaned change 4 is
-    // left pending, matching that it was never rendered under any group to sweep from.
-    expect(onDecide).toHaveBeenCalledTimes(1);
-    expect(onDecide).toHaveBeenCalledWith(["1", "2", "3"], "accept");
-
-    // It's still reachable: Review 1-by-1 walks every pending change regardless of grouping.
-    fireEvent.click(screen.getByRole("button", { name: "Review 1-by-1" }));
-    expect(screen.getByLabelText("Added text").textContent).toBe("Amen.");
+    const group = unlinkedGroup();
+    expect(group.className).toBe("change-set-card__comment-group");
+    expect(within(group).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(within(group).getByRole("button", { name: "Reject" })).toBeTruthy();
+    const order = [...container.querySelectorAll(".change-set-card__comment-group summary, .change-set-card__defense")]
+      .map((element) => element.textContent?.trim());
+    expect(order.slice(-2)).toEqual(["Not linked to a comment (1)", '⚑ defended: "daily" wording']);
+    expect(screen.getByText("ADDRESSED 3 COMMENTS · Agent")).toBeTruthy();
+    expect(screen.getByText("4 changes · 5 replies · 1 defense")).toBeTruthy();
   });
 
-  it("a type-filtered bulk op (P2b-2) honors the same ungrouped-change exclusion as Accept all", () => {
-    // The type filter narrows the *sweep* set, not `pending` — so the orphaned insertion stays out
-    // of every bulk op, not merely the untyped ones. A bulk op the user can't see acting on a
-    // change must not decide it (P2b-3b's rule, applied to P2b-2's entry points).
-    const onDecide = vi.fn();
-    const orphan: ChangeSetChange = {
-      id: "4",
-      kind: "insertion",
-      section: "§4 Closing",
-      commentId: "t-unknown",
-      newText: "Amen.",
-    };
-    render(<ChangeSetCard card={batchCard([...COMMENT_CHANGES, orphan])} onDecide={onDecide} />);
+  it("shows no unlinked heading where every change is linked to a comment (#302)", () => {
+    render(<ChangeSetCard card={batchCard()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept all insertions" }));
+    expect(screen.queryByText(/Not linked to a comment/)).toBeNull();
+  });
 
-    // Change 2 is the only insertion listed under a declared group; the orphan (also an insertion)
-    // is excluded.
-    expect(onDecide).toHaveBeenCalledTimes(1);
-    expect(onDecide).toHaveBeenCalledWith(["2"], "accept");
+  it("the unlinked group's Accept and Reject decide only its changes (#302)", () => {
+    for (const [button, decision] of [["Accept", "accept"], ["Reject", "reject"]]) {
+      const onDecide = vi.fn();
+      const view = render(<ChangeSetCard card={withUnlinked()} onDecide={onDecide} />);
+
+      fireEvent.click(within(unlinkedGroup()).getByRole("button", { name: button }));
+
+      expect(onDecide.mock.calls).toEqual([[["4"], decision]]);
+      expect(screen.queryByText(/Not linked to a comment/)).toBeNull();
+      expect(screen.getByText("Eph 4:22 quote (2)")).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("the card's sweeps include the changes linked to no comment (#302)", () => {
+    const sweeps: [string, string[], string][] = [
+      ["Accept all", ["1", "2", "3", "4"], "accept"],
+      ["Reject all", ["1", "2", "3", "4"], "reject"],
+      ["Accept all insertions", ["2", "4"], "accept"],
+    ];
+    for (const [button, ids, decision] of sweeps) {
+      const onDecide = vi.fn();
+      const view = render(<ChangeSetCard card={withUnlinked()} onDecide={onDecide} />);
+
+      fireEvent.click(screen.getByRole("button", { name: button }));
+
+      expect(onDecide.mock.calls).toEqual([[ids, decision]]);
+      view.unmount();
+    }
+  });
+
+  it("Review 1-by-1 reaches a change linked to no comment (#302)", () => {
+    render(<ChangeSetCard card={batchCard([unlinked])} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Review 1-by-1" }));
+
+    expect(screen.getByLabelText("Added text").textContent).toBe("Amen.");
   });
 
   it("the header/counts line stays fixed at the delivery total after a group is decided — unlike a section-grouped card's pending-tracking counts", () => {
@@ -601,7 +637,7 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
   it("a group with no severity renders its label and count with no chip at all", () => {
     const noSeverityGroups: ChangeSetCommentGroup[] = [{ commentId: "t9", label: "typo fix" }];
     const noSeverityChanges: ChangeSetChange[] = [
-      { id: "9", kind: "substitution", section: "§1 Opening", commentId: "t9", oldText: "teh", newText: "the" },
+      { id: "9", kind: "substitution", section: "§1 Opening", commentIds: ["t9"], oldText: "teh", newText: "the" },
     ];
     const card = createChangeSetCard("cs-no-sev", "Fixed a typo.", noSeverityChanges, {
       id: "cs-no-sev-1",
@@ -614,10 +650,26 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
     expect(screen.queryByLabelText(/severity:/)).toBeNull();
   });
 
-  // Review finding (#537): `commentGroupsOf` used to drop every group with no *pending* changes,
-  // which — since a batch-address card's groups never carry a change today (P2a-15 unwired) —
-  // meant the card rendered zero comment groups despite naming which comments the run addressed.
-  it("a change-less group (no change tied back to this comment yet — J4 Batch before P2a-15) stays listed with a (0) count and no Accept/Reject controls", () => {
+  it("a change that answers two comments is listed under both and swept once (J4 edge state)", () => {
+    const onDecide = vi.fn();
+    const shared: ChangeSetChange = {
+      id: "s", kind: "insertion", section: "doc.md", commentIds: ["t1", "t2"], newText: "Amen.",
+    };
+    const card = createChangeSetCard("cs-shared", "Addressed 2 comments.", [shared], {
+      commentGroups: COMMENT_GROUPS,
+    });
+    render(<ChangeSetCard card={card} onDecide={onDecide} />);
+
+    expect(screen.getByText("1 change · 0 replies · 0 defenses")).toBeTruthy();
+    expect(screen.getByText("Eph 4:22 quote (1)")).toBeTruthy();
+    expect(screen.getByText("kenosis definition (1)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+    expect(onDecide).toHaveBeenCalledWith(["s"], "accept");
+  });
+
+  // Review finding (#537): `commentGroupsOf` used to drop every group with no *pending* changes, so
+  // a comment the run addressed without changing anything went unnamed.
+  it("a change-less group (a reply and no change) stays listed with a (0) count and no Accept/Reject controls", () => {
     const groups: ChangeSetCommentGroup[] = [
       { commentId: "t1", label: "brave", severity: "H" },
       { commentId: "t2", label: "cheerful" },

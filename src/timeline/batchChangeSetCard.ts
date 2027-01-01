@@ -1,7 +1,8 @@
-// ABOUTME: Builds the J4 batch grouped-by-comment `ChangeSetCard` (P2b-3b) from a real
-// ABOUTME: `address_all_with_ai` outcome (P2b) — the wiring `TimelinePanel.handleAddressAll` needed.
+// ABOUTME: Builds the J4 batch grouped-by-comment `ChangeSetCard` (FR-CMT-5) from what one
+// ABOUTME: `Address all` run delivered: its changes, and the replies and defenses it posted.
 import { ratifiedSeverityLetter } from "../comments/severity";
-import type { BatchAddressOutcome, CommentThread } from "../comments/types";
+import type { CommentThread } from "../comments/types";
+import type { PostedReply } from "./agentActivity";
 import {
   createChangeSetCard,
   type ChangeSetCard,
@@ -31,58 +32,93 @@ function commentLabel(thread: CommentThread): string {
   return thread.anchor?.text_snapshot || thread.body;
 }
 
-export interface BatchChangeSetCardOptions {
-  id?: string;
-  timestamp?: string;
+export interface BatchRunDelivery {
+  runId: string;
+  /** This run's delivery cards, oldest first. */
+  deliveries: ChangeSetCard[];
+  /** What the run posted, known once it ends. */
+  replies: PostedReply[];
+  /** The document's threads as last read: the one record of which comment a change answers. */
+  threads: CommentThread[];
+  /** The latest read failed, so `threads` may lack the links to what was just delivered. */
+  linksUnread?: boolean;
 }
 
 /**
- * Builds the grouped-by-comment change-set card for one completed `[Address all…]` batch run
- * (FR-CMT-5/D8, ux-design.md J4 Batch) — one group per addressed comment, with its severity chip.
+ * The one revision card of an `[Address all…]` run (FR-CMT-5/D8, ux-design.md J4 Batch), grouped by
+ * comment. A change that answers two comments is listed under both and counted once. A comment the
+ * agent only defended is listed apart (⚑). Returns `undefined` until the run has delivered
+ * something, so no card says comments were addressed before then.
  *
- * **`changes`/`defenses`/`replyCount` are always empty today.** Nothing yet spawns the provider
- * run behind a batch address and ties its delivery back to a comment id
- * (`commands::comments::address_all_with_ai`'s own doc comment: "spawning/streaming the run itself
- * is P2a-15's job, out of scope here") — there is no event this function could read a delivered
- * change, reply, or defense from at the moment the batch call resolves. Building this card now,
- * with its per-comment metadata already in place, means every group is ready to receive real
- * changes/defenses/replies the moment that pipeline lands; inventing placeholder content this run
- * never actually produced would violate FR-AGENT-6's honesty and CLAUDE.md's "never fabricate a
- * tool field" rule instead.
- *
- * Returns `undefined` for a run that addressed nothing (every target was skipped, or the run was
- * interrupted before addressing any) — there is no comment to group, so no card to raise.
+ * With `linksUnread`, the card lists what was delivered without saying which comments it answers.
  */
 export function batchChangeSetCardFor(
-  outcome: BatchAddressOutcome,
-  { id, timestamp }: BatchChangeSetCardOptions = {},
+  { runId, deliveries, replies, threads, linksUnread }: BatchRunDelivery,
+  { timestamp }: { timestamp?: string } = {},
 ): ChangeSetCard | undefined {
-  if (outcome.addressed.length === 0) return undefined;
+  // A run may write several documents. Each change then names its own, and the parse it came from.
+  const spansDocuments = new Set(deliveries.map((card) => card.doc)).size > 1;
+  const delivered = deliveries.flatMap((card) =>
+    spansDocuments ? card.changes.map((change) => ({ ...change, doc: card.doc })) : card.changes);
+  if (delivered.length === 0 && replies.length === 0) return undefined;
 
-  const byId = new Map(outcome.threads.map((thread) => [thread.id, thread]));
-  const commentGroups: ChangeSetCommentGroup[] = outcome.addressed
-    .map((threadId) => byId.get(threadId))
-    // Defensive only: a real outcome's `threads` is the document's whole refreshed list, which
-    // always includes every id `addressed` names. Never silently invents a group for an id it
-    // can't find real thread data for.
-    .filter((thread): thread is CommentThread => thread !== undefined)
+  // The latest delivery names the parse the live tracked-change field holds now (UXR-Q4).
+  const latest = deliveries[deliveries.length - 1];
+  const changeSetId = latest?.changeSetId ?? runId;
+  const replyCount = replies.filter((reply) => !reply.defense).length;
+  const options = {
+    id: `batch-address-${runId}`,
+    timestamp,
+    doc: latest?.doc,
+    generation: latest?.generation,
+    replyCount,
+  };
+  const identity = {
+    runId,
+    changeSetIds: deliveries.map((delivery) => delivery.changeSetId),
+    // Oldest first, so each document's latest delivery wins (UXR-Q4).
+    ...(spansDocuments
+      ? { generations: Object.fromEntries(deliveries.map((card) => [card.doc, card.generation])) }
+      : {}),
+  };
+
+  if (linksUnread) {
+    const defenses = replies.filter((reply) => reply.defense).map(({ threadId }) => {
+      const thread = threads.find((candidate) => candidate.id === threadId);
+      return { commentId: threadId, label: thread ? commentLabel(thread) : "a comment" };
+    });
+    const card = createChangeSetCard(changeSetId, "Couldn’t read which comments this run answered.",
+      delivered, { ...options, defenses, groupingUnavailable: true });
+    return { ...card, ...identity };
+  }
+
+  const changes = delivered.map((change) => ({
+    ...change,
+    commentIds: threads
+      .filter((thread) => thread.linked_changes.some((link) => link.change_id === change.id))
+      .map((thread) => thread.id),
+  }));
+
+  const repliedIds = new Set(replies.filter((reply) => !reply.defense).map((reply) => reply.threadId));
+  const changedIds = new Set(changes.flatMap((change) => change.commentIds));
+  const commentGroups: ChangeSetCommentGroup[] = threads
+    .filter((thread) => changedIds.has(thread.id) || repliedIds.has(thread.id))
     .map((thread) => ({
       commentId: thread.id,
       label: commentLabel(thread),
       severity: commentSeverity(thread.severity),
     }));
+  // One entry for each defense posted, so a comment defended twice is listed twice.
+  const defenses = threads.flatMap((thread) => replies
+    .filter((reply) => reply.defense && reply.threadId === thread.id)
+    .map(() => ({ commentId: thread.id, label: commentLabel(thread) })));
 
-  const count = commentGroups.length;
-  // `changeSetId` holds the batch's *run* id, not a `propose_changes` change_set_id: this run produced
-  // no changes to attribute (see above), so there is no attribution record for it to point at, and the
-  // run id is the only identity this card genuinely has. Inert today — nothing reads it with an empty
-  // `changes` — but it is the field P2a-15 must fill with the real change-set id the moment a batch
-  // address delivers changes, so that TD-4 attribution resolves (review Minor, #537).
-  return createChangeSetCard(outcome.run_id, `Addressed ${count} ${count === 1 ? "comment" : "comments"}.`, [], {
-    id: id ?? `batch-address-${outcome.run_id}`,
-    timestamp,
-    commentGroups,
-    defenses: [],
-    replyCount: 0,
-  });
+  const count = new Set([...commentGroups, ...defenses].map((entry) => entry.commentId)).size;
+  const card = createChangeSetCard(
+    changeSetId,
+    `Addressed ${count} ${count === 1 ? "comment" : "comments"}.`,
+    changes,
+    { ...options, commentGroups, defenses },
+  );
+  return { ...card, ...identity };
 }

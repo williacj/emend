@@ -277,6 +277,34 @@ describe("timeline/ipc — a persisted project-grounding event never rehydrates 
   });
 });
 
+describe("timeline/ipc — an address run's card, appended each time it grows (J4 Batch)", () => {
+  beforeEach(() => {
+    callBackendMock.mockReset();
+  });
+
+  const snapshot = (summary: string) => ({
+    schema_version: 1,
+    id: "batch-address-run-1",
+    kind: "change-set",
+    runId: "run-1",
+    summary,
+    changes: [],
+  });
+
+  it("loads once, as last written, where it first appeared", async () => {
+    callBackendMock.mockResolvedValueOnce([
+      snapshot("Addressed 1 comment."),
+      { schema_version: 1, ...CARD },
+      snapshot("Addressed 2 comments."),
+    ]);
+
+    const cards = await loadTranscript("/project");
+
+    expect(cards.map((card) => card.id)).toEqual(["batch-address-run-1", CARD.id]);
+    expect(cards[0]).toMatchObject({ summary: "Addressed 2 comments." });
+  });
+});
+
 describe("timeline/ipc — a callBackend rejection is not swallowed", () => {
   // §7b Corollary B: this seam is routed, not exempted — every existing production caller
   // (`TimelinePanel`'s own `.catch(() => {})` on append, `.catch(() => {})` on the rehydrate

@@ -357,6 +357,28 @@ fn a_direct_write_converted_to_tracked_changes_is_counted() {
 }
 
 #[test]
+fn a_run_that_completes_names_the_replies_it_posted() {
+    let project = Project::open();
+    let answered = project.comment("Reword this.");
+
+    let run = project.start(
+        &["doc.md"],
+        vec![
+            reply(&answered),
+            json!({ "emit": { "type": "result", "subtype": "success", "is_error": false,
+                "result": "Done." } }),
+        ],
+    );
+    let status = project.finished(&run);
+
+    assert_eq!(
+        status["replies"],
+        json!([{ "threadId": answered, "defense": false }]),
+        "{status}"
+    );
+}
+
+#[test]
 fn a_run_that_completes_carries_no_account() {
     let project = Project::open();
     let run = project.start(

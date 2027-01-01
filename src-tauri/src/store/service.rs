@@ -28,7 +28,7 @@
 //! incremental-sync invariant (`fold(prefix)` then `apply(rest)` == `fold(all)`, test-plan P5)
 //! holds at this layer exactly as it does in the pure modules underneath.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::fs::OpenOptions;
@@ -68,6 +68,17 @@ fn lock_comment_writes() -> MutexGuard<'static, ()> {
     COMMENT_WRITE_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A comment a run was asked to address, with what linking a delivery to it needs.
+pub struct GivenComment {
+    /// The thread's root comment id, as the MCP tools name it.
+    pub thread_id: String,
+    /// Withdrawn since the run was asked.
+    pub withdrawn: bool,
+    doc_id: Uuid,
+    address_event_id: String,
+    last_activity_at: i64,
 }
 
 /// Holds the comment write lane across a caller's fold, validation, and append. Ordinary
@@ -645,16 +656,31 @@ impl SidecarStore {
         id: Uuid,
         event: &CommentEvent,
     ) -> Result<(), SidecarError> {
+        self.append_author_events_unlocked(id, &event.author, std::slice::from_ref(event))
+    }
+
+    /// Appends `events`, all written by `author`, to that author's log in one write.
+    fn append_author_events_unlocked(
+        &self,
+        id: Uuid,
+        author: &str,
+        events: &[CommentEvent],
+    ) -> Result<(), SidecarError> {
         let dir = self.comments_dir(id);
         fs::create_dir_all(&dir)?;
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
             .append(true)
-            .open(self.comment_author_file(id, &event.author))?;
-        let mut line = serde_json::to_string(event)
-            .map_err(|e| SidecarError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
-        line.push('\n');
+            .open(self.comment_author_file(id, author))?;
+        let mut line = String::new();
+        for event in events {
+            line.push_str(
+                &serde_json::to_string(event)
+                    .map_err(|e| SidecarError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?,
+            );
+            line.push('\n');
+        }
         // A write cut off mid-line leaves no newline; this event must not join that fragment.
         if file.metadata()?.len() > 0 {
             let mut last = [0];
@@ -688,44 +714,74 @@ impl SidecarStore {
         Ok(None)
     }
 
-    /// Links a run's delivered tracked changes to the comment that run was asked to address
-    /// (FR-CMT-2). A run that addressed no comment, or more than one, links nothing: which change
-    /// answers which comment would be a guess.
-    pub fn link_run_delivery(
-        &self,
-        run_id: &str,
-        change_ids: &[String],
-    ) -> Result<(), SidecarError> {
-        if change_ids.is_empty() {
-            return Ok(());
-        }
-        let transaction = self.comment_transaction();
-        let mut targets = Vec::new();
+    /// The comments `run_id` was asked to address: every thread carrying an Address event for it
+    /// (TD-1 amended #301), one since closed or withdrawn included.
+    pub fn comments_given_to_run(&self, run_id: &str) -> Result<Vec<GivenComment>, SidecarError> {
+        let mut given = Vec::new();
         for doc_id in self.comment_doc_ids()? {
-            for thread in transaction.fold_comments(doc_id)?.threads.into_values() {
+            for thread in self.fold_comments(doc_id)?.threads.into_values() {
                 for (event_id, run) in &thread.address_event_runs {
                     if run == run_id {
-                        targets.push((doc_id, event_id.clone(), thread.last_activity_at));
+                        given.push(GivenComment {
+                            thread_id: thread.id.clone(),
+                            withdrawn: thread.withdrawn_at.is_some(),
+                            doc_id,
+                            address_event_id: event_id.clone(),
+                            last_activity_at: thread.last_activity_at,
+                        });
                     }
                 }
             }
         }
-        let [(doc_id, address_event_id, last_activity_at)] = targets.as_slice() else {
+        Ok(given)
+    }
+
+    /// Links a run's delivered tracked changes to the comments they answer (FR-CMT-2, TD-1
+    /// amended #301). Each change comes with the comment ids its edit named. One that names none
+    /// belongs to the run's only comment; where the run has several it stays unlinked, because
+    /// choosing would be a guess.
+    pub fn link_run_delivery(
+        &self,
+        run_id: &str,
+        delivered: &[(String, Vec<String>)],
+    ) -> Result<(), SidecarError> {
+        if delivered.is_empty() {
             return Ok(());
-        };
-        transaction.append_comment_event(
-            *doc_id,
-            &CommentEvent {
-                schema_version: comments::SCHEMA_VERSION,
-                id: Uuid::new_v4().to_string(),
-                parent_id: Some(address_event_id.clone()),
-                author: changes::AGENT_AUTHOR.to_string(),
-                timestamp: changes::now_millis().max(last_activity_at + 1),
-                kind: EventKind::LinkChanges {
-                    change_ids: change_ids.to_vec(),
-                },
-            },
-        )
+        }
+        let transaction = self.comment_transaction();
+        let given = self.comments_given_to_run(run_id)?;
+        let mut events: BTreeMap<Uuid, Vec<CommentEvent>> = BTreeMap::new();
+        for comment in &given {
+            let change_ids: Vec<String> = delivered
+                .iter()
+                .filter(|(_, answers)| {
+                    answers.contains(&comment.thread_id) || (answers.is_empty() && given.len() == 1)
+                })
+                .map(|(change_id, _)| change_id.clone())
+                .collect();
+            if change_ids.is_empty() {
+                continue;
+            }
+            events
+                .entry(comment.doc_id)
+                .or_default()
+                .push(CommentEvent {
+                    schema_version: comments::SCHEMA_VERSION,
+                    id: Uuid::new_v4().to_string(),
+                    parent_id: Some(comment.address_event_id.clone()),
+                    author: changes::AGENT_AUTHOR.to_string(),
+                    timestamp: changes::now_millis().max(comment.last_activity_at + 1),
+                    kind: EventKind::LinkChanges { change_ids },
+                });
+        }
+        for (doc_id, events) in events {
+            transaction.store.append_author_events_unlocked(
+                doc_id,
+                changes::AGENT_AUTHOR,
+                &events,
+            )?;
+        }
+        Ok(())
     }
 
     /// Clears the pending mark of every thread a normally completed run still holds (FR-CMT-2).

@@ -528,6 +528,8 @@ struct StartAddressRunArgs {
     reference_data: String,
     batch: bool,
     guidance: Option<String>,
+    #[serde(default)]
+    run_id: Option<String>,
 }
 
 /// `/patch_settings`'s request body mirrors the Tauri command's field-scoped `patch` argument.
@@ -1463,6 +1465,7 @@ fn start_address_run(
         a.reference_data,
         a.batch,
         a.guidance,
+        a.run_id,
         |landed, sidecar| {
             if Some(landed) == fail_after {
                 faulted =
