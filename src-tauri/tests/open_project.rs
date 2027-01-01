@@ -9,6 +9,7 @@
 //! #420 observers reach the bound server's own `McpContext` (TD-17 (d) — the server runs on its own
 //! thread with no other route back to the app).
 
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -139,6 +140,50 @@ fn a_real_rename_inside_an_open_project_is_published_as_a_move() {
 
     assert_eq!(moved.old_path, "draft.md");
     assert_eq!(moved.new_path, "renamed.md");
+}
+
+/// TD-8's close, through nothing but the aggregate: what the watcher has seen is committed by the
+/// time the project has closed.
+#[test]
+fn closing_a_project_commits_the_change_its_watcher_reported() {
+    let dir = TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=Author", "-c"])
+            .arg("user.email=author@example.invalid")
+            .args(args)
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", dir.path().join(".git/unused"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    let recorder = Arc::new(Recorder::default());
+    let project = OpenProject::open(dir.path(), observing(&recorder)).unwrap();
+
+    std::fs::write(dir.path().join("draft.md"), "# Draft\n").unwrap();
+    // The watcher reports to automatic history before it refreshes the project's files.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !recorder.refreshed.lock().unwrap().iter().any(|snapshot| {
+        snapshot
+            .entries
+            .iter()
+            .any(|entry| entry.path == "draft.md")
+    }) {
+        assert!(Instant::now() < deadline, "the watcher reported nothing");
+        std::thread::yield_now();
+    }
+    drop(project);
+
+    let committed = git(&["ls-tree", "-r", "--name-only", "main"]);
+    assert!(
+        committed.lines().any(|path| path == "draft.md"),
+        "{committed:?}"
+    );
 }
 
 /// TD-17 (c): the tool boundary and the watchdog read one union. A doc that enters the protected

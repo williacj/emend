@@ -15,8 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Tree};
@@ -94,30 +93,26 @@ pub enum Deferral {
     Abandoned,
 }
 
-/// Lets a caller give up on a checkpoint that has not yet written its journal. Whichever of the
-/// two gets there first settles it: an abandoned checkpoint moves no ref, and one that has claimed
-/// its journal finishes.
+/// Lets a caller give up on a checkpoint that has not yet written its journal. Once
+/// [`abandon`](Self::abandon) returns, the journal either exists, and the checkpoint finishes, or
+/// is never written, and the checkpoint moves no ref.
 #[derive(Debug, Default)]
-pub struct Abandonment(AtomicU8);
+pub struct Abandonment(Mutex<bool>);
 
 impl Abandonment {
-    const OPEN: u8 = 0;
-    const ABANDONED: u8 = 1;
-    const CLAIMED: u8 = 2;
-
     pub fn abandon(&self) {
-        self.settle(Self::ABANDONED);
+        *self.lock() = true;
     }
 
-    /// Whether the checkpoint may go on to write its journal.
-    fn claim(&self) -> bool {
-        self.settle(Self::CLAIMED)
+    /// Runs `publish` unless the checkpoint is abandoned, holding off [`abandon`](Self::abandon)
+    /// until it returns.
+    fn unless_abandoned<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let abandoned = self.lock();
+        (!*abandoned).then(publish)
     }
 
-    fn settle(&self, outcome: u8) -> bool {
-        self.0
-            .compare_exchange(Self::OPEN, outcome, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -160,6 +155,8 @@ pub enum Step {
     Snapshotted(usize),
     CommitWritten,
     PinsWritten,
+    /// The journal is on disk under its temporary name, and does not yet count as written.
+    JournalStaged,
     JournalWritten,
     IndexLocked,
     HeadLocked,
@@ -257,6 +254,18 @@ impl MainCheckout {
         self.run(identity, when, abandonment, &mut |_| {
             ControlFlow::Continue(())
         })
+    }
+
+    /// [`checkpoint_abandonable`](Self::checkpoint_abandonable), reporting each step it reaches.
+    #[doc(hidden)]
+    pub fn checkpoint_abandonable_observed(
+        &self,
+        identity: &CommitIdentity,
+        when: git2::Time,
+        abandonment: &Abandonment,
+        observer: &mut dyn FnMut(Step) -> ControlFlow<()>,
+    ) -> Result<Checkpoint, CheckpointError> {
+        self.run(identity, when, abandonment, observer)
     }
 
     /// Whether the project lies in a Git repository (D12).
@@ -720,10 +729,12 @@ impl Transaction<'_> {
             ref_pin: locks::identity(&ref_pin)?,
             reflogs: Vec::new(),
         };
-        if !self.abandonment.claim() {
-            return Err(Stop::Defer(Deferral::Abandoned));
-        }
-        locks::create_journal(checkout, &journal)?;
+        // Written out first: this can stall, and an abandonment meanwhile must still hold.
+        locks::stage_journal(checkout, &journal)?;
+        observer.reached(Step::JournalStaged)?;
+        self.abandonment
+            .unless_abandoned(|| locks::publish_journal(checkout, &self.nonce))
+            .ok_or(Stop::Defer(Deferral::Abandoned))??;
         observer.reached(Step::JournalWritten)?;
 
         take_lock(&index_pin, &checkout.index_lock())?;

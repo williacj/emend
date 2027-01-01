@@ -16,10 +16,13 @@ use emend_lib::agent::run_queue::{RunQueue, RunRequest};
 use emend_lib::agent::session::{AgentSession, SessionError};
 use emend_lib::commands::comments::create_comment;
 use emend_lib::commands::project::{
-    close_history_before_exit_on, close_project_on, ClosingHistory,
+    close_history_before_exit_on, close_history_before_exit_spawning, close_project_on,
+    ClosingHistory,
 };
 use emend_lib::gitops::automatic_history::{AutomaticHistory, HistoryClock, HistoryHandle};
-use emend_lib::gitops::main_checkout::{CommitIdentity, MainCheckout, Step};
+use emend_lib::gitops::main_checkout::{
+    Abandonment, Checkpoint, CommitIdentity, Deferral, MainCheckout, Step,
+};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const SECOND: Duration = Duration::from_secs(1);
@@ -508,15 +511,55 @@ fn an_app_exit_waits_for_the_closing_commit() {
     let session: SharedOpenProject = Arc::new(Mutex::new(Some(project)));
     let closing = ClosingHistory::default();
     let (exit, exited) = mpsc::channel();
+    let refused = || panic!("the exit was already under way");
+    let mut waiting = None;
 
-    let held = close_history_before_exit_on(&session, &closing, move || exit.send(()).unwrap());
-
+    let held = close_history_before_exit_spawning(
+        &session,
+        &closing,
+        |close| waiting = Some(close),
+        move || exit.send(()).unwrap(),
+    );
     assert!(held);
+    // Asked again before the waiting thread has run at all.
+    assert!(close_history_before_exit_on(&session, &closing, refused));
+
+    thread::spawn(waiting.unwrap());
     exited.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(repo.commits(), 2);
-    assert!(!close_history_before_exit_on(&session, &closing, || {
-        panic!("the exit was already under way")
-    }));
+    assert!(!close_history_before_exit_on(&session, &closing, refused));
+}
+
+#[test]
+fn a_checkpoint_abandoned_while_preparing_its_journal_moves_no_ref() {
+    let repo = Repo::new();
+    repo.write("a.md", "second\n");
+    let abandonment = Abandonment::default();
+    let journal = repo.path().join(".git/emend-checkpoint.json");
+
+    let outcome = MainCheckout::new(repo.path())
+        .checkpoint_abandonable_observed(
+            &CommitIdentity::without_account(),
+            git2::Time::new(1_800_000_000, 0),
+            &abandonment,
+            &mut |step| {
+                if step == Step::JournalStaged {
+                    assert!(!journal.exists());
+                    abandonment.abandon();
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+
+    assert_eq!(outcome, Checkpoint::Deferred(Deferral::Abandoned));
+    assert_eq!(repo.commits(), 1);
+    let left: Vec<_> = fs::read_dir(repo.path().join(".git"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("emend-") && name != "emend-checkout.lock")
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
 }
 
 #[test]

@@ -320,16 +320,32 @@ pub fn close_history_before_exit_on(
     closing: &ClosingHistory,
     exit: impl FnOnce() + Send + 'static,
 ) -> bool {
+    let spawn = |close| {
+        std::thread::spawn(close);
+    };
+    close_history_before_exit_spawning(session, closing, spawn, exit)
+}
+
+/// [`close_history_before_exit_on`], where a test decides when the waiting thread runs.
+#[doc(hidden)]
+pub fn close_history_before_exit_spawning(
+    session: &SharedOpenProject,
+    closing: &ClosingHistory,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>),
+    exit: impl FnOnce() + Send + 'static,
+) -> bool {
     let Some(history) = lock(session).as_ref().map(OpenProject::history) else {
         return false;
     };
     if closing.0.swap(true, Ordering::SeqCst) {
         return history.is_close_waiting();
     }
-    std::thread::spawn(move || {
+    // Before the waiting thread runs, so that a request made meanwhile is held too.
+    history.begin_close();
+    spawn(Box::new(move || {
         history.close();
         exit();
-    });
+    }));
     true
 }
 

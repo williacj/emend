@@ -227,16 +227,26 @@ impl HistoryHandle {
         state.closing && !state.done && !state.abandoned
     }
 
-    /// Stops the timers, runs a pending checkpoint and waits for it, for at most [`CLOSE_WAIT`].
-    /// A checkpoint that has not written its journal by then never does, and none starts after
-    /// this returns.
-    pub fn close(&self) {
-        let mut state = self.0.lock();
+    /// Stops the timers and has the worker run a pending checkpoint, without waiting for it.
+    /// [`is_close_waiting`](Self::is_close_waiting) holds from here until [`close`](Self::close)
+    /// would return.
+    pub fn begin_close(&self) {
+        self.begin_close_locked(&mut self.0.lock());
+    }
+
+    fn begin_close_locked(&self, state: &mut State) {
         if !state.closing {
             state.closing = true;
             state.covered_at_close = state.running.as_ref().map_or(0, |(covers, _)| *covers);
             self.0.changed.notify_all();
         }
+    }
+
+    /// Begins the close and waits for its checkpoint, for at most [`CLOSE_WAIT`]. A checkpoint
+    /// that has not written its journal by then never does, and none starts after this returns.
+    pub fn close(&self) {
+        let mut state = self.0.lock();
+        self.begin_close_locked(&mut state);
         let deadline = self.0.clock.now() + CLOSE_WAIT;
         while !state.done && !state.abandoned && self.0.clock.now() < deadline {
             state = self.0.wait(state, Some(deadline));
