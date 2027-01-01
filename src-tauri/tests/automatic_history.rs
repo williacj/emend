@@ -195,6 +195,26 @@ impl Worker {
             self.history.handle().changed();
         }
     }
+
+    /// Renames an empty folder that has a document's name, and reports it as inotify does: the old
+    /// path, the new one, then both.
+    fn rename_empty_folder(&self, repo: &Repo) {
+        let (old, new) = (repo.path().join("old.md"), repo.path().join("new.md"));
+        fs::create_dir(&old).unwrap();
+        let mut scope = HistoryScope::new(repo.path());
+        fs::rename(&old, &new).unwrap();
+        for (mode, paths) in [
+            (RenameMode::From, vec![&old]),
+            (RenameMode::To, vec![&new]),
+            (RenameMode::Both, vec![&old, &new]),
+        ] {
+            let mut event = notify::Event::new(EventKind::Modify(ModifyKind::Name(mode)));
+            event.paths = paths.into_iter().cloned().collect();
+            if scope.is_change(&event) {
+                self.history.handle().changed();
+            }
+        }
+    }
 }
 
 fn open(root: &Path) -> (OpenProject, Arc<ManualClock>) {
@@ -268,6 +288,7 @@ fn a_commit_is_made_one_minute_after_the_last_change() {
     worker.change(&repo, "a.md", "third\n");
     worker.pass(30 * SECOND);
     worker.rename_unsupported(&repo, RenameMode::From);
+    worker.rename_empty_folder(&repo);
     worker.pass(30 * SECOND - SECOND);
     assert_eq!(repo.commits(), 1);
 
@@ -307,6 +328,7 @@ fn continuous_changes_are_committed_every_ten_minutes_and_not_before() {
 
     // No document has changed yet, so this starts no count.
     worker.rename_unsupported(&repo, RenameMode::Both);
+    worker.rename_empty_folder(&repo);
     worker.pass(step);
 
     // A change every thirty seconds for twenty-five minutes, noting when each commit appears.

@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use notify::event::{EventKind, ModifyKind};
+use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
 
 use super::main_checkout::{
     is_portable_sidecar, Abandonment, Checkpoint, CommitIdentity, MainCheckout,
@@ -331,10 +331,14 @@ fn try_checkpoint(
 const SECOND_LOOK: Duration = Duration::from_secs(1);
 
 /// Which events under a project are changes to something a checkpoint records. A path that has gone
-/// says nothing about what it was, so this keeps the names of the recorded files it has seen.
+/// says nothing about what it was, so this keeps the names of the recorded files and of the folders
+/// it has seen.
 pub struct HistoryScope {
     root: PathBuf,
     recorded: BTreeSet<String>,
+    /// Paths last known to be folders. One stays after its folder leaves, because a platform may
+    /// report a departed path more than once.
+    folders: BTreeSet<String>,
     /// Folders that have arrived and are still to be looked into again.
     arrived: BTreeSet<String>,
 }
@@ -344,6 +348,7 @@ impl HistoryScope {
         let mut scope = HistoryScope {
             root: root.to_path_buf(),
             recorded: BTreeSet::new(),
+            folders: BTreeSet::new(),
             arrived: BTreeSet::new(),
         };
         scope.learn("");
@@ -384,6 +389,7 @@ impl HistoryScope {
         }
         match path.symlink_metadata() {
             Ok(found) if found.is_dir() => {
+                self.folders.insert(relative.to_string());
                 // A folder can arrive holding files, and say nothing else about them.
                 let arrival = matches!(
                     kind,
@@ -398,13 +404,28 @@ impl HistoryScope {
                 held || holds
             }
             Ok(_) if is_recorded(relative) => {
+                self.folders.remove(relative);
                 self.recorded.insert(relative.to_string());
                 true
             }
             // Gone, or not a file a checkpoint records. A folder takes its files with it.
             found => {
+                // The event may say what has gone, where this never saw it.
+                match kind {
+                    EventKind::Create(CreateKind::Folder)
+                    | EventKind::Remove(RemoveKind::Folder) => {
+                        self.folders.insert(relative.to_string());
+                    }
+                    EventKind::Create(CreateKind::File) | EventKind::Remove(RemoveKind::File) => {
+                        self.folders.remove(relative);
+                    }
+                    _ => {}
+                }
+                // A folder's name can look like a document's; only what it held counts.
                 let held = self.forget(relative);
-                held || (found.is_err() && is_recorded(relative))
+                held || (found.is_err()
+                    && !self.folders.contains(relative)
+                    && is_recorded(relative))
             }
         }
     }
@@ -423,6 +444,7 @@ impl HistoryScope {
                 format!("{folder}/{name}")
             };
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                self.folders.insert(relative.clone());
                 found |= is_entered(&relative) && self.learn(&relative);
             } else if is_recorded(&relative) {
                 self.recorded.insert(relative);
@@ -527,7 +549,7 @@ impl HistoryReporter {
 mod tests {
     use std::fs;
 
-    use notify::event::{CreateKind, DataChange, RemoveKind, RenameMode};
+    use notify::event::{DataChange, RenameMode};
 
     use super::*;
 
@@ -646,6 +668,49 @@ mod tests {
         assert!(is_change(&mut scope, "kept.TMP", RENAMED));
         fs::remove_dir_all(root.join("kept.TMP")).unwrap();
         assert!(is_change(&mut scope, "kept.TMP", removed));
+    }
+
+    #[test]
+    fn a_folder_holding_nothing_recorded_is_no_change_whatever_its_name() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        write(root, "build.md/out.bin");
+        for folder in ["old.md", "outer/inner.md", ".emend/comments/one"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let mut scope = HistoryScope::new(root);
+        let removed = EventKind::Remove(RemoveKind::Any);
+
+        // There when the project opened. inotify reports the old path again with the new one.
+        fs::rename(root.join("old.md"), root.join("new.md")).unwrap();
+        assert!(!is_change(&mut scope, "old.md", RENAMED));
+        assert!(!is_change(&mut scope, "new.md", RENAMED));
+        assert!(!is_change(&mut scope, "old.md", RENAMED));
+        for folder in ["build.md", "outer", ".emend/comments/one"] {
+            fs::remove_dir_all(root.join(folder)).unwrap();
+            assert!(!is_change(&mut scope, folder, removed), "{folder}");
+        }
+        assert!(!is_change(&mut scope, "outer/inner.md", removed));
+
+        // Arrived later, and seen while it was there.
+        fs::create_dir(root.join("later.md")).unwrap();
+        assert!(!is_change(&mut scope, "later.md", ARRIVED));
+        fs::remove_dir(root.join("later.md")).unwrap();
+        assert!(!is_change(&mut scope, "later.md", removed));
+
+        // Gone before its events were read: they say it was a folder.
+        assert!(!is_change(&mut scope, "brief.md", ARRIVED));
+        assert!(!is_change(&mut scope, "brief.md", RENAMED));
+        let removed_folder = EventKind::Remove(RemoveKind::Folder);
+        assert!(!is_change(&mut scope, "unseen.md", removed_folder));
+
+        // A file that takes a folder's name is a file again.
+        write(root, "old.md");
+        assert!(is_change(&mut scope, "old.md", WRITE));
+        fs::remove_file(root.join("old.md")).unwrap();
+        assert!(is_change(&mut scope, "old.md", removed));
+        let removed_file = EventKind::Remove(RemoveKind::File);
+        assert!(is_change(&mut scope, "later.md", removed_file));
     }
 
     /// inotify watches a new folder only after reporting it, so a file written in between says
