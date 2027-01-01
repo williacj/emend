@@ -504,6 +504,17 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
     expect(screen.getByText('defended: "daily" wording')).toBeTruthy();
   });
 
+  it("counts and lists each of two defenses on one comment", () => {
+    const consoleError = vi.spyOn(console, "error");
+    render(<ChangeSetCard card={{ ...batchCard(), defenses: [...DEFENSES, ...DEFENSES] }} />);
+
+    expect(screen.getByText("ADDRESSED 3 COMMENTS · Agent")).toBeTruthy();
+    expect(screen.getByText("3 changes · 5 replies · 2 defenses")).toBeTruthy();
+    expect(screen.getAllByText('defended: "daily" wording')).toHaveLength(2);
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
   it("deciding one comment's group scopes the decision to only that comment's changes — not the whole batch", () => {
     const onDecide = vi.fn();
     render(<ChangeSetCard card={batchCard()} onDecide={onDecide} />);

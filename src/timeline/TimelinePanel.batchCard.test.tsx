@@ -90,7 +90,8 @@ describe("timeline/TimelinePanel — an address run's one revision card (J4 Batc
   beforeEach(() => {
     invokeMock.mockReset();
     activityHandlers.length = 0;
-    linked = [thread("a", { linked_changes: [link("c1")] }), thread("b", { linked_changes: [link("c2")] })];
+    sessionStorage.clear();
+    linked =[thread("a", { linked_changes: [link("c1")] }), thread("b", { linked_changes: [link("c2")] })];
     backend();
   });
 
@@ -163,6 +164,52 @@ describe("timeline/TimelinePanel — an address run's one revision card (J4 Batc
 
     await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
     expect(screen.getByText(/0 changes · 1 reply · 0 defenses/)).toBeTruthy();
+  });
+
+  /** What a reloaded webview finds: the transcript written so far, and the run still going. */
+  function reload(mounted: ReturnType<typeof render>) {
+    const saved = persistedBatchCards().slice(-1);
+    mounted.unmount();
+    invokeMock.mockReset();
+    activityHandlers.length = 0;
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "load_transcript")
+        return Promise.resolve(saved.map((card) => ({ schema_version: 1, ...card })));
+      if (command === "load_comment_threads") return Promise.resolve(linked);
+      return Promise.resolve(undefined);
+    });
+  }
+
+  it("keeps one grouped card when the webview reloads between two deliveries", async () => {
+    const first = render(panel());
+    runBatch();
+    await admittedRun();
+    first.rerender(panel([delivery("cs-1", "c1")]));
+    await waitFor(() => expect(persistedBatchCards()).toHaveLength(1));
+
+    reload(first);
+    render(panel([delivery("cs-2", "c2")]));
+
+    await waitFor(() => expect(screen.getByText("ADDRESSED 2 COMMENTS · Agent")).toBeTruthy());
+    expect(changeSetCards()).toHaveLength(1);
+    expect(screen.getByText(/2 changes · 0 replies · 0 defenses/)).toBeTruthy();
+  });
+
+  it("groups a run's deliveries and replies when the webview reloads before it delivers", async () => {
+    const first = render(panel());
+    runBatch();
+    await admittedRun();
+
+    reload(first);
+    const view = render(panel());
+    view.rerender(panel([delivery("cs-1", "c1")]));
+    await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
+    await waitFor(() => expect(activityHandlers.length).toBeGreaterThan(0));
+    finish({ phase: "completed", reply: null }, [{ threadId: "b", defense: true }]);
+
+    await waitFor(() => expect(screen.getByText(/1 change · 0 replies · 1 defense/)).toBeTruthy());
+    expect(changeSetCards()).toHaveLength(1);
+    expect(changeSetCards()[0].getAttribute("data-card-id")).toBe("batch-address-run-1");
   });
 
   it("shows only what a run that stopped part-way delivered", async () => {

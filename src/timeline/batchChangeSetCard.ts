@@ -61,7 +61,6 @@ export function batchChangeSetCardFor(
   if (changes.length === 0 && replies.length === 0) return undefined;
 
   const repliedIds = new Set(replies.filter((reply) => !reply.defense).map((reply) => reply.threadId));
-  const defendedIds = new Set(replies.filter((reply) => reply.defense).map((reply) => reply.threadId));
   const changedIds = new Set(changes.flatMap((change) => change.commentIds));
   const commentGroups: ChangeSetCommentGroup[] = threads
     .filter((thread) => changedIds.has(thread.id) || repliedIds.has(thread.id))
@@ -70,9 +69,10 @@ export function batchChangeSetCardFor(
       label: commentLabel(thread),
       severity: commentSeverity(thread.severity),
     }));
-  const defenses = threads
-    .filter((thread) => defendedIds.has(thread.id))
-    .map((thread) => ({ commentId: thread.id, label: commentLabel(thread) }));
+  // One entry for each defense posted, so a comment defended twice is listed twice.
+  const defenses = threads.flatMap((thread) => replies
+    .filter((reply) => reply.defense && reply.threadId === thread.id)
+    .map(() => ({ commentId: thread.id, label: commentLabel(thread) })));
 
   const count = new Set([...commentGroups, ...defenses].map((entry) => entry.commentId)).size;
   // The latest delivery names the parse the live tracked-change field holds now (UXR-Q4).

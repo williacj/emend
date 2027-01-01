@@ -63,6 +63,19 @@ describe("timeline/batchChangeSetCard", () => {
     expect(card?.summary).toBe("Addressed 2 comments.");
   });
 
+  it("lists every defense the run posted, including two on one comment", () => {
+    const card = build({
+      replies: [{ threadId: "a", defense: true }, { threadId: "a", defense: true }],
+      threads: [thread("a", { body: "daily wording" })],
+    });
+
+    expect(card?.defenses).toEqual([
+      { commentId: "a", label: "daily wording" },
+      { commentId: "a", label: "daily wording" },
+    ]);
+    expect(card?.summary).toBe("Addressed 1 comment.");
+  });
+
   it("labels a group from the anchored quote when the thread has one", () => {
     const anchor = {
       offset: 6, length: 5, text_snapshot: "brave",

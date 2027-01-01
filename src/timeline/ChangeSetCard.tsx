@@ -613,8 +613,8 @@ export function ChangeSetCard({
           rather than filtered out of them by a special case. */}
       {card.defenses && card.defenses.length > 0 && (
         <ul className="change-set-card__defenses">
-          {card.defenses.map((defense) => (
-            <li key={defense.commentId} className="change-set-card__defense" data-comment-id={defense.commentId}>
+          {card.defenses.map((defense, index) => (
+            <li key={`${defense.commentId}:${index}`} className="change-set-card__defense" data-comment-id={defense.commentId}>
               <span aria-hidden="true">⚑</span> defended: {defense.label}
             </li>
           ))}

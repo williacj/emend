@@ -35,6 +35,7 @@ import {
 import { AgentWorkingCard } from "./AgentWorkingCard";
 import { reviewTarget, type ReviewTarget } from "./landedWork";
 import { batchChangeSetCardFor } from "./batchChangeSetCard";
+import { loadBatchRuns, saveBatchRun, type SavedBatchRun } from "./batchRunStore";
 import { ChangeSetCard } from "./ChangeSetCard";
 import { ChatMessageCard } from "./ChatMessageCard";
 import { isAgentWorkingCollapsedByDefault, itemHeightFor } from "./collapse";
@@ -219,18 +220,17 @@ function coversChangeSet(card: ChangeSetCardData, changeSetId: string): boolean 
   return card.changeSetId === changeSetId || (card.changeSetIds?.includes(changeSetId) ?? false);
 }
 
-/** What the panel holds for one admitted address run until it remounts. */
-interface BatchRun {
-  root: string;
-  path: string;
-  /** The run's delivery cards for its document, in arrival order. */
-  deliveries: ChangeSetCardData[];
+/** What the panel holds for one admitted address run. */
+interface BatchRun extends SavedBatchRun {
   /** The document's threads as last read, which hold the change links (TD-15). */
   threads: CommentThread[];
   /** Counts refreshes, so a superseded read cannot replace a newer card. */
   sequence: number;
-  timestamp?: string;
   written: Promise<unknown>;
+}
+
+function trackedBatchRun(saved: SavedBatchRun, threads: CommentThread[] = []): BatchRun {
+  return { ...saved, threads, sequence: 0, written: Promise.resolve() };
 }
 
 function mergeTimelineCards(
@@ -1788,7 +1788,9 @@ export function TimelinePanel({
 
   // J4 Batch: one change-set card per address run, built from what the run delivers. Each change is
   // grouped under the comments its threads link it to (TD-15), so nothing is claimed at admission.
-  const batchRunsRef = useRef(new Map<string, BatchRun>());
+  const [restoredBatchRuns] = useState(() =>
+    new Map(loadBatchRuns(root).map(([runId, saved]) => [runId, trackedBatchRun(saved)])));
+  const batchRunsRef = useRef(restoredBatchRuns);
   const refreshBatchCard = useCallback((runId: string) => {
     const batch = batchRunsRef.current.get(runId);
     if (!batch) return;
@@ -1810,6 +1812,7 @@ export function TimelinePanel({
         );
         if (!card) return;
         batch.timestamp = card.timestamp;
+        saveBatchRun(runId, batch);
         setCards((prev) => upsertCard(prev, card));
         // Every snapshot shares one id and the transcript keeps the last, so writes stay in order.
         batch.written = batch.written
@@ -2200,6 +2203,7 @@ export function TimelinePanel({
       appendedCardIds.current.add(card.id);
       if (runId !== undefined && batch && card.kind === "change-set" && card.doc === batch.path) {
         batch.deliveries.push(card);
+        saveBatchRun(runId, batch);
         batchRunIds.add(runId);
       } else {
         fresh.push(card);
@@ -2382,14 +2386,9 @@ export function TimelinePanel({
         // result so the user can cancel it immediately.
         const admittedRun = result.run;
         if (admittedRun) {
-          batchRunsRef.current.set(admittedRun.id, {
-            root,
-            path,
-            deliveries: [],
-            threads: result.threads,
-            sequence: 0,
-            written: Promise.resolve(),
-          });
+          const batch = trackedBatchRun({ root, path, deliveries: [] }, result.threads);
+          batchRunsRef.current.set(admittedRun.id, batch);
+          saveBatchRun(admittedRun.id, batch);
           const acknowledged = withOutboundContext(admittedRun, submittedDocuments);
           setCards((prev) => acknowledgeAddressRun(prev, acknowledged, now?.()));
           onBatchRunAccepted?.(admittedRun.id);
