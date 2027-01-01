@@ -13,6 +13,8 @@ export interface SavedBatchRun {
   deliveries: ChangeSetCard[];
   /** When its revision card was first raised. */
   timestamp?: string;
+  /** Targeted comments that admission was interrupted before reaching. */
+  untouched?: string[];
 }
 
 function readAll(): Record<string, SavedBatchRun> {
@@ -39,9 +41,12 @@ export function forgetBatchRun(runId: string): void {
   }
 }
 
-export function saveBatchRun(runId: string, { root, path, deliveries, timestamp }: SavedBatchRun): void {
+export function saveBatchRun(
+  runId: string,
+  { root, path, deliveries, timestamp, untouched }: SavedBatchRun,
+): void {
   try {
-    const runs = { ...readAll(), [runId]: { root, path, deliveries, timestamp } };
+    const runs = { ...readAll(), [runId]: { root, path, deliveries, timestamp, untouched } };
     globalThis.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(runs));
   } catch {
     // Without storage the run is still tracked until the panel remounts.

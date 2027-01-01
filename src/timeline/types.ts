@@ -232,6 +232,15 @@ export interface ChangeSetCard extends TimelineCardBase {
  * queued runs have not spawned, so their acknowledgement and cancellation resolve synchronously. */
 export type ClientRunPhase = { phase: "queued"; position: number } | { phase: "cancelled" };
 
+/** What an interrupted `Address all` run delivered, comment by comment (ux-design.md §2 exit
+ * table, "Batch ended part-way"). A change or a reply counts as delivered. */
+export interface BatchDelivery {
+  /** How many targeted comments had something delivered for them. */
+  delivered: number;
+  /** The targeted comments that had nothing delivered. */
+  undelivered: { commentId: string; label: string }[];
+}
+
 /** A live-or-resolved agent run (P2a integration #345, J1 Phase A "Working" / ux-design §2 Agent
  * states) — the timeline's rendering of one `agent::run_queue::RunStatus`. `runId` doubles as
  * this card's own `id` by construction (see `createAgentWorkingCard`), so a later push for the
@@ -246,6 +255,10 @@ export interface AgentWorkingCard extends TimelineCardBase {
   landed?: LandedWork[];
   /** [`RunStatus.replies`](./agentActivity). */
   replies?: PostedReply[];
+  /** On a stopped, failed or cancelled `Address all` run; persisted with its terminal card. */
+  batchDelivery?: BatchDelivery;
+  /** The comments could not be read, so `batchDelivery` is still owed. Never persisted. */
+  batchDeliveryUnread?: boolean;
   /** J13 submit-time disclosure on a composer-less comment or batch run; persisted with its
    * terminal card. */
   outboundContext?: string;

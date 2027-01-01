@@ -4243,11 +4243,21 @@ button.comment-thread-card__anchor--withdrawn {
 }
 
 /* Each run's FR-AGENT-6 accounting survives chooser and tab changes on its run card. */
-.batch-address-status {
+.batch-address-status,
+.batch-delivery-status {
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--color-muted);
   overflow-wrap: anywhere;
+}
+
+.batch-delivery-status__counts {
+  margin: 0;
+}
+
+.batch-delivery-status__list {
+  margin: 4px 0 0;
+  padding-left: 18px;
 }
 
 .batch-address-status__run {

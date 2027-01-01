@@ -5,6 +5,7 @@ import type { CommentThread } from "../comments/types";
 import type { PostedReply } from "./agentActivity";
 import {
   createChangeSetCard,
+  type BatchDelivery,
   type ChangeSetCard,
   type ChangeSetCommentGroup,
   type ChangeSetSeverity,
@@ -30,6 +31,32 @@ function commentSeverity(severity: string | null): ChangeSetSeverity | undefined
  * (`anchor: null`, FR-CMT-1) with no passage to quote. */
 function commentLabel(thread: CommentThread): string {
   return thread.anchor?.text_snapshot || thread.body;
+}
+
+/** Which of an interrupted run's targeted comments had something delivered for them. A comment is
+ * targeted if the run holds it, or if admission was interrupted before reaching it (`untouched`);
+ * one skipped at admission is neither. */
+export function batchDeliveryFor(
+  { runId, threads, replies, untouched = [] }:
+    { runId: string; threads: CommentThread[]; replies: PostedReply[]; untouched?: string[] },
+): BatchDelivery {
+  const targeted = new Set([
+    ...threads.filter((thread) => thread.targeting_run_ids.includes(runId)).map((thread) => thread.id),
+    ...untouched,
+  ]);
+  const replied = new Set(replies.map((reply) => reply.threadId));
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const undelivered = [...targeted]
+    .filter((id) => !replied.has(id)
+      && !byId.get(id)?.linked_changes.some((change) => change.run_id === runId))
+    .map((commentId) => {
+      const thread = byId.get(commentId);
+      // The quote alone would not tell two comments on one passage apart.
+      const label = !thread ? "a comment"
+        : thread.anchor ? `${thread.anchor.text_snapshot} — ${thread.body}` : thread.body;
+      return { commentId, label };
+    });
+  return { delivered: targeted.size - undelivered.length, undelivered };
 }
 
 export interface BatchRunDelivery {
