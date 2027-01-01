@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, write
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { holdFiles } from "./heldFiles.mjs";
 import { observeRemoval, reportRemovalStall } from "./removalStallEvidence.mjs";
 import { closeProject } from "./testDriverClient.mjs";
 
@@ -99,7 +100,7 @@ async function removeDirectory(root, budgetMs, evidenceMs) {
     `attempt${attempts === 1 ? "" : "s"}; ` +
     `last error ${lastCode}; remaining entries: ${describeEntries(root)}`;
   const observation = observeRemoval(startedAt);
-  const retried = async () => {
+  const attempted = async () => {
     for (;;) {
       attempts += 1;
       try {
@@ -113,6 +114,15 @@ async function removeDirectory(root, budgetMs, evidenceMs) {
         if (Date.now() >= giveUpAt) throw error;
         await new Promise((resolve) => setImmediate(resolve));
       }
+    }
+  };
+  // Inside the budget, so a stall in opening the files fails and is reported like any other.
+  const retried = async () => {
+    const release = await holdFiles(root);
+    try {
+      await attempted();
+    } finally {
+      release();
     }
   };
 

@@ -10,6 +10,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { pbkdf2 } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -519,6 +521,50 @@ test("a removal that finishes in time prints no stall evidence", async () => {
 
   assert.equal(existsSync(project.root), false);
   assert.deepEqual(evidenceLines.filter((line) => line.includes(project.root)), []);
+});
+
+// #443: on ext4 an unlink that drops a file's last reference waits for any writeback of that file
+// already under way, which on a busy disk outlasts the removal limit. A handle held across the
+// removal moves that wait to the close, which the teardown does not wait for.
+test("a removal holds each file open until the tree is gone", async (t) => {
+  if (process.platform !== "linux") {
+    t.skip("files are held across the removal on Linux only");
+    return;
+  }
+  const project = createFixtureProject("# fixture\n");
+  const nested = path.join(".emend", "review", "pending.json");
+  mkdirSync(path.join(project.root, path.dirname(nested)), { recursive: true });
+  writeFileSync(path.join(project.root, nested), "{}");
+  // Real opens and closes, watched: which files were held, and what stood when each was let go.
+  const held = [];
+  const released = [];
+  let allReleased;
+  const release = new Promise((resolve) => (allReleased = resolve));
+  const open = fsPromises.open;
+  const watch = t.mock.method(fsPromises, "open", async (file, ...rest) => {
+    const handle = await open(file, ...rest);
+    const close = handle.close.bind(handle);
+    held.push(path.relative(project.root, file));
+    handle.close = async () => {
+      const rootStood = existsSync(project.root);
+      await close();
+      released.push(rootStood);
+      if (released.length === 2) allReleased();
+    };
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await project.cleanup(fakePage());
+
+    assert.deepEqual(held.sort(), [nested, "notes.md"]);
+    await release;
+    assert.deepEqual(released, [false, false]);
+  } finally {
+    watch.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(project.root, { recursive: true, force: true });
+  }
 });
 
 // The app reports and compares canonical paths. A fixture root left as tmpdir() gave it differs on
