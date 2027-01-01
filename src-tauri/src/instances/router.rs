@@ -96,6 +96,8 @@ trait RouteOperation: Send + Sync {
         asked_at_ms: i64,
         clock: &dyn Clock,
     ) -> ProjectRouteOutcome;
+    /// A request whose deadline passed while it waited, so it is never performed.
+    fn expired(&self) {}
 }
 
 pub struct ProjectRouter {
@@ -265,6 +267,7 @@ impl ProjectRouter {
             }
         };
         if self.clock.now_ms() >= task.deadline_at_ms {
+            self.operation.expired();
             return ProjectRouteOutcome::failed_undetermined(
                 task.display_root.clone(),
                 RouteFailure::DeadlineExpired,
@@ -458,6 +461,10 @@ impl RouteOperation for ProjectRouteOperation {
             self.failed_open(OpenStage::Resolve, ErrorValue::io(&error));
             RouteFailure::ProjectUnavailable
         })
+    }
+
+    fn expired(&self) {
+        self.failed_open(OpenStage::Open, ErrorValue::OTHER);
     }
 
     fn perform(
@@ -894,6 +901,51 @@ mod tests {
         assert!(
             matches!(notices[4], ProjectRoutingNotice::Finished { ref outcome, .. } if matches!(outcome, ProjectRouteOutcome::Failed { reason: RouteFailure::DeadlineExpired, .. }))
         );
+    }
+
+    #[test]
+    fn an_open_request_that_expires_before_it_starts_is_recorded_once_without_its_path() {
+        let data = tempfile::TempDir::new().unwrap();
+        let parent = tempfile::TempDir::new().unwrap();
+        let project = parent.path().join("folder-nobody-may-log");
+        std::fs::create_dir(&project).unwrap();
+        let log = crate::store::log::AppLog::open(data.path());
+        let operation = Arc::new(ProjectRouteOperation {
+            registry: Arc::new(InstanceRegistry::new(data.path())),
+            session: ProjectRoutingSession::new(crate::commands::project::new_session()),
+            app_local_data_dir: data.path().to_path_buf(),
+            project_observers: ProjectObservers {
+                log: log.clone(),
+                ..Default::default()
+            },
+            launcher: Arc::new(DetachedLauncher::current().unwrap()),
+            activation: Arc::new(SystemRequesterActivation),
+            owner_window: Arc::new(VisibleWindow),
+            raise_budget: PROJECT_ROUTE_RAISE_BUDGET,
+            launch_budget: Duration::ZERO,
+        });
+        // No time at all: the request has expired by the moment it would start.
+        let router = ProjectRouter::with_operation(
+            operation,
+            Arc::new(RecordingObserver::default()),
+            Arc::new(TestClock::new(100)),
+            Duration::ZERO,
+        );
+
+        assert!(matches!(
+            router.route(&project),
+            ProjectRouteOutcome::Failed {
+                reason: RouteFailure::DeadlineExpired,
+                ..
+            }
+        ));
+
+        log.flush(Duration::from_secs(10));
+        let text = std::fs::read_to_string(data.path().join("logs/app/emend.jsonl")).unwrap();
+        assert_eq!(text.matches("project.open_failed").count(), 1, "{text}");
+        assert!(text.contains(r#""route":"in_app""#), "{text}");
+        assert!(text.contains(r#""stage":"open""#), "{text}");
+        assert!(!text.contains("folder-nobody-may-log"), "{text}");
     }
 
     #[test]

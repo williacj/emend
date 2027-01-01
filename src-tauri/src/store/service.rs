@@ -44,6 +44,7 @@ use crate::store::atomic;
 use crate::store::changes::{self, ChangeRecord};
 use crate::store::comments::{self, CommentEvent, EventKind, LinkedChangeDecision};
 use crate::store::docs_map;
+use crate::store::log::ProjectLog;
 use crate::store::watch::SidecarWatcher;
 
 /// Every `docs.json` mutation is a read-modify-write of the whole map. `SidecarStore` instances
@@ -937,8 +938,9 @@ impl SidecarStore {
     /// (a sync worker pulling a reviewer's edits, another process writing alongside this one) —
     /// `notify`'s recommended watcher uses native OS notification APIs (FSEvents/inotify/
     /// ReadDirectoryChangesW), never polling.
-    pub fn watch(&self) -> notify::Result<SidecarWatcher> {
-        SidecarWatcher::watch(&self.emend_dir())
+    /// A folder that cannot be watched is recorded in `log`, the project's.
+    pub fn watch(&self, log: ProjectLog) -> notify::Result<SidecarWatcher> {
+        SidecarWatcher::watch(&self.emend_dir(), log)
     }
 }
 
@@ -1784,7 +1786,7 @@ mod watch_tests {
         let id = store.mint_doc_id();
         // The watch target directory must exist before an OS watcher can be installed on it.
         std::fs::create_dir_all(dir.path().join(".emend")).unwrap();
-        let watcher = store.watch().unwrap();
+        let watcher = store.watch(ProjectLog::default()).unwrap();
 
         store
             .append_comment_event(

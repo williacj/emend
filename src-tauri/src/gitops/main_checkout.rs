@@ -608,8 +608,8 @@ impl Transaction<'_> {
         }
         let directory = self.checkout.ignore_probe(&self.nonce);
         // In the Git directory, so no watcher sees it.
-        let mut probe = crate::store::gitignore::IgnoreProbe::load(directory, &sources)?;
-        probe.log = self.checkout.log.clone();
+        let log = self.checkout.log.clone();
+        let probe = crate::store::gitignore::IgnoreProbe::load(directory, &sources, log)?;
         Ok(Some(probe))
     }
 

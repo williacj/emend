@@ -88,8 +88,7 @@ fn is_in_force(
         .map(|line| for_libgit2(line.strip_prefix(b"!").unwrap_or(line)))
         .collect();
     let scratch = tempfile::tempdir()?;
-    let mut probe = IgnoreProbe::load(scratch.path().join("probe"), &alone)?;
-    probe.log = log.clone();
+    let probe = IgnoreProbe::load(scratch.path().join("probe"), &alone, log.clone())?;
     probe.fold_case_as(emend_dir)?;
     for (version, line) in later.iter().enumerate().rev() {
         if probe
@@ -141,18 +140,22 @@ pub(crate) struct IgnoreProbe {
     repo: Repository,
     versions: usize,
     /// Where a probe that cannot be removed is recorded.
-    pub(crate) log: ProjectLog,
+    log: ProjectLog,
 }
 
 impl IgnoreProbe {
     /// Creates `directory`, and removes it when the probe is dropped.
-    pub(crate) fn load(directory: PathBuf, versions: &[Vec<u8>]) -> io::Result<IgnoreProbe> {
+    pub(crate) fn load(
+        directory: PathBuf,
+        versions: &[Vec<u8>],
+        log: ProjectLog,
+    ) -> io::Result<IgnoreProbe> {
         let repo = Repository::init(&directory).map_err(io::Error::other)?;
         let probe = IgnoreProbe {
             directory,
             repo,
             versions: versions.len(),
-            log: ProjectLog::default(),
+            log,
         };
         probe
             .repo
