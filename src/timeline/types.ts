@@ -116,7 +116,8 @@ export interface ChangeSetChange {
   section: string;
   /** The comment threads this change answers, present exactly when the owning card groups by
    * comment (J4 batch) instead of by section — each matches one of that card's
-   * `commentGroups[].commentId`. Omitted on a section-grouped card. */
+   * `commentGroups[].commentId`; empty where the change answers none. Omitted on a section-grouped
+   * card. */
   commentIds?: string[];
   /** The removed / original side — empty/absent for a pure insertion. */
   oldText?: string;
