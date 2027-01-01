@@ -450,7 +450,12 @@ impl ProjectRouteOperation {
                 RouteFailure::RegistryUnavailable,
             );
         }
-        recent_projects::remember(&self.app_local_data_dir, root, clock.now_ms());
+        recent_projects::remember(
+            &self.app_local_data_dir,
+            root,
+            clock.now_ms(),
+            &self.project_observers.log,
+        );
         ProjectRouteOutcome::AdoptedHere { root: root_text }
     }
 }

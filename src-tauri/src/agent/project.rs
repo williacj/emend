@@ -329,7 +329,8 @@ impl OpenProject {
         let root = canonical_root(root.as_ref());
         // Before anything watches or serves the project, so its first reader finds what version 1
         // left (D22).
-        import_v1::upgrade_on_open(&root, io::stderr());
+        let log = observers.log.project(&root);
+        import_v1::upgrade_on_open(&root, &log);
         let provider_session_file = app_local_data_dir
             .as_deref()
             .map(|dir| transcript::provider_session_file(dir, &root));
@@ -338,7 +339,6 @@ impl OpenProject {
             .map(transcript::load_provider_session)
             .transpose()?
             .flatten();
-        let log = observers.log.project(&root);
         let watchdog = Arc::new(Mutex::new(Watchdog::new(root.clone()).logging(log.clone())));
         let protected = watchdog_lock(&watchdog).protected_set();
         let project_files = Arc::new(ProjectFiles::with_rekeyer(

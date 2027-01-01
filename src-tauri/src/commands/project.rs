@@ -69,8 +69,17 @@ pub fn list_recent_projects_on(
     app_local_data_dir: &std::path::Path,
     home: Option<&std::path::Path>,
 ) -> Result<Vec<RecentProject>, CommandError> {
+    list_recent_projects_logging(app_local_data_dir, home, &AppLog::default())
+}
+
+/// [`list_recent_projects_on`], recording a list that cannot be read.
+pub fn list_recent_projects_logging(
+    app_local_data_dir: &std::path::Path,
+    home: Option<&std::path::Path>,
+    log: &AppLog,
+) -> Result<Vec<RecentProject>, CommandError> {
     let entries = recent_projects::load(app_local_data_dir).map_err(|error| {
-        eprintln!("Emend could not read the recent list: {error}");
+        log.record(AppEvent::RecentListReadFailed(ErrorValue::io(&error)));
         CommandError::RecentUnavailable(error.to_string())
     })?;
     Ok(entries
@@ -90,12 +99,15 @@ pub fn list_recent_projects_on(
 }
 
 #[tauri::command]
-pub fn list_recent_projects(app: AppHandle) -> Result<Vec<RecentProject>, CommandError> {
+pub fn list_recent_projects(
+    app: AppHandle,
+    log: State<'_, AppLog>,
+) -> Result<Vec<RecentProject>, CommandError> {
     let data = app
         .path()
         .app_local_data_dir()
         .map_err(|error| CommandError::RecentUnavailable(error.to_string()))?;
-    list_recent_projects_on(&data, app.path().home_dir().ok().as_deref())
+    list_recent_projects_logging(&data, app.path().home_dir().ok().as_deref(), &log)
 }
 
 /// The channel [`TauriProjectFilesEmitter`] pushes every automatic project-files refresh transition

@@ -220,6 +220,8 @@ pub enum AppEvent {
     },
     WindowCloseFailed(ErrorValue),
     ExternalLinkOpenFailed(ErrorValue),
+    RecentListReadFailed(ErrorValue),
+    RecentListWriteFailed(ErrorValue),
     /// TD-28's record, with its own closed set of fields.
     RenderFailed {
         kind: &'static str,
@@ -259,6 +261,11 @@ pub enum ProjectEvent {
     CheckpointLinksRefused(ErrorValue),
     CheckpointFolderSkipped(ErrorValue),
     IgnoreProbeRemovalFailed(ErrorValue),
+    ChangeRecordsReadFailed(ErrorValue),
+    ChangeRecordsWriteFailed(ErrorValue),
+    /// One version 1 file that could not be imported.
+    V1ImportFileFailed,
+    V1ImportFailed(ErrorValue),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -345,6 +352,12 @@ impl AppEvent {
             AppEvent::ExternalLinkOpenFailed(error) => {
                 ("external_link.open_failed", Warning, of_error(error))
             }
+            AppEvent::RecentListReadFailed(error) => {
+                ("recent_list.read_failed", Warning, of_error(error))
+            }
+            AppEvent::RecentListWriteFailed(error) => {
+                ("recent_list.write_failed", Warning, of_error(error))
+            }
             AppEvent::RenderFailed {
                 kind,
                 event_id,
@@ -430,6 +443,14 @@ impl ProjectEvent {
             ProjectEvent::IgnoreProbeRemovalFailed(error) => {
                 ("ignore_probe.removal_failed", Warning, of_error(error))
             }
+            ProjectEvent::ChangeRecordsReadFailed(error) => {
+                ("change_records.read_failed", Warning, of_error(error))
+            }
+            ProjectEvent::ChangeRecordsWriteFailed(error) => {
+                ("change_records.write_failed", Warning, of_error(error))
+            }
+            ProjectEvent::V1ImportFileFailed => ("v1_import.file_failed", Warning, json!({})),
+            ProjectEvent::V1ImportFailed(error) => ("v1_import.failed", Error, of_error(error)),
         }
     }
 }
@@ -1004,6 +1025,8 @@ mod tests {
             },
             AppEvent::WindowCloseFailed(error),
             AppEvent::ExternalLinkOpenFailed(error),
+            AppEvent::RecentListReadFailed(error),
+            AppEvent::RecentListWriteFailed(error),
             AppEvent::RenderFailed {
                 kind: "react-render-failure",
                 event_id: 1,
@@ -1049,6 +1072,10 @@ mod tests {
             ProjectEvent::CheckpointLinksRefused(error),
             ProjectEvent::CheckpointFolderSkipped(error),
             ProjectEvent::IgnoreProbeRemovalFailed(error),
+            ProjectEvent::ChangeRecordsReadFailed(error),
+            ProjectEvent::ChangeRecordsWriteFailed(error),
+            ProjectEvent::V1ImportFileFailed,
+            ProjectEvent::V1ImportFailed(error),
         ];
 
         app.into_iter().for_each(|event| log.record(event));
@@ -1090,6 +1117,8 @@ mod tests {
                 "project.open_failed error error,route,stage",
                 "window.close_failed error error",
                 "external_link.open_failed warning error",
+                "recent_list.read_failed warning error",
+                "recent_list.write_failed warning error",
                 "render.failed error event_id,kind,phase",
             ]
         );
@@ -1118,6 +1147,10 @@ mod tests {
                 "checkpoint.links_refused warning error",
                 "checkpoint.folder_skipped warning error",
                 "ignore_probe.removal_failed warning error",
+                "change_records.read_failed warning error",
+                "change_records.write_failed warning error",
+                "v1_import.file_failed warning ",
+                "v1_import.failed error error",
             ]
         );
     }

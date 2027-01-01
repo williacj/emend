@@ -2100,7 +2100,12 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                         },
                     ) {
                         Ok(()) => {
-                            recent_projects::remember(data_dir, &canonical, SystemClock.now_ms());
+                            recent_projects::remember(
+                                data_dir,
+                                &canonical,
+                                SystemClock.now_ms(),
+                                &Default::default(),
+                            );
                             events.project_opened(&canonical);
                             observer.activate();
                             ProjectRouteOutcome::AdoptedHere { root: root.clone() }

@@ -160,9 +160,12 @@ fn route_direct_project(
     match resolve(root, state, registry) {
         Ok(Action::AdoptHere { root, ownership }) => {
             match adopt_for_route(session, &root, ownership, observers, app_local_data_dir) {
-                Ok(()) => {
-                    recent_projects::remember(app_local_data_dir, &root, registry.clock.now_ms())
-                }
+                Ok(()) => recent_projects::remember(
+                    app_local_data_dir,
+                    &root,
+                    registry.clock.now_ms(),
+                    &log,
+                ),
                 Err(error) => failed(OpenStage::Open, &error),
             }
             StartupCompletion::Show
@@ -246,7 +249,12 @@ fn route_routed_project_with_writer(
 
     match result {
         Ok(AnswerStatus::Answered) => {
-            recent_projects::remember(app_local_data_dir, &rollback_root, registry.clock.now_ms());
+            recent_projects::remember(
+                app_local_data_dir,
+                &rollback_root,
+                registry.clock.now_ms(),
+                &log,
+            );
             StartupCompletion::Show
         }
         Ok(
