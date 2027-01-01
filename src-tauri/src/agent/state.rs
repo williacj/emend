@@ -783,7 +783,9 @@ impl McpContext {
             .store
             .carry_change_anchors(doc_id, &live, &new_text, &records)
         {
-            eprintln!("Emend could not move change anchors after a delivery: {error}");
+            if let Some(observer) = &self.outcome_observer {
+                observer.anchors_not_moved(error.value());
+            }
         }
         // From here a save based on older bytes is refused rather than replacing this revision.
         hold.insert(new_rev.clone());
@@ -797,7 +799,9 @@ impl McpContext {
         if let Some(run_id) = serving_run_id {
             let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
             if let Err(error) = self.store.link_run_delivery(run_id, &ids) {
-                eprintln!("Emend could not link a delivery to its comment: {error}");
+                if let Some(observer) = &self.outcome_observer {
+                    observer.link_failed(run_id, error.value());
+                }
             }
         }
 

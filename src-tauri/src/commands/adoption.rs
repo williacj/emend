@@ -197,6 +197,7 @@ pub fn land_adoption_keeping_records_on(
     // Taken before the docs-map writer lock that `land_adoption_with` holds across the save below:
     // a delivery takes the two in this order.
     let delivered = atomic::hold_document_writes();
+    let log = super::document::open_log(session, &root);
     let landing = SidecarStore::new(root_path)
         .land_adoption_with(doc_id, &destination, |claimed_destination| {
             adoption::mark_landing_started(&event_path, &adoption_id, claimed_destination)
@@ -210,6 +211,7 @@ pub fn land_adoption_keeping_records_on(
                 &written,
                 &written,
                 &changes,
+                &log,
                 || {
                     super::document::save_held_document_on(
                         &delivered,

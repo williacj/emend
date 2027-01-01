@@ -19,6 +19,7 @@ use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
 
+use super::log::{ErrorValue, ProjectEvent, ProjectLog};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use uuid::Uuid;
@@ -58,8 +59,9 @@ pub struct SidecarWatcher {
 
 impl SidecarWatcher {
     /// Starts watching `emend_dir` (a project's `.emend/` directory, which must already
-    /// exist) recursively for externally-landed changes.
-    pub fn watch(emend_dir: &Path) -> notify::Result<SidecarWatcher> {
+    /// exist) recursively for externally-landed changes. A new folder that cannot be watched is
+    /// recorded in `log`.
+    pub fn watch(emend_dir: &Path, log: ProjectLog) -> notify::Result<SidecarWatcher> {
         let (raw_tx, raw_rx) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(raw_tx)?;
         watcher.watch(emend_dir, RecursiveMode::Recursive)?;
@@ -91,7 +93,7 @@ impl SidecarWatcher {
                         && is_directory(&path)
                         && path.canonicalize().is_ok_and(|found| found != root)
                     {
-                        watch_new_directory(&native, &path);
+                        watch_new_directory(&native, &path, &log);
                         if !send_files_under(&tx, &path) {
                             return;
                         }
@@ -125,7 +127,11 @@ fn is_directory(path: &Path) -> bool {
 /// the directory exists, and possibly after its event reaches us. This returns once the watch is in
 /// place, so a listing made afterwards and the events that follow leave no gap between them. The
 /// other platforms watch a whole tree natively.
-fn watch_new_directory(native: &Weak<Mutex<RecommendedWatcher>>, directory: &Path) {
+fn watch_new_directory(
+    native: &Weak<Mutex<RecommendedWatcher>>,
+    directory: &Path,
+    log: &ProjectLog,
+) {
     if !cfg!(target_os = "linux") {
         return;
     }
@@ -134,7 +140,7 @@ fn watch_new_directory(native: &Weak<Mutex<RecommendedWatcher>>, directory: &Pat
     };
     let mut watcher = watcher.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(error) = watcher.watch(directory, RecursiveMode::Recursive) {
-        eprintln!("could not watch {}: {error}", directory.display());
+        log.record(ProjectEvent::SidecarWatchFailed(ErrorValue::notify(&error)));
     }
 }
 
@@ -277,7 +283,7 @@ mod live_watch_tests {
     #[test]
     fn a_write_under_the_watched_directory_is_reported() {
         let dir = TempDir::new().unwrap();
-        let watcher = SidecarWatcher::watch(dir.path()).unwrap();
+        let watcher = SidecarWatcher::watch(dir.path(), ProjectLog::default()).unwrap();
 
         std::fs::write(
             dir.path().join("docs.json"),
@@ -329,7 +335,7 @@ mod live_watch_tests {
     #[test]
     fn no_event_within_the_timeout_is_a_defined_recv_timeout_error() {
         let dir = TempDir::new().unwrap();
-        let watcher = SidecarWatcher::watch(dir.path()).unwrap();
+        let watcher = SidecarWatcher::watch(dir.path(), ProjectLog::default()).unwrap();
 
         // No document exists to name, so any spurious self-event (the same #615 leading event
         // on the freshly-watched root) is drained and ignored on the way to the deadline —
@@ -361,11 +367,50 @@ mod live_watch_tests {
         std::fs::create_dir(&emend).unwrap();
         std::fs::create_dir_all(staged.join(id.to_string())).unwrap();
         std::fs::write(staged.join(id.to_string()).join("alice.jsonl"), "{}\n").unwrap();
-        let watcher = SidecarWatcher::watch(&emend).unwrap();
+        let watcher = SidecarWatcher::watch(&emend, ProjectLog::default()).unwrap();
 
         std::fs::rename(&staged, emend.join("comments")).unwrap();
 
         let change = recv_matching(&watcher, Duration::from_secs(5), |c| c.doc_id == Some(id));
         assert_eq!(change.kind, SidecarKind::Comments);
+    }
+
+    /// Linux only: the other platforms watch a whole tree natively, so a folder that appears needs
+    /// no watch of its own. A folder nobody may read is one inotify refuses to watch.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_cannot_be_watched_is_recorded_without_its_name() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::store::log::AppLog;
+        use crate::store::service::SidecarStore;
+
+        let data = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        let emend = dir.path().join(".emend");
+        let staged = dir.path().join("folder-nobody-may-log");
+        std::fs::create_dir(&emend).unwrap();
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let log = AppLog::open(data.path());
+        let watcher = SidecarStore::new(dir.path())
+            .watch(log.project(dir.path()))
+            .unwrap();
+
+        let arrived = emend.join("folder-nobody-may-log");
+        std::fs::rename(&staged, &arrived).unwrap();
+        // The watcher handles events in order, so seeing a later one means the folder's is done.
+        std::fs::write(emend.join("docs.json"), "{}").unwrap();
+        recv_matching(&watcher, Duration::from_secs(5), |c| {
+            c.kind == SidecarKind::DocsMap
+        });
+        std::fs::set_permissions(&arrived, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        log.flush(Duration::from_secs(10));
+        let folder = crate::store::project_identity::project_dir(data.path(), "logs", dir.path());
+        let text = std::fs::read_to_string(folder.join("emend.jsonl")).unwrap();
+        assert!(text.contains(r#""event":"sidecar.watch_failed""#), "{text}");
+        assert!(text.contains(r#""kind":"permission_denied""#), "{text}");
+        assert!(!text.contains("folder-nobody-may-log"), "{text}");
     }
 }

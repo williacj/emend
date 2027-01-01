@@ -22,6 +22,7 @@ use crate::store::service::{SidecarError, SidecarStore};
 use crate::{
     agent::{project::SharedOpenProject, watchdog::Watchdog},
     project_files::{ProjectFiles, RecreateCapability, RecreateCapabilityStatus, RecreateOutcome},
+    store::log::{ProjectEvent, ProjectLog},
 };
 
 use super::path_confine::{confine, identity_relative, ConfineError};
@@ -226,6 +227,7 @@ fn sidecar_doc_id(root: &str, path: &str) -> Option<Uuid> {
 /// the text being replaced. A decided change's record is left naming no text, so a marker typed
 /// later never takes it; undoing the decision brings the change back to the buffer and re-anchors
 /// it. The caller holds TD-7's write-hold throughout, so no delivery can add a record in between.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn publish_recording_decisions<T, E>(
     root: &Path,
     doc_id: Option<Uuid>,
@@ -233,6 +235,7 @@ pub(crate) fn publish_recording_decisions<T, E>(
     buffered: &str,
     content: &str,
     changes: &BufferChanges,
+    log: &ProjectLog,
     publish: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E>
 where
@@ -243,7 +246,7 @@ where
     let records = doc_id.and_then(|id| match store.fold_changes(id) {
         Ok(fold) => Some((id, fold.changes)),
         Err(error) => {
-            eprintln!("emend: could not read change records for {id}: {error}");
+            log.record(ProjectEvent::ChangeRecordsReadFailed(error.value()));
             None
         }
     });
@@ -270,12 +273,18 @@ where
         &records,
         content,
         changes,
-        |outcomes| store.write_change_outcomes(id, outcomes),
+        |outcomes| {
+            store
+                .write_change_outcomes(id, outcomes)
+                .inspect_err(|error| {
+                    log.record(ProjectEvent::ChangeRecordsWriteFailed(error.value()));
+                })
+        },
         publish,
     )?;
     // Like an outcome, an anchor that cannot be written never fails a published save.
     if let Err(error) = store.write_change_anchors(id, &anchors) {
-        eprintln!("emend: saved, but could not move change anchors: {error}");
+        log.record(ProjectEvent::ChangeRecordsWriteFailed(error.value()));
     }
     Ok(published)
 }
@@ -321,9 +330,8 @@ where
     match published {
         Ok(value) => {
             if !decided.is_empty() {
-                if let Err(error) = write(&decided) {
-                    eprintln!("emend: saved, but could not record change decisions: {error}");
-                }
+                // The document is published, so a failure here is only the writer's to log.
+                let _ = write(&decided);
             }
             Ok(value)
         }
@@ -449,6 +457,7 @@ fn save_replacing_on(
     changes: &BufferChanges,
 ) -> Result<String, CommandError> {
     let delivered = atomic::hold_document_writes();
+    let log = open_log(session, &root);
     let doc_id = sidecar_doc_id(&root, &path);
     let written = as_written(&content, normalize_line_endings).into_owned();
     let buffered = content.clone();
@@ -464,6 +473,7 @@ fn save_replacing_on(
         &buffered,
         &written,
         changes,
+        &log,
         || {
             save_held_document_on(
                 &delivered,
@@ -521,6 +531,15 @@ pub(crate) fn save_held_document_on(
         delivered,
     )?;
     Ok(Revision::of(&written).as_str().to_string())
+}
+
+/// The log of the open project at `root`; one that records nothing when it is not open.
+pub(crate) fn open_log(session: &SharedOpenProject, root: &str) -> ProjectLog {
+    super::project::lock(session)
+        .as_ref()
+        .filter(|project| project.is_root(root))
+        .map(|project| project.log().clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]

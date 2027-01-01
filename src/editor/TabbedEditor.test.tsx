@@ -23,6 +23,7 @@ import { revealAtCursorEnabledField } from "./structuralDecorations";
 import { serializeDocumentState } from "./document";
 import { beginEditorDictation, commitEditorDictationFinal, showEditorDictationPartial } from "./dictationGhost";
 import { waitForActiveEditorView } from "./waitForActiveEditorView";
+import type { SessionPayload } from "./sessionPersistence";
 
 function activeTextboxView(): EditorView {
   const textbox = screen.getByRole("textbox");
@@ -45,6 +46,7 @@ function expectActiveTextbox(value: string): void {
 const openDocumentMock = vi.fn();
 const saveDocumentMock = vi.fn();
 const saveTabSessionMock = vi.fn();
+const supersedeSessionDraftMock = vi.fn().mockResolvedValue(undefined);
 const proveTabSessionMock = vi.fn();
 const beginTabSessionMock = vi.fn();
 const endTabSessionMock = vi.fn();
@@ -126,6 +128,7 @@ vi.mock("./ipc", () => ({
   recreateMissingDocumentCapability: (path: string) => recreateCapabilityMock(path),
   recreateMissingDocument: (...args: unknown[]) => recreateMock(...args),
   saveTabSession: (...args: unknown[]) => saveTabSessionMock(...args),
+  supersedeSessionDraft: (...args: unknown[]) => supersedeSessionDraftMock(...args),
   proveTabSession: (...args: unknown[]) => proveTabSessionMock(...args),
   beginTabSession: (...args: unknown[]) => beginTabSessionMock(...args),
   endTabSession: (...args: unknown[]) => endTabSessionMock(...args),
@@ -2780,6 +2783,33 @@ describe("editor/TabbedEditor — untitled document adoption (D12, FR-ED-8, #137
     expect(prepareAdoptionMock.mock.calls[0][4]).toBe("4c7be32a-45f8-476f-a175-8fd48cab51d3");
   });
 
+  it("keeps a change made while the untitled identity checkpoint is still being written", async () => {
+    let releaseCheckpoint: (() => void) | undefined;
+    saveTabSessionMock.mockImplementation((_root: string, payload: { tabs: { docId?: string }[] }) => {
+      if (releaseCheckpoint || !payload.tabs.some((tab) => tab.docId)) {
+        return Promise.resolve(undefined);
+      }
+      return new Promise<void>((resolve) => { releaseCheckpoint = resolve; });
+    });
+    await openOverCapUntitledDocument();
+    await waitFor(() => expect(releaseCheckpoint).toBeTypeOf("function"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide message" }));
+    await act(async () => releaseCheckpoint!());
+
+    await waitFor(() =>
+      expect(saveTabSessionMock.mock.lastCall?.[1].tabs).toEqual([
+        expect.objectContaining({
+          docId: "4c7be32a-45f8-476f-a175-8fd48cab51d3",
+          lossNoticeCollapsed: true,
+        }),
+      ]),
+    );
+    expect(
+      screen.getByRole("button", { name: "Earlier unsaved work not preserved — show details" }),
+    ).toBeInTheDocument();
+  });
+
   it("restores 9c.2 from the explicit outcome and persists Hide message plus later edits", async () => {
     await openOverCapUntitledDocument();
     expect(
@@ -4849,5 +4879,229 @@ describe("a restored buffer that was over the session cap", () => {
 
     await waitFor(() => expect(onChangeOutcomes).toHaveBeenCalledWith(["change-1"], "accept"));
     expect(onDiskTextAdopted).toHaveBeenCalledWith("notes.md");
+  });
+});
+
+describe("editor/TabbedEditor — a session draft is never older than a save (#442)", () => {
+  /** Session commits and file writes, in the order they were asked for. */
+  let events: string[];
+  let sessionWrites: number;
+
+  beforeEach(() => {
+    events = [];
+    sessionWrites = 0;
+    openDocumentMock.mockReset().mockImplementation((_root: string, path: string) =>
+      Promise.resolve({ content: contentFor(path), revision: "blake3:x" }),
+    );
+    saveDocumentMock.mockReset().mockImplementation(
+      async (_root: string, _path: string, content: string) => {
+        events.push(`file:${content}`);
+        return "blake3:saved";
+      },
+    );
+    saveTabSessionMock.mockReset().mockImplementation(
+      async (root: string, payload: SessionPayload) => {
+        sessionWrites += 1;
+        events.push(`session:${root}:${payload.tabs[0]?.unsavedContent ?? "none"}`);
+        return { revision: `r${sessionWrites}`, session: payload, outcomes: [] };
+      },
+    );
+    setOpenTabsMock.mockReset().mockResolvedValue(undefined);
+    loadTabSessionMock.mockReset().mockResolvedValue({ tabs: [], activePath: null });
+    parseChangesMock.mockReset().mockResolvedValue([]);
+    supersedeSessionDraftMock.mockReset().mockImplementation(
+      async (root: string, path: string, written: string) => {
+        events.push(`superseded:${root}:${path}:${written}`);
+      },
+    );
+  });
+
+  const restoreDraft = (unsavedContent: string) =>
+    loadTabSessionMock.mockResolvedValueOnce({
+      tabs: [{ path: "a.md", unsavedContent, recoveredFrom: null }],
+      activePath: "a.md",
+    });
+
+  const pressSave = () =>
+    fireEvent.keyDown(activeTextboxView().contentDOM, { key: "s", ctrlKey: true });
+
+  const sessionBeforeTheFile = (root: string) =>
+    events
+      .slice(0, events.indexOf("file:newer text\n"))
+      .filter((event) => event.startsWith(`session:${root}:`))
+      .slice(-1)[0];
+
+  it("records the text being saved in the session before it writes the file", async () => {
+    restoreDraft("older draft\n");
+    render(<TabbedEditor request={request("/project", "a.md")} autosaveIntervalMs={60_000} />);
+    await waitForActiveEditorView();
+    replaceActiveTextbox("newer text\n");
+
+    pressSave();
+
+    await waitFor(() => expect(events).toContain("file:newer text\n"));
+    expect(sessionBeforeTheFile("/project")).toBe("session:/project:newer text\n");
+  });
+
+  /** A restored draft, typed over, whose session can no longer be written when it is saved. */
+  const failTheSessionThenSave = async (onError: (error: unknown) => void) => {
+    restoreDraft("older draft\n");
+    render(
+      <TabbedEditor
+        request={request("/project", "a.md")}
+        autosaveIntervalMs={60_000}
+        onError={onError}
+      />,
+    );
+    await waitForActiveEditorView();
+    await waitFor(() => expect(saveTabSessionMock).toHaveBeenCalled());
+    const failure = new Error("session disk full");
+    saveTabSessionMock.mockRejectedValue(failure);
+    replaceActiveTextbox("newer text\n");
+    pressSave();
+    return failure;
+  };
+
+  it("records the draft as superseded before writing the file when the session cannot be written, and reports why", async () => {
+    const onError = vi.fn();
+
+    const failure = await failTheSessionThenSave(onError);
+
+    await waitFor(() => expect(events).toContain("file:newer text\n"));
+    expect(events.indexOf("superseded:/project:a.md:newer text\n"))
+      .toBeGreaterThanOrEqual(0);
+    expect(events.indexOf("superseded:/project:a.md:newer text\n"))
+      .toBeLessThan(events.indexOf("file:newer text\n"));
+    expect(onError).toHaveBeenCalledWith(failure);
+  });
+
+  it("holds the file write back when an older draft can neither be replaced nor recorded as superseded", async () => {
+    const onError = vi.fn();
+    const unrecorded = new Error("app data unwritable");
+    supersedeSessionDraftMock.mockRejectedValue(unrecorded);
+
+    await failTheSessionThenSave(onError);
+
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(unrecorded));
+    expect(saveDocumentMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: /a\.md/ })).toHaveAttribute("data-dirty", "true");
+  });
+
+  it("records the outgoing project's live buffer before a project switch flushes it to the file", async () => {
+    restoreDraft("older draft\n");
+    const rendered = render(
+      <TabbedEditor request={request("/project", "a.md")} autosaveIntervalMs={60_000} />,
+    );
+    await waitForActiveEditorView();
+    replaceActiveTextbox("newer text\n");
+
+    rendered.rerender(
+      <TabbedEditor request={request("/other", "b.md")} autosaveIntervalMs={60_000} />,
+    );
+
+    await waitFor(() => expect(events).toContain("file:newer text\n"));
+    expect(sessionBeforeTheFile("/project")).toBe("session:/project:newer text\n");
+    // The flush itself is protected too, for text typed after the switch recorded the buffer.
+    const superseded = events.indexOf("superseded:/project:a.md:newer text\n");
+    expect(superseded).toBeGreaterThanOrEqual(0);
+    expect(superseded).toBeLessThan(events.indexOf("file:newer text\n"));
+  });
+
+  it("records text typed during a project switch's session write before it flushes the file", async () => {
+    restoreDraft("older draft\n");
+    const rendered = render(
+      <TabbedEditor request={request("/project", "a.md")} autosaveIntervalMs={60_000} />,
+    );
+    await waitForActiveEditorView();
+    replaceActiveTextbox("newer text\n");
+    let finishSessionWrite: (() => void) | undefined;
+    const write = saveTabSessionMock.getMockImplementation()!;
+    saveTabSessionMock.mockImplementation(async (root: string, payload: SessionPayload) => {
+      const receipt = await write(root, payload);
+      if (root === "/project" && payload.tabs[0]?.unsavedContent === "newer text\n") {
+        await new Promise<void>((resolve) => {
+          finishSessionWrite = resolve;
+        });
+      }
+      return receipt;
+    });
+
+    rendered.rerender(
+      <TabbedEditor request={request("/other", "b.md")} autosaveIntervalMs={60_000} />,
+    );
+    await waitFor(() => expect(finishSessionWrite).toBeTypeOf("function"));
+    replaceActiveTextbox("typed during the switch\n");
+    finishSessionWrite!();
+
+    await waitFor(() => expect(events).toContain("file:typed during the switch\n"));
+    const sessions = events
+      .slice(0, events.indexOf("file:typed during the switch\n"))
+      .filter((event) => event.startsWith("session:/project:"));
+    expect(sessions.slice(-1)[0]).toBe("session:/project:typed during the switch\n");
+  });
+
+  it("stays on the project, and writes no file, when a switch cannot protect an older draft", async () => {
+    restoreDraft("older draft\n");
+    const onError = vi.fn();
+    const tabbed = (root: string, path: string) => (
+      <TabbedEditor request={request(root, path)} autosaveIntervalMs={60_000} onError={onError} />
+    );
+    const rendered = render(tabbed("/project", "a.md"));
+    await waitForActiveEditorView();
+    await waitFor(() => expect(saveTabSessionMock).toHaveBeenCalled());
+    const unrecorded = new Error("app data unwritable");
+    saveTabSessionMock.mockRejectedValue(new Error("session disk full"));
+    supersedeSessionDraftMock.mockRejectedValue(unrecorded);
+    replaceActiveTextbox("newer text\n");
+
+    rendered.rerender(tabbed("/other", "b.md"));
+
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(unrecorded));
+    expect(saveDocumentMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("tab", { name: /b\.md/ })).toBeNull();
+    expectActiveTextbox("newer text\n");
+  });
+
+  it("carries a saved text, not the draft it superseded, into a later session write", async () => {
+    loadTabSessionMock.mockResolvedValueOnce({
+      tabs: [
+        { path: "a.md", unsavedContent: "older a\n", recoveredFrom: null },
+        { path: "b.md", unsavedContent: "older b\n", recoveredFrom: null },
+      ],
+      activePath: "a.md",
+    });
+    render(<TabbedEditor request={request("/project", "a.md")} autosaveIntervalMs={60_000} />);
+    await waitForActiveEditorView();
+    await waitFor(() => expect(saveTabSessionMock).toHaveBeenCalled());
+    const write = saveTabSessionMock.getMockImplementation()!;
+    saveTabSessionMock.mockRejectedValue(new Error("session disk full"));
+    replaceActiveTextbox("saved a\n");
+    pressSave();
+    await waitFor(() => expect(events).toContain("file:saved a\n"));
+
+    fireEvent.click(screen.getByRole("tab", { name: /b\.md/ }));
+    await waitForActiveEditorView();
+    replaceActiveTextbox("saved b\n");
+    // The session recovers only now, so its last commit still holds both restored drafts.
+    saveTabSessionMock.mockClear().mockImplementation(write);
+    pressSave();
+
+    await waitFor(() => expect(events).toContain("file:saved b\n"));
+    const written = saveTabSessionMock.mock.calls.map(
+      ([, payload]) => (payload as SessionPayload).tabs[0].unsavedContent,
+    );
+    expect(written).not.toEqual([]);
+    expect(written).not.toContain("older a\n");
+  });
+
+  it("restores a draft that matches its file as a saved tab", async () => {
+    restoreDraft(contentFor("a.md"));
+    render(<TabbedEditor request={request("/project", "a.md")} />);
+    await waitForActiveEditorView();
+
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /a\.md/ })).toHaveAttribute("data-dirty", "false"),
+    );
+    expectActiveTextbox(contentFor("a.md"));
   });
 });

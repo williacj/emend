@@ -9,12 +9,14 @@ pub mod docs_map;
 pub mod gitignore;
 pub mod import_v1;
 pub mod lock;
+pub mod log;
 pub mod project_identity;
 pub mod recent_projects;
 #[cfg(test)]
 pub mod schema;
 pub mod service;
 pub mod settings;
+pub mod superseded_drafts;
 pub mod tab_session;
 pub mod transcript;
 pub mod watch;

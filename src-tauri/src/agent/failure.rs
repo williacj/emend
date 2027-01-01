@@ -12,6 +12,7 @@
 //! message's `error` category.
 
 use crate::commands::path_confine::ConfineError;
+use crate::store::log::{ErrorValue, FailureCause};
 use crate::store::service::SidecarError;
 
 pub const NOT_INSTALLED: &str =
@@ -54,30 +55,55 @@ const SIGN_IN_OPENINGS: [&str; 7] = [
     "Please run /login · API Error: 401",
 ];
 
+/// A failed run: its card's words, and what the log records in their place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFailure {
+    pub message: String,
+    pub cause: FailureCause,
+    pub error: Option<ErrorValue>,
+}
+
+impl RunFailure {
+    pub fn new(cause: FailureCause, message: impl Into<String>) -> RunFailure {
+        RunFailure {
+            message: message.into(),
+            cause,
+            error: None,
+        }
+    }
+
+    pub fn with_error(mut self, error: ErrorValue) -> RunFailure {
+        self.error = Some(error);
+        self
+    }
+}
+
 /// The card's words for a turn the provider ended in error. `text` is the result's own text,
 /// `status` its `api_error_status`, and `category` the `error` of the turn's latest assistant
 /// message. An unrecognised cause is the provider's text alone.
-pub fn provider_failure(text: &str, status: Option<u64>, category: Option<&str>) -> String {
+pub fn provider_failure(text: &str, status: Option<u64>, category: Option<&str>) -> RunFailure {
     let opening = text.strip_prefix("API Error: ").unwrap_or(text);
     let opens_with = |openings: &[&str]| openings.iter().any(|o| opening.starts_with(o));
-    // A rejected API key is not the user's sign-in, though the provider calls it authentication.
-    if opening.starts_with("Invalid API key") {
-        text.to_string()
+    let (cause, message) = if opening.starts_with("Invalid API key") {
+        // A rejected API key is not the user's sign-in, though the provider calls it
+        // authentication.
+        (FailureCause::ProviderError, text.to_string())
     } else if opens_with(&TIMEOUT_OPENINGS) {
-        TIMEOUT.to_string()
+        (FailureCause::Timeout, TIMEOUT.to_string())
     } else if opens_with(&CONNECTION_OPENINGS) {
-        CONNECTION.to_string()
+        (FailureCause::Connection, CONNECTION.to_string())
     } else if opens_with(&LIMIT_OPENINGS) || status == Some(429) || category == Some("rate_limit") {
         // The provider's text names when the limit resets.
-        quoting(LIMIT, text)
+        (FailureCause::Limit, quoting(LIMIT, text))
     } else if opens_with(&SIGN_IN_OPENINGS)
         || status == Some(401)
         || category == Some("authentication_failed")
     {
-        SIGN_IN.to_string()
+        (FailureCause::SignIn, SIGN_IN.to_string())
     } else {
-        text.to_string()
-    }
+        (FailureCause::ProviderError, text.to_string())
+    };
+    RunFailure::new(cause, message)
 }
 
 /// Emend's sentence followed by someone else's text, when there is any.

@@ -83,6 +83,7 @@ One JSON object, whole-file-rewritten on every save (`store::atomic::write_json`
 | `schema_version` | integer | Format revision. Currently `1`. |
 | `tabs` | array of `TabSnapshot` | The open tab set, in tab-strip order. |
 | `active_path` | string \| `null` | The tab that was focused, or `null` if none was. |
+| `write_id` | string (optional) | A UUID minted for each write of the file, so no two writes share one. It identifies the write that a superseded-draft record is about ("A draft is never older than a save"). Absent in files written before this field existed; like the optional `TabSnapshot` fields, it leaves `schema_version` at `1`. |
 
 `TabSnapshot`:
 
@@ -155,6 +156,32 @@ checkpoint; a present ordinal survives unchanged. Unknown fields remain tolerate
 
 `doc_id` follows the same additive rule: it is optional and defaults to absent, so a version-1 file
 written before it existed still restores, keeping every tab and buffer. So do `unsaved_decisions` and `unsaved_attribution`.
+
+## A draft is never older than a save
+
+Before Emend writes a document's file, it puts the text being written into that tab's
+`unsaved_content`, where the tab holds a draft. So a process that ends before the session records the
+save restores text at least as new as the file. A restored draft equal to the file is shown as a
+saved tab.
+
+If that session write fails, Emend reports it and records, outside the session file, that the save
+supersedes the draft the file still holds. The record is
+`<app_local_data_dir>/tab-session-writers/<blake3(canonical root)>/superseded-drafts.json`, beside
+the writer lease: a JSON object holding `write_id`, the session file's `write_id` (`null` where the
+file has none), and `tabs`, an object keyed by tab `path` whose values list the TD-6 revision of
+each text a save then wrote, taken over LF line endings.
+`begin_tab_session` restores a tab from its file, as a saved tab, only when the session file still
+has the record's `write_id` and the document's file matches one of the tab's revisions. A file that
+another program has since changed matches none, so the draft is restored. Any later session write
+has a new `write_id`, so the record then applies to nothing, although it stays on disk: what that
+write holds is current, even where it repeats a superseded draft, and Emend carries the saved text
+into it in place of one. A missing or unreadable record supersedes nothing. If neither the session
+nor this record can be written, Emend does not write the document's file: the tab stays unsaved,
+and the failure is reported.
+
+A project switch first writes the outgoing project's unsaved buffers to its session, and stays on
+that project if one cannot be protected. A save flushed after the switch records its draft as
+superseded.
 
 ## The per-tab unsaved-content cap
 

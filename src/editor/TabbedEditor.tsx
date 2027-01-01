@@ -12,6 +12,7 @@ import {
   saveDocumentAs,
   saveTabSession,
   setOpenTabs,
+  supersedeSessionDraft,
   type SessionPayload,
   type TabSessionReceipt,
 } from "./ipc";
@@ -678,6 +679,12 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
   // ref is also the drain point used before a project switch releases that lane.
   const sessionSaveRef = useRef(Promise.resolve());
   const lastPersistedSession = useRef<SessionPayload | null>(null);
+  // Whether the latest session write of this session succeeded. Until one has, the session file may
+  // hold a draft that `lastPersistedSession` does not show.
+  const sessionWriteSucceeded = useRef(false);
+  // Drafts in `lastPersistedSession` that a save superseded without replacing them, keyed by tab
+  // path: what a write built on that session carries instead.
+  const supersededDrafts = useRef(new Map<string, Partial<SessionPayload["tabs"][number]>>());
   const stagedDecisions = useRef(new Map<string, StagedDecision>());
   // What each tab's buffer has decided, against what it had decided when it last matched disk, so
   // that throwing the buffer away can take the difference back. The unsaved part rides in the tab
@@ -819,7 +826,15 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     const save = () => policy === undefined
       ? saveTabSession(projectRoot, payload)
       : saveTabSession(projectRoot, payload, policy);
-    return recoveryAttempt ? recoveryAttempt.sessionGate.save(payload, save) : save();
+    const receipt = recoveryAttempt ? recoveryAttempt.sessionGate.save(payload, save) : save();
+    void Promise.resolve(receipt).then(
+      () => {
+        sessionWriteSucceeded.current = true;
+        supersededDrafts.current.clear();
+      },
+      () => { sessionWriteSucceeded.current = false; },
+    );
+    return receipt;
   };
   const enqueueSessionSave = (projectRoot: string, payload: SessionPayload): Promise<void> => {
     if (pendingSessionRestoreRequest.current !== null) return Promise.resolve();
@@ -828,6 +843,70 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
         if (receipt?.session) lastPersistedSession.current = receipt.session;
       })
       .catch((error: unknown) => onError?.(error));
+  };
+  /**
+   * Puts the text about to be written into `path`'s session draft, ahead of the write. The session
+   * otherwise records a draft only when the tab set changes, so a process that ended between a save
+   * and the next session write would restore the older draft over the saved file.
+   *
+   * Only this tab's entry changes, on top of the last committed session: a save can be flushed while
+   * the editors are being torn down, when the other buffers can no longer be read. A tab with no
+   * draft needs nothing, since it restores from its file.
+   *
+   * A session write that fails is reported, and the backend records instead that this write
+   * supersedes the session's draft, so the save goes ahead. So does a save flushed after a project
+   * switch, whose session is no longer this one's to write. Resolves `false`, to hold the write
+   * back, only when neither could be recorded.
+   */
+  const recordDraftBeforeWrite = (
+    projectRoot: string,
+    path: string,
+    content: string,
+    written: string,
+  ): Promise<boolean> => {
+    const live = editorHandles.current.get(path)?.getContent();
+    // Text typed since this write was asked for is newer still, and stays.
+    const unsavedContent = live === undefined || live === content ? written : live;
+    const attribution = live === undefined ? undefined : unsavedAttributionOf(path);
+    const draft = {
+      unsavedContent,
+      ...(attribution ? { unsavedAttribution: attribution } : {}),
+    };
+    return queueSessionOperation(async () => {
+      // Read here rather than at the call: a project switch may have committed while this waited.
+      if (projectRoot === rootRef.current) {
+        const committed = lastPersistedSession.current;
+        const held = committed?.tabs.find((tab) => tab.path === path);
+        if (held?.unsavedContent === unsavedContent) {
+          supersededDrafts.current.delete(path);
+          return true;
+        }
+        if (committed && held && held.unsavedContent !== null) {
+          try {
+            const receipt = await saveRecoverySession(projectRoot, {
+              ...committed,
+              tabs: committed.tabs.map((tab) => tab === held
+                ? { ...tab, ...draft }
+                : { ...tab, ...supersededDrafts.current.get(tab.path) }),
+            });
+            if (receipt?.session) lastPersistedSession.current = receipt.session;
+            return true;
+          } catch (error: unknown) {
+            onError?.(error);
+          }
+        } else if (sessionWriteSucceeded.current) {
+          return true;
+        }
+        await supersedeSessionDraft(projectRoot, path, written);
+        supersededDrafts.current.set(path, draft);
+        return true;
+      }
+      await supersedeSessionDraft(projectRoot, path, written);
+      return true;
+    }).catch((error: unknown) => {
+      onError?.(error);
+      return false;
+    });
   };
   const ensureUntitledIdentity = (tab: TabRecord): Promise<string> => {
     const current = tabsRef.current.tabs.find((candidate) => candidate.path === tab.path);
@@ -846,10 +925,13 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           const payload = sessionPayloadOf(next);
           const receipt = await saveRecoverySession(projectRoot, payload);
           if (receipt?.session) lastPersistedSession.current = receipt.session;
-          tabsRef.current = next;
-          setTabs(next);
+          // The tabs may have changed while that was written, so the id joins them as they are now.
+          if (rootRef.current === projectRoot) {
+            tabsRef.current = setUntitledDocId(tabsRef.current, tab.path, docId);
+            setTabs((current) => setUntitledDocId(current, tab.path, docId));
+          }
         }
-        return next.tabs.find((candidate) => candidate.path === tab.path)?.docId ?? docId;
+        return docId;
       }))
       .finally(() => untitledIdentityInFlight.current.delete(tab.path));
     untitledIdentityInFlight.current.set(tab.path, operation);
@@ -1243,9 +1325,27 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           // authority boundary through an optimistically changed `rootRef`.
           await sessionSaveRef.current.catch(() => undefined);
           const session = await beginRecoverySession(request.root);
-          // The outgoing save and authority acquisition are asynchronous. A native close can latch
-          // finalization while either is pending, so recheck at the commit boundary as well as at
-          // effect entry; the immutable close payload must remain the only state that can win.
+          // The switch unmounts the outgoing editors, and each flushes its pending save. Their
+          // unsaved buffers go into the outgoing session first, until a pass finds nothing typed
+          // since. Where one cannot be protected, the switch is abandoned and the buffers stay.
+          const recorded = new Map<string, string>();
+          while (previousRoot) {
+            const unrecorded = tabsRef.current.tabs
+              .filter((tab) => tab.dirty)
+              .map((tab) => ({ path: tab.path, content: liveContentOf(tab.path) }))
+              .filter(({ path, content }) => recorded.get(path) !== content);
+            if (unrecorded.length === 0) break;
+            for (const { path, content } of unrecorded) {
+              if (!await recordDraftBeforeWrite(previousRoot, path, content, content)) {
+                await endRecoverySession(request.root);
+                return;
+              }
+              recorded.set(path, content);
+            }
+          }
+          // The waits above are asynchronous. A native close can latch finalization during one, so
+          // recheck at the commit boundary as well as at effect entry; the immutable close payload
+          // must remain the only state that can win.
           if (!mountedRef.current || sessionFinalizingRef.current) {
             await endRecoverySession(request.root);
             return;
@@ -1264,6 +1364,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
           setRoot(request.root);
           rootRef.current = request.root;
           lastPersistedSession.current = session;
+          sessionWriteSucceeded.current = false;
+          supersededDrafts.current.clear();
           stagedDecisions.current.clear();
           setSessionFailure(null);
           setSessionFinalizing(false);
@@ -1869,6 +1971,13 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     const projectRoot = rootRef.current;
     const tab = tabsRef.current.tabs.find((candidate) => candidate.path === path);
     if (!projectRoot || !tab?.surfaceIdentity) return false;
+    const recorded = await recordDraftBeforeWrite(
+      projectRoot,
+      path,
+      content,
+      normalizeLineEndings ? normalizeContentLineEndings(content) : content,
+    );
+    if (!recorded) return false;
     try {
       return await saveDocument(
         projectRoot,
@@ -1927,6 +2036,13 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
       onError?.({ kind: "InvalidPath", message: "That file is already open in another tab." });
       return false;
     }
+    const recorded = await recordDraftBeforeWrite(
+      projectRoot,
+      path,
+      content,
+      normalizeLineEndings ? normalizeContentLineEndings(content) : content,
+    );
+    if (!recorded) return false;
     try {
       const revision = await saveDocumentAs(
         projectRoot,
@@ -2330,6 +2446,8 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
                 pickSaveAsPath={pickSaveAsPath}
                 missing={missingPaths.has(tab.path)}
                 onSavedAs={(destination) => handleSavedAs(tab.path, destination)}
+                onBeforeWrite={(content, written) =>
+                  recordDraftBeforeWrite(root, tab.path, content, written)}
                 onMissingResolved={() => handleMissingResolved(tab.path)}
                 onRequestClose={() => handleRequestClose(tab.path)}
                 onExternalChangeSaveBlocked={() => {
