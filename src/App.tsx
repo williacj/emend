@@ -1502,10 +1502,44 @@ function AuthorWorkspace({
     return <div className="app-shell" aria-busy="true" />;
   }
 
+  // One Settings trigger and dialog, used with a project open and on the welcome screen.
+  const settingsTrigger = (
+    <button
+      ref={settingsTriggerRef}
+      type="button"
+      className="app-header__settings"
+      data-platform={platform}
+      onClick={(event) => {
+        settingsReturnFocusRef.current = event.currentTarget;
+        setSettingsEntry("general");
+        setSettingsOpen(true);
+      }}
+    >
+      Settings
+    </button>
+  );
+  const settingsDialog = settingsOpen && (
+    <SettingsDialog
+      platform={platform}
+      themeMode={mode}
+      onThemeModeChange={setMode}
+      returnFocusTo={settingsReturnFocusRef}
+      initialSection={settingsEntry}
+      onClose={() => {
+        const target = settingsReturnFocusRef.current;
+        if (!canRestoreSettingsFocus(target)) {
+          settingsReturnFocusRef.current = settingsTriggerRef.current;
+        }
+        setSettingsOpen(false);
+      }}
+    />
+  );
+
   if (project === null) {
     return (
       <div className="app-shell app-shell--welcome">
-        <WindowChrome platform={platform} title="Emend" />
+        <WindowChrome platform={platform} title="Emend" actions={settingsTrigger} />
+        {settingsDialog}
         {statusRegion}
         <WelcomeScreen
           onOpenFolder={handleOpenFolder}
@@ -1540,36 +1574,10 @@ function AuthorWorkspace({
               surface="title-bar"
             />
           )}
-          <button
-            ref={settingsTriggerRef}
-            type="button"
-            className="app-header__settings"
-            data-platform={platform}
-            onClick={(event) => {
-              settingsReturnFocusRef.current = event.currentTarget;
-              setSettingsEntry("general");
-              setSettingsOpen(true);
-            }}
-          >
-            Settings
-          </button>
+          {settingsTrigger}
         </>}
       />
-      {settingsOpen && (
-        <SettingsDialog
-          themeMode={mode}
-          onThemeModeChange={setMode}
-          returnFocusTo={settingsReturnFocusRef}
-          initialSection={settingsEntry}
-          onClose={() => {
-            const target = settingsReturnFocusRef.current;
-            if (!canRestoreSettingsFocus(target)) {
-              settingsReturnFocusRef.current = settingsTriggerRef.current;
-            }
-            setSettingsOpen(false);
-          }}
-        />
-      )}
+      {settingsDialog}
       {statusRegion}
       {/*
        * P2b-6b, ux-design §4 "Workshop mode" + J2 Phase A/B: `.editor-region` and `TimelinePanel`

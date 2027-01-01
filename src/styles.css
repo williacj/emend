@@ -1039,12 +1039,25 @@ body {
 .settings-dialog[data-platform="mac"] .voice-settings__device-control select[aria-invalid="true"] {
   box-shadow: 0 0 0 1px #dcc4bf;
 }
-.settings-dialog .voice-settings__device-issue[role="status"] {
+.settings-dialog .voice-settings__device-issue[role="status"],
+.settings-dialog .log-files__message {
   margin: 5px 0 0;
   color: var(--color-settings-secondary);
   font-size: 12.5px;
 }
-.settings-dialog .voice-settings__device-issue--reject[role="status"] { color: #a33a2e; }
+.settings-dialog .voice-settings__device-issue--reject[role="status"],
+.settings-dialog .log-files__message--failed { color: #a33a2e; }
+
+.log-files { margin-top: 18px; }
+.log-files__button { flex: none; }
+.log-files__sentence { flex: 1 1 200px; min-width: 0; }
+.log-files__message span { display: block; }
+.log-files__path,
+.log-files__detail {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
 :root[data-theme="dark"] .voice-settings__switch:checked {
   border-color: var(--color-settings-focus);
   background: var(--color-settings-focus);
@@ -1056,7 +1069,8 @@ body {
 :root[data-theme="dark"] .settings-dialog[data-platform="mac"] .voice-settings__device-control select[aria-invalid="true"] {
   box-shadow: 0 0 0 1px #f87171;
 }
-:root[data-theme="dark"] .settings-dialog .voice-settings__device-issue--reject[role="status"] { color: #f87171; }
+:root[data-theme="dark"] .settings-dialog .voice-settings__device-issue--reject[role="status"],
+:root[data-theme="dark"] .settings-dialog .log-files__message--failed { color: #f87171; }
 
 .settings-dialog__voice .settings-dialog__row {
   margin-top: 14px;
