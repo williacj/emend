@@ -14,6 +14,7 @@ use textops::{Anchor, Document, ReAnchor};
 use crate::agent::failure;
 use crate::agent::run_queue::{new_run_id, RunQueue, RunRequest, StartRunResult};
 use crate::store::comments::{self, CommentEvent, EventKind, LinkedChangeDecision};
+use crate::store::import_v1;
 use crate::store::project_identity;
 use crate::store::service::{SidecarError, SidecarStore};
 
@@ -295,6 +296,13 @@ fn resolve_thread(thread: comments::Thread, doc: &Document) -> ThreadWire {
     let (anchor, orphaned) = match thread.anchor {
         None => (None, false),
         Some(anchor) if anchor.base_revision == doc.revision() => (Some(anchor), false),
+        // D22: a version 1 comment the import could not place is placed by its quote alone.
+        Some(anchor) if import_v1::is_unplaced(&anchor) => {
+            match import_v1::place_unique_quote(doc, &anchor.text_snapshot) {
+                Some(placed) => (Some(placed), false),
+                None => (Some(anchor), true),
+            }
+        }
         Some(anchor) => match anchor
             .map_line_endings(doc)
             .map(ReAnchor::Anchored)

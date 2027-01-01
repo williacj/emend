@@ -306,12 +306,30 @@ pub fn restore_ignore_rule(root: &Path) -> io::Result<()> {
     )
 }
 
+/// The session file as written: the session, and an id that no two writes share, so that a record
+/// about one write (`store::superseded_drafts`) never applies to another that holds equal text.
+#[derive(Serialize)]
+struct Written<'a> {
+    #[serde(flatten)]
+    session: &'a Session,
+    write_id: String,
+}
+
+#[derive(Deserialize)]
+struct WriteStamp {
+    write_id: Option<String>,
+}
+
 /// Persists `session` for the project at `root`, atomically (write-then-rename — a crash mid-write
 /// leaves the previous, still-valid session in place, never a torn one), and ensures the runtime
 /// file is gitignored (TD-12 precedent, see module docs).
 pub fn save(root: &Path, session: &Session) -> io::Result<()> {
     restore_ignore_rule(root)?;
-    atomic::write_json(&session_path(root), session)
+    let written = Written {
+        session,
+        write_id: uuid::Uuid::new_v4().to_string(),
+    };
+    atomic::write_json(&session_path(root), &written)
 }
 
 /// Loads the persisted session for `root`. A project that has never had a session saved (or whose
@@ -321,9 +339,19 @@ pub fn save(root: &Path, session: &Session) -> io::Result<()> {
 /// module docs' "fail-soft restore" (CJ ruling, #143): reading this file has exactly two
 /// acceptable outcomes, the session it names or "no session to restore," never a crash.
 pub fn load(root: &Path) -> io::Result<Session> {
+    load_with_write_id(root).map(|(session, _)| session)
+}
+
+/// `load`, with the `write_id` of the same read: `None` for a file written without one.
+pub fn load_with_write_id(root: &Path) -> io::Result<(Session, Option<String>)> {
     match fs::read_to_string(session_path(root)) {
-        Ok(content) => Ok(parse_or_fresh(&content)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Session::default()),
+        Ok(content) => {
+            let write_id = serde_json::from_str::<WriteStamp>(&content)
+                .ok()
+                .and_then(|stamp| stamp.write_id);
+            Ok((parse_or_fresh(&content), write_id))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Session::default(), None)),
         Err(e) => Err(e),
     }
 }

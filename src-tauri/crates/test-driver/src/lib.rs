@@ -48,8 +48,8 @@ use emend_lib::commands::settings::{get_settings_on, patch_settings_on, SETTINGS
 use emend_lib::commands::skills::discover_grounding_payload;
 use emend_lib::commands::tabs::{
     begin_tab_session_on, end_tab_session_on, load_tab_session, prove_tab_session_on,
-    save_tab_session_on, set_open_tabs_on, SessionPayload, SessionSavePolicy,
-    TabSessionCoordinator,
+    save_tab_session_on, set_open_tabs_on, supersede_session_draft_on, SessionPayload,
+    SessionSavePolicy, TabSessionCoordinator,
 };
 use emend_lib::commands::transcript::CommandError as TranscriptCommandError;
 use emend_lib::instances::{Clock, ProjectRouteOutcome, RouteFailure, SystemClock};
@@ -181,6 +181,13 @@ struct EndTabSessionArgs {
     root: String,
     writer_id: String,
     attachment_id: String,
+}
+
+#[derive(Deserialize)]
+struct SupersedeSessionDraftArgs {
+    root: String,
+    path: String,
+    written: String,
 }
 
 #[derive(Deserialize)]
@@ -2229,6 +2236,9 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         }),
         "/end_tab_session" => run(body, |a: EndTabSessionArgs| {
             end_tab_session_on(tab_sessions, a.root, a.writer_id, a.attachment_id)
+        }),
+        "/supersede_session_draft" => run(body, |a: SupersedeSessionDraftArgs| {
+            supersede_session_draft_on(tab_sessions, a.root, a.path, a.written)
         }),
         "/prepare_adoption" => run(body, |a: PrepareAdoptionArgs| {
             prepare_adoption_on(
