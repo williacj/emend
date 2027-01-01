@@ -6,6 +6,12 @@ ABOUTME: Companion to docs/functional-spec.md (decisions cited as D#/FR-#). Buil
 **Status:** Complete (2026-07-05). All 8 journeys interviewed with CJ; fresh-eyes review findings incorporated. **UXR-Q5** (§5) ratified by CJ 2026-07-22 (DH-7). **J2 project rail** (#698) ratified by CJ 2026-07-30 (DH-7) — the entire document is ratified.
 **Fidelity:** deliberately lo-fi — ASCII wireframes, annotated. Pixel design now exists and lives in `docs/design/` (see below); this document does not duplicate it.
 
+**Amendment — code, task boxes, tables, images and links in the formatted view, 2026-12-31 (williacj/emend#355; the owner's acceptance of 2026-12-26 on williacj/emend#321, questions 5, 6, 7, 8 and 17):** FR-ED-1 asks for these to be formatted, and until now this document did not say how they behave. §2 gains *Code, task boxes, tables, images and links in the formatted view*, which holds the behaviour and names the parts that still need a drawing. This entry amends one other passage:
+
+- **§2's *Markup reveal preference*.** A table is an exception to it. In Display: All and Display: Simple, a table shows its pipe text while the cursor is in it, whether the preference is on or off (question 7).
+
+The rules for images and links are for an author's project. In reviewer mode, which images are shown and what opening a link does are open. **UXR-Q37** carries both, and what else this leaves for the owner. Generated `docs/design/` is unchanged. Traces FR-ED-1, FR-ED-4, FR-ED-9, TD-2, TD-9, Principles 2, 4 and 7, and J6.
+
 **Amendment — how a user renames and deletes a document, 2026-12-31 (williacj/emend#353; the owner's acceptance of 2026-12-26 on williacj/emend#321, questions 3 and 4; the owner's choice of 2026-12-26 on williacj/emend#365, recorded as TD-33; [the owner's answers of 2026-12-31](https://github.com/williacj/emend/issues/353#issuecomment-8256297207) to design questions 20-3, on names, and 20-4, on unsaved text):** until now this document said what a successful or failed rename looks like, and never where a user starts one. It said almost nothing about deleting. Both now start from the document's row in the project rail. This entry amends each of these passages:
 
 - **J2.** It gains *Rename and delete a document from the rail*, which holds the behaviour: the row menu, F2, the name typed in place, the names Emend refuses, the delete question and its words, the move to the system's bin, and what Emend says when it refuses or fails. J2's sentence on a failed rename stands. A refused name is stated at the field, because nothing was attempted.
@@ -745,9 +751,62 @@ The two view axes keep their existing ownership and precedence:
 | **Markdown** | Raw Markdown and CriticMarkup are visible and editable | Raw Markdown and CriticMarkup are visible and editable; the setting has no effect |
 | **Reviewer mode** | Fully rich, as TD-2 requires | Fully rich; the setting has no effect |
 
+**A table is the exception (amended 2026-12-31, williacj/emend#355).** Whether its pipe text shows follows the cursor and the display mode, never this setting (*Code, task boxes, tables, images and links in the formatted view*, below).
+
 Changing the setting is a **view operation only** (P1). It never edits the Markdown string, marks a document dirty, saves, or enters the document's undo history, and applying it to an open pane does not move the caret, selection, scroll position, or focus (Principle 2). It controls delimiter reveal only: whether tracked-change content and redline styling appear remains the four-mode projection's job (FR-ED-4, J1). Display mode remains a separate window-scoped, unpersisted axis (UXR-Q7.2; J12); switching it may suppress reveal but never changes the durable preference.
 
 **The Markdown segment is the fallback, and it is sufficient to ship independently.** With reveal off, `Rich text | Markdown` is the one-click route to see and directly edit structural Markdown and CriticMarkup delimiters; switching back to Rich text hides them again. #2388's format group reduces how often an author needs that route, but this preference does not depend on it and does not change the format group's scope.
+
+### Code, task boxes, tables, images and links in the formatted view (FR-ED-1, FR-ED-4, TD-2; williacj/emend#355) — **questions 5 to 8 and 17 of williacj/emend#321 accepted by the owner 2026-12-26; the detail proposed 2026-12-31**
+
+The **formatted view** is the `Rich text` segment. The `Markdown` segment shows all of these as their source. Appearance is `docs/design/` `17a`–`17f` and `specs/formatted-view.md`.
+
+Drawing any of these is a view operation. Only ticking a task box edits the file (P1). Except for a table, *Markup reveal preference* above decides when their Markdown shows at the cursor.
+
+**Code.** The formatted view hides the backticks around inline code and the fences around a code block. By default they stay hidden while the cursor is in the code.
+
+**Task boxes.** The formatted view draws a task item's `[ ]` or `[x]` as a checkbox, unticked or ticked.
+
+- **Click.** Clicking the checkbox changes `[ ]` to `[x]`, or `[x]` to `[ ]`, in the file as one undoable edit. It changes nothing else in the document and does not move the cursor. A click on the item's text places the cursor.
+- **Keyboard.** Each checkbox is in the Tab order. `Space` ticks or unticks the focused checkbox, as the same edit, and focus stays on it. Assistive technology reads it as a checkbox named by the item's text.
+- **Where text cannot be typed.** A checkbox cannot be ticked in Display: None or Display: Original, or in reviewer mode (J6). It still shows whether the item is ticked, ignores clicks and leaves the Tab order. In Display: All and Display: Simple it can be ticked.
+
+**Tables.** The formatted view draws a table as a table. While the cursor is in the table, the whole table shows as its pipe text, and the user edits that text (TD-2). It is drawn again when the cursor leaves. A click on a drawn table places the cursor in it. Where text cannot be typed (Display: None, Display: Original and reviewer mode) there is nothing to edit, so the table stays drawn wherever the cursor is.
+
+**Images.** This rule is for an author's project; reviewer mode is below. The formatted view shows an image only when its file is inside the project. Every other case shows a placeholder in the image's place, with the image's alternative text where it has any:
+
+| The image | What the formatted view shows |
+|---|---|
+| Its file is inside the project and can be read | The image. Its alternative text is its accessible name |
+| It is on the web | The placeholder says that the image is on the web and was not loaded, and gives its address and its alternative text. Emend never loads it, and offers no control that does (TD-9) |
+| Its file is missing, or is outside the project | The placeholder says that the image was not found, and gives its path and its alternative text. Emend reads no image data from a file outside the project (TD-35) |
+| Its file is there but cannot be read as an image, or is larger than TD-35's limit | The placeholder says that Emend can't show the image, and gives its path and its alternative text |
+| Its address is of any other kind, such as `data:` | The same placeholder as for an image that cannot be read, with the address in place of the path |
+
+The accepted words for the web, missing and unreadable cases are in `specs/formatted-view.md`, *Images*.
+
+**Links.** This rule too is for an author's project. `Ctrl+click` on Windows, and `Cmd+click` on macOS, opens a link. A plain click places the cursor in the link's text and opens nothing. Opening a link edits nothing, so it works in all four display modes. What opens depends on the address:
+
+| The link's address | What happens |
+|---|---|
+| A web address, `http` or `https` | It opens in the user's browser, never inside Emend |
+| A document in the project (FR-ED-9) | It opens in a tab. If the document already has a tab, that tab becomes the active one |
+| A project document that does not exist | No tab opens and no file is created. Emend says `Emend couldn’t find <path> in this project.` |
+| Something in the project that is not a document | Emend refuses and gives the reason, as FR-ED-9 requires |
+| A file outside the project | Nothing opens. Emend says `That file is outside the open project. Open its folder as a project to edit it in Emend.`, the words `File > Open…` uses (§4) |
+| Any other address, such as `mailto:` or `file:`, or only a heading (`#…`) | Nothing opens, and Emend passes the address to no other app. Emend says `Emend opens only web links and documents in this project.` |
+
+A `file:` address gets the last row even where it names a project document. A link to a project document that also names a heading opens the document, and does not go to the heading. Emend states each refusal in §4's status region, under that region's rules, and leaves the document, cursor and focus as they were. If the browser cannot be opened, the region uses §4's sentence for other failures.
+
+**Relative addresses** of images and links start from the folder that holds the document. An untitled document has no folder. Its links start from the project root, where the first ask saves it (D40). Its images with a relative address show as not found until the document is saved, because TD-35 finds an image only from a saved document's path. *Inside the project* is judged by where the file really is, so a shortcut inside the project to a file elsewhere counts as outside.
+
+**Reviewer mode (J6)** draws code, task boxes and tables as above. A reviewer has a review set and no project, so the rules above settle neither images nor links there. Which images a reviewer sees, and what stands in place of the others, is open (UXR-Q37.5), and so is what opening a link does (UXR-Q37.1). An image on the web is not loaded there either (TD-9).
+
+**What still needs a drawing.** Refresh (36) draws the rest. These parts need one from the owner's design project:
+
+- **The words of two placeholders.** `17e`'s words for an unreadable image say that it `isn't an image Emend can read`. That is not exact for an image larger than TD-35's limit, or for an address of any other kind. Until they are drawn, both show `17e`'s words.
+- **The explanation on a checkbox that cannot be ticked in Display: None and in reviewer mode.** `17c` draws it for Display: Original only.
+- **The status region's lines for a link that did not open.** No drawing shows the region with one.
 
 ### Untitled document surface states (J12; D12, FR-ED-8; #1804)
 
@@ -2515,5 +2574,11 @@ This paragraph scopes **submit** only. Whether the document→timeline deep-link
      - the failed move's two fixed reasons, the longer of which may not fit the line `20f` draws.
   2. **A restored file Emend does not recognize, whose document had comments or changes but no conversation.** The relink route needs a conversation, so this user has no way to get the comments back (`docs/tech-design.md` §3.2d (4)). Whether they get one is the owner's to rule. Non-blocking.
   3. **Renaming a document in a live review.** J2 allows it while no run is active, and says nothing about what its reviewers see. Non-blocking.
+- [ ] **UXR-Q37 — the formatted view: what §2's *Code, task boxes, tables, images and links in the formatted view* leaves for the owner (raised 2026-12-31 by williacj/emend#355, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble).
+  1. **Links in reviewer mode.** A reviewer has a review set and no project (J6), so §2's rows for project documents do not fit. Recommendation: a web link opens in the browser, a link to a document in the review set switches to it as the doc-set dropdown does, and any other link is refused in review terms that name no path. Blocking for opening links in reviewer mode, and for nothing else here.
+  2. **Opening a link from the keyboard.** `docs/design/` `17f` proposes `Ctrl+Enter` / `Cmd+Return` while the cursor is in a link, and *Open Link* in the editor's context menu (`specs/open-conflicts.md`, 17-4). J1's `Review 1-by-1` already uses the same keys to accept a change, so a ruling needs to say which wins when the change is inside a link. Until the owner rules, a link opens by pointer only. Blocking for the keyboard route, and for nothing else here.
+  3. **Ticking a task box with tracking on.** `specs/formatted-view.md` says that a tick is then a tracked change. This document has no rule for tracking the author's own edits: only J1's wireframe shows `Track: ON`. Until the owner rules, a tick is the plain edit §2 states. Non-blocking.
+  4. **Going to a heading.** Whether a link that names a heading goes to it, in the same document or in another. Until the owner rules, §2's rule holds. Non-blocking.
+  5. **Images in reviewer mode.** §2 shows an image when its file is inside the project, and a reviewer has a review set and no project (J6). Nothing recorded says which image files a reviewer may see, or what they see in place of one they may not. §2 settles only that an image on the web is not loaded. Blocking for images in reviewer mode, and for nothing else here.
 - [x] **Visual design layer (`docs/design/`) ratified by CJ 2026-08-04 (DH-7):** the pixel layer becomes a fifth peer constitution document, binding on appearance as this one is binding on behavior; conflicts and ambiguities between any two constitution documents escalate to the owner rather than being resolved by the reader. See the header note for the split of authority, the no-hand-edit rule, and the treatment of `specs/state.md` "Known gaps."
 - [x] **FR-ED-1 editor-view control:** replace the one-label pressed/unpressed `Source` toggle with an always-readable `Rich text | Markdown` segmented control; the adjacent `Display:` selector remains a separate axis. A dropdown was rejected because a binary switch should take one click and placing two dropdowns together would blur their distinct meanings. (CJ sign-off, 2026-07-31 — #1020; amends §4 Author mode.) **Placement superseded 2026-08-05 (UXR-Q7.2):** `Display:` moves to the status bar under §4 "Toolbar row budget." The two remain separate axes — that was this amendment's substance and it stands — but they are no longer adjacent, so the "two dropdowns together" reasoning no longer applies to their arrangement.
