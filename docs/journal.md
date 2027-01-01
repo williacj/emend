@@ -919,6 +919,8 @@ Vary the lines too, not only the patterns: a comparison over whole generated fil
 
 **Not covered.** A directory cannot be held this way. One `rmdir` was seen waiting at `__lock_buffer` under load, for well under a second. Opening the files can stall too: once, under heavier load, a removal passed its limit with 0 attempts made.
 
+**A late removal could pass.** The limit was only the timer's callback. With the event loop busy, a removal finished at 5,340 ms before the callback ran and was reported as success, with no evidence. The fixture now also checks the clock once the removal settles.
+
 **Comparing with and without the fix.** Load the disk from a process that does not import the fixture. The repro script does, so switching the hold off also slows its writing, and the side without the fix runs under less load.
 
 **Other browser-suite timeouts (#464).** A disk stalled by other work also times out steps that are not folder removal. In one such run the driver's trace showed no POST unanswered or over 2 s, although `close_project` was reported as not responding. Do not read that message as a slow backend without the trace.

@@ -632,6 +632,54 @@ test("the removal repro reports a removal that failed inside its limit as anothe
   }
 });
 
+// A busy event loop runs the limit's timer late, so a removal past its limit can settle before the
+// timer does (#443). The real removal is made, and the loop is then held past the limit before its
+// result is handed on, by `settle`.
+async function assertLateRemovalFails(t, { settle = () => {}, lastError, afterwards }) {
+  const project = createFixtureProject("# fixture\n");
+  const rm = fsPromises.rm;
+  const watch = t.mock.method(fsPromises, "rm", async (target, options) => {
+    await rm(target, options);
+    if (target !== project.root) return;
+    holdLoop(100);
+    settle();
+  });
+  syncBuiltinESMExports();
+  try {
+    const error = await cleanupFailure(project, fakePage(), {
+      budgets: { removeDirectory: 25, stallEvidence: 30_000 },
+    });
+
+    assert.ok(error, "a removal past its 25ms limit fails the teardown");
+    assert.match(error.message, /failed at directory removal .*did not settle within 25ms/);
+    assert.ok(
+      error.message.endsWith(`last error ${lastError}; remaining entries: (none)`),
+      error.message,
+    );
+    assert.ok(evidence(project.root, "failure").includes("did not settle within 25ms"));
+    assert.match(evidence(project.root, PROBE), /^took \d+ms$/);
+    const took = afterwards.exec(evidence(project.root, AFTERWARDS));
+    assert.ok(took && Number(took[1]) >= 100, evidence(project.root, AFTERWARDS));
+    assert.match(evidence(project.root, LOOP_DELAY), /^\d+ms over \d+ms$/);
+  } finally {
+    watch.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(project.root, { recursive: true, force: true });
+  }
+}
+
+test("a removal that succeeds past its limit before the timer runs still fails with its evidence", (t) =>
+  assertLateRemovalFails(t, { lastError: "none", afterwards: /^finished (\d+)ms after it started/ }));
+
+test("a removal that fails past its limit before the timer runs still fails with its evidence", (t) =>
+  assertLateRemovalFails(t, {
+    settle: () => {
+      throw Object.assign(new Error("injected after the removal"), { code: "EIO" });
+    },
+    lastError: "EIO",
+    afterwards: /^failed with EIO (\d+)ms after it started/,
+  }));
+
 // The app reports and compares canonical paths. A fixture root left as tmpdir() gave it differs on
 // hosted Windows (an 8.3 RUNNER~1 short name) and on macOS (/var -> /private/var), and J7's literal
 // command grammar refuses the short name's "~" (#54).
