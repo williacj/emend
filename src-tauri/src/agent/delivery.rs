@@ -59,6 +59,8 @@ pub struct DeliveryNotice {
     pub doc: String,
     /// The delivery's change-set id (`cs-…`), linking the card to every change's attribution record.
     pub change_set_id: String,
+    /// The run that delivered, where known. `Address all`'s card gathers its run's deliveries by it.
+    pub run_id: Option<String>,
     /// The revision the document now carries (TD-6), i.e. the hash of [`content`](Self::content).
     pub revision: String,
     /// The delivered document text, CriticMarkup and all — the whole rebased, TD-11-validated
@@ -124,6 +126,8 @@ pub enum LandedWork {
     Reply {
         doc: Option<String>,
         thread_id: String,
+        /// A reply-only defense (FR-CMT-4).
+        defense: bool,
     },
     /// A file `create_document` wrote.
     Document { path: String },

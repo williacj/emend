@@ -21,7 +21,8 @@ export interface BatchAddressStatusProps {
  * some comment was skipped and never looked at.
  */
 export function BatchAddressStatus({ outcome, batchNumber, conclusion }: BatchAddressStatusProps) {
-  const parts = [`${outcome.addressed.length} addressed`];
+  // Accounting from admission: the comments are in the run, not yet addressed by it.
+  const parts = [`${outcome.addressed.length} in this run`];
   if (outcome.skipped.length > 0) parts.push(`${outcome.skipped.length} skipped`);
   if (outcome.untouched.length > 0) parts.push(`${outcome.untouched.length} untouched`);
   return (

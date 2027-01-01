@@ -181,8 +181,8 @@ interface ChangeSetCommentPending {
   changes: ChangeSetChange[];
   /** Whether this group's delivery ever included a change at all (`card.changes`, not `pending`) —
    * distinct from `changes.length` (which shrinks as the group's changes are decided). A group that
-   * never had a change to begin with (J4 Batch, `batchChangeSetCard.ts`: nothing yet ties a batch
-   * delivery's changes back to a comment id, P2a-15) stays listed permanently with a `(0)` count and
+   * never had a change to begin with (a batch comment the agent only replied to) stays listed
+   * permanently with a `(0)` count and
    * no Accept/Reject controls — there is nothing to sweep, but the comment it addressed is still
    * named. A group that *had* changes and has since had every one decided still disappears, exactly
    * as before (mirrors `sectionsOf` dropping an emptied-out section). */
@@ -192,8 +192,8 @@ interface ChangeSetCommentPending {
 /** Groups `changes` by `card.commentGroups`, in that delivery order. `total` (the full delivery,
  * decided or not) distinguishes a group that started empty from one merely fully decided (see
  * `ChangeSetCommentPending.everHadChanges`); only the latter gets dropped, matching `sectionsOf`
- * dropping an emptied-out section. A change whose `commentId` names no declared group is omitted
- * (a malformed delivery, not this card's job to repair) rather than silently inventing a group for
+ * dropping an emptied-out section. A change that answers two comments is listed under both. One
+ * whose `commentIds` name no declared group is omitted rather than silently inventing a group for
  * it. */
 function commentGroupsOf(
   groups: ChangeSetCommentGroup[],
@@ -205,8 +205,8 @@ function commentGroupsOf(
       commentId: group.commentId,
       label: group.label,
       severity: group.severity,
-      changes: pending.filter((change) => change.commentId === group.commentId),
-      everHadChanges: total.some((change) => change.commentId === group.commentId),
+      changes: pending.filter((change) => change.commentIds?.includes(group.commentId)),
+      everHadChanges: total.some((change) => change.commentIds?.includes(group.commentId)),
     }))
     .filter((group) => group.changes.length > 0 || !group.everHadChanges);
 }
@@ -287,7 +287,7 @@ export function ChangeSetCard({
   const mismatchMessage = staleSameDocument
     ? `These changes are saved to ${card.doc} — this tab does not match them, so reload the file to review them.`
     : `These changes apply to ${card.doc || "another document"} — open it to review them.`;
-  // A card with no changes at all (J4 Batch, before P2a-15 ties a delivery back to a comment id)
+  // A card with no changes at all (a batch run that only replied or defended)
   // has nothing a mismatch could actually block — every triage control is already disabled because
   // there is nothing to decide, not because of the mismatch. Naming a document to "open ... to
   // review them" when there is nothing to review instructs an action the user cannot usefully take
@@ -323,14 +323,15 @@ export function ChangeSetCard({
   // reading "3 changes" against a delivery, except there `pending.length` *is* the delivery total
   // (no accept/reject-all path can leave a section only partially decided); on a grouped-by-comment
   // card the header/counts intentionally do not track `pending`.
-  const addressedCount = (card.commentGroups?.length ?? 0) + (card.defenses?.length ?? 0);
+  const addressedCount = new Set(
+    [...(card.commentGroups ?? []), ...(card.defenses ?? [])].map((entry) => entry.commentId),
+  ).size;
   // On a grouped card, only changes visibly listed under a `▸` group are swept by Accept
-  // all/Reject all — a change whose `commentId` names no declared group (a malformed delivery) is
-  // never rendered under any group, so it must not be silently decided by a sweep the user can't
-  // see acting on it either. It still surfaces (and can be decided) via `Review 1-by-1`, which
-  // walks every pending change regardless of grouping.
+  // all/Reject all — a change no declared group holds is never rendered under one, so it must not
+  // be silently decided by a sweep the user can't see acting on it either. It still surfaces (and
+  // can be decided) via `Review 1-by-1`, which walks every pending change regardless of grouping.
   const sweepIds = groupedByComment
-    ? commentGroups.flatMap((group) => group.changes.map((change) => change.id))
+    ? [...new Set(commentGroups.flatMap((group) => group.changes.map((change) => change.id)))]
     : pending.map((change) => change.id);
 
   const decide = (ids: string[], decision: ChangeSetDecision): string[] => {
@@ -554,9 +555,8 @@ export function ChangeSetCard({
                   {group.severity && <SeverityChip severity={group.severity} />} {group.label} (
                   {group.changes.length})
                 </summary>
-                {/* A group with nothing to decide yet (no change has been tied back to this
-                    comment — J4 Batch, P2a-15) names the comment with no Accept/Reject controls at
-                    all, rather than a pair that would only ever no-op. */}
+                {/* A group with nothing to decide (a reply and no change) names the comment with no
+                    Accept/Reject controls at all, rather than a pair that would only ever no-op. */}
                 {group.changes.length > 0 && (
                   <div className="change-set-card__comment-group-actions">
                     <button

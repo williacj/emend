@@ -1,0 +1,181 @@
+// @vitest-environment jsdom
+// ABOUTME: J4 Batch's one grouped revision card at the panel boundary (FR-CMT-5): what an
+// ABOUTME: `Address all` run delivers, and nothing before it does.
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { CommentThread } from "../comments";
+import { thread } from "../comments/threadFixture";
+import type { RunStatus } from "./agentActivity";
+import { createChangeSetCard, type TimelineCard } from "./types";
+
+const invokeMock = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+  isTauri: () => true,
+}));
+const activityHandlers: ((event: { payload: RunStatus }) => void)[] = [];
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, handler: (event: { payload: RunStatus }) => void) => {
+    if (name === "agent://activity") activityHandlers.push(handler);
+    return Promise.resolve(() => {});
+  },
+}));
+
+const { TimelinePanel } = await import("./TimelinePanel");
+
+const link = (changeId: string) =>
+  ({ change_id: changeId, decision: null, delivery_id: "d1", run_id: "run-1", delivered_at: 1 });
+
+const open = [thread("a"), thread("b")];
+const pending = open.map(({ id }) => thread(id, { pending_run: "run-1" }));
+
+/** The threads as the sidecar holds them once the run's changes are linked. */
+let linked: CommentThread[] = pending;
+
+function delivery(changeSetId: string, ...changeIds: string[]) {
+  const card = createChangeSetCard(
+    changeSetId,
+    "Delivered.",
+    changeIds.map((id) => ({ id, kind: "insertion" as const, section: "§1", newText: id })),
+    { id: `delivery-${changeSetId}`, doc: "doc.md", generation: "1" },
+  );
+  return { ...card, runId: "run-1" };
+}
+
+function panel(incomingCards: TimelineCard[] = []) {
+  return (
+    <TimelinePanel root="/project" commentPath="doc.md" commentThreads={open} author="alice"
+      commentNow={() => 42} incomingCards={incomingCards} />
+  );
+}
+
+const admission = {
+  run: { id: "run-1", queuedPosition: null },
+  threads: pending,
+  progress: { addressed: ["a", "b"], skipped: [], untouched: [], interrupted: null },
+};
+
+function backend(admitted: Promise<unknown> = Promise.resolve(admission)) {
+  invokeMock.mockImplementation((command: string) => {
+    if (command === "load_transcript") return Promise.resolve([]);
+    if (command === "start_address_run") return admitted;
+    if (command === "load_comment_threads") return Promise.resolve(linked);
+    return Promise.resolve(undefined);
+  });
+}
+
+function runBatch() {
+  fireEvent.click(screen.getByRole("button", { name: /Address all/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Address \d+ comments?$/ }));
+}
+
+async function admittedRun() {
+  await waitFor(() => expect(document.querySelector('[data-card-kind="agent-working"]')).toBeTruthy());
+}
+
+function finish(phase: RunStatus["phase"], replies?: RunStatus["replies"]) {
+  act(() => activityHandlers[activityHandlers.length - 1]({
+    payload: { id: "run-1", phase, activity: [], elapsedSecs: 1, replies },
+  }));
+}
+
+const changeSetCards = () => [...document.querySelectorAll('[data-card-kind="change-set"]')];
+
+const persistedBatchCards = () => invokeMock.mock.calls
+  .filter(([command]) => command === "append_transcript_event")
+  .map(([, args]) => args.event)
+  .filter((event) => event.kind === "change-set");
+
+describe("timeline/TimelinePanel — an address run's one revision card (J4 Batch, FR-CMT-5)", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    activityHandlers.length = 0;
+    linked = [thread("a", { linked_changes: [link("c1")] }), thread("b", { linked_changes: [link("c2")] })];
+    backend();
+  });
+
+  it("says nothing about comments being addressed before the run delivers", async () => {
+    render(panel());
+    runBatch();
+    await admittedRun();
+
+    expect(changeSetCards()).toEqual([]);
+    expect(document.body.textContent).not.toMatch(/addressed/i);
+    expect(persistedBatchCards()).toEqual([]);
+  });
+
+  it("puts every delivery of the run on one card, grouped by the comment each change answers", async () => {
+    const view = render(panel());
+    runBatch();
+    await admittedRun();
+
+    view.rerender(panel([delivery("cs-1", "c1")]));
+    await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
+    view.rerender(panel([delivery("cs-1", "c1"), delivery("cs-2", "c2")]));
+    await waitFor(() => expect(screen.getByText("ADDRESSED 2 COMMENTS · Agent")).toBeTruthy());
+
+    expect(changeSetCards()).toHaveLength(1);
+    expect(screen.getByText(/2 changes · 0 replies · 0 defenses/)).toBeTruthy();
+    await waitFor(() => expect(persistedBatchCards().slice(-1)[0]).toMatchObject({
+      id: "batch-address-run-1",
+      changes: [{ id: "c1", commentIds: ["a"] }, { id: "c2", commentIds: ["b"] }],
+    }));
+    expect(new Set(persistedBatchCards().map((card) => card.id))).toEqual(new Set(["batch-address-run-1"]));
+  });
+
+  it("folds in a delivery that arrives before the run's admission is answered", async () => {
+    let answer!: (value: unknown) => void;
+    backend(new Promise((resolve) => { answer = resolve; }));
+    const view = render(panel());
+    runBatch();
+
+    view.rerender(panel([delivery("cs-1", "c1")]));
+    expect(changeSetCards()).toEqual([]);
+    await act(async () => answer(admission));
+
+    await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
+    expect(changeSetCards()).toHaveLength(1);
+    expect(changeSetCards()[0].getAttribute("data-card-id")).toBe("batch-address-run-1");
+  });
+
+  it("counts the replies and defenses the run posted once it ends", async () => {
+    linked = [thread("a", { linked_changes: [link("c1")] }), thread("b")];
+    const view = render(panel());
+    runBatch();
+    await admittedRun();
+    view.rerender(panel([delivery("cs-1", "c1")]));
+    await waitFor(() => expect(changeSetCards()).toHaveLength(1));
+
+    finish({ phase: "completed", reply: null }, [{ threadId: "a", defense: false }, { threadId: "b", defense: true }]);
+
+    await waitFor(() => expect(screen.getByText(/1 change · 1 reply · 1 defense/)).toBeTruthy());
+    expect(document.querySelector('.change-set-card__defense[data-comment-id="b"]')).toBeTruthy();
+    expect(changeSetCards()).toHaveLength(1);
+  });
+
+  it("raises the card for a run that only replied", async () => {
+    linked = pending;
+    render(panel());
+    runBatch();
+    await admittedRun();
+
+    finish({ phase: "completed", reply: null }, [{ threadId: "a", defense: false }]);
+
+    await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
+    expect(screen.getByText(/0 changes · 1 reply · 0 defenses/)).toBeTruthy();
+  });
+
+  it("shows only what a run that stopped part-way delivered", async () => {
+    linked = [thread("a", { linked_changes: [link("c1")] }), thread("b")];
+    const view = render(panel());
+    runBatch();
+    await admittedRun();
+    view.rerender(panel([delivery("cs-1", "c1")]));
+    await waitFor(() => expect(changeSetCards()).toHaveLength(1));
+
+    finish({ phase: "stopped", delivered: true });
+
+    await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
+    expect(screen.getByText(/1 change · 0 replies · 0 defenses/)).toBeTruthy();
+  });
+});

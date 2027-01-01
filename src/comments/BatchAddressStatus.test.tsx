@@ -22,7 +22,7 @@ describe("BatchAddressStatus — FR-AGENT-6 outcome honesty", () => {
   it("reports which threads completed and which were left untouched on an interrupted run", () => {
     render(<BatchAddressStatus batchNumber={1} outcome={outcome({ addressed: ["a"], untouched: ["b", "c"], interrupted: "disk went away" })} />);
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain("1 addressed");
+    expect(status.textContent).toContain("1 in this run");
     expect(status.textContent).toContain("2 untouched");
     // The reason is surfaced, not swallowed — the user must know the run stopped early.
     expect(status.textContent).toContain("disk went away");
@@ -31,7 +31,7 @@ describe("BatchAddressStatus — FR-AGENT-6 outcome honesty", () => {
   it("reports skipped threads distinctly from untouched ones", () => {
     render(<BatchAddressStatus batchNumber={1} outcome={outcome({ addressed: ["a", "b"], skipped: ["c"] })} />);
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain("2 addressed");
+    expect(status.textContent).toContain("2 in this run");
     expect(status.textContent).toContain("1 skipped");
     expect(status.textContent).not.toContain("untouched");
   });
@@ -39,7 +39,7 @@ describe("BatchAddressStatus — FR-AGENT-6 outcome honesty", () => {
   it("says nothing about interruption after a clean run", () => {
     render(<BatchAddressStatus batchNumber={1} outcome={outcome({ addressed: ["a", "b", "c"] })} />);
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain("3 addressed");
+    expect(status.textContent).toContain("3 in this run");
     expect(status.textContent).not.toContain("untouched");
     expect(status.textContent).not.toContain("stopped");
   });

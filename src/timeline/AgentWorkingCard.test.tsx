@@ -55,7 +55,7 @@ describe("timeline/AgentWorkingCard", () => {
     }} />);
     expect(screen.getByRole("button", { name: /Expand/ })).toHaveAttribute("aria-expanded", "false");
     expect(container.querySelector(".batch-address-status")?.textContent)
-      .toMatch(/Batch 2.*1 addressed.*1 untouched.*stopped early: sidecar write failed/);
+      .toMatch(/Batch 2.*1 in this run.*1 untouched.*stopped early: sidecar write failed/);
     expect(container.querySelector(".batch-address-status")?.closest(".agent-working-card__collapsed"))
       .toBeNull();
   });

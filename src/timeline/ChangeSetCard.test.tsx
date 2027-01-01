@@ -459,9 +459,9 @@ const COMMENT_GROUPS: ChangeSetCommentGroup[] = [
 ];
 const DEFENSES: ChangeSetDefense[] = [{ commentId: "t3", label: '"daily" wording' }];
 const COMMENT_CHANGES: ChangeSetChange[] = [
-  { id: "1", kind: "substitution", section: "§2 Body", commentId: "t1", oldText: "NKJV", newText: "ESV" },
-  { id: "2", kind: "insertion", section: "§2 Body", commentId: "t1", newText: "(ESV)" },
-  { id: "3", kind: "substitution", section: "§3 Application", commentId: "t2", oldText: "emptying", newText: "self-emptying" },
+  { id: "1", kind: "substitution", section: "§2 Body", commentIds: ["t1"], oldText: "NKJV", newText: "ESV" },
+  { id: "2", kind: "insertion", section: "§2 Body", commentIds: ["t1"], newText: "(ESV)" },
+  { id: "3", kind: "substitution", section: "§3 Application", commentIds: ["t2"], oldText: "emptying", newText: "self-emptying" },
 ];
 
 function batchCard(changes: ChangeSetChange[] = COMMENT_CHANGES) {
@@ -547,7 +547,7 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
       id: "4",
       kind: "insertion",
       section: "§4 Closing",
-      commentId: "t-unknown",
+      commentIds: ["t-unknown"],
       newText: "Amen.",
     };
     render(<ChangeSetCard card={batchCard([...COMMENT_CHANGES, orphan])} onDecide={onDecide} />);
@@ -573,7 +573,7 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
       id: "4",
       kind: "insertion",
       section: "§4 Closing",
-      commentId: "t-unknown",
+      commentIds: ["t-unknown"],
       newText: "Amen.",
     };
     render(<ChangeSetCard card={batchCard([...COMMENT_CHANGES, orphan])} onDecide={onDecide} />);
@@ -601,7 +601,7 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
   it("a group with no severity renders its label and count with no chip at all", () => {
     const noSeverityGroups: ChangeSetCommentGroup[] = [{ commentId: "t9", label: "typo fix" }];
     const noSeverityChanges: ChangeSetChange[] = [
-      { id: "9", kind: "substitution", section: "§1 Opening", commentId: "t9", oldText: "teh", newText: "the" },
+      { id: "9", kind: "substitution", section: "§1 Opening", commentIds: ["t9"], oldText: "teh", newText: "the" },
     ];
     const card = createChangeSetCard("cs-no-sev", "Fixed a typo.", noSeverityChanges, {
       id: "cs-no-sev-1",
@@ -614,10 +614,26 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
     expect(screen.queryByLabelText(/severity:/)).toBeNull();
   });
 
-  // Review finding (#537): `commentGroupsOf` used to drop every group with no *pending* changes,
-  // which — since a batch-address card's groups never carry a change today (P2a-15 unwired) —
-  // meant the card rendered zero comment groups despite naming which comments the run addressed.
-  it("a change-less group (no change tied back to this comment yet — J4 Batch before P2a-15) stays listed with a (0) count and no Accept/Reject controls", () => {
+  it("a change that answers two comments is listed under both and swept once (J4 edge state)", () => {
+    const onDecide = vi.fn();
+    const shared: ChangeSetChange = {
+      id: "s", kind: "insertion", section: "doc.md", commentIds: ["t1", "t2"], newText: "Amen.",
+    };
+    const card = createChangeSetCard("cs-shared", "Addressed 2 comments.", [shared], {
+      commentGroups: COMMENT_GROUPS,
+    });
+    render(<ChangeSetCard card={card} onDecide={onDecide} />);
+
+    expect(screen.getByText("1 change · 0 replies · 0 defenses")).toBeTruthy();
+    expect(screen.getByText("Eph 4:22 quote (1)")).toBeTruthy();
+    expect(screen.getByText("kenosis definition (1)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+    expect(onDecide).toHaveBeenCalledWith(["s"], "accept");
+  });
+
+  // Review finding (#537): `commentGroupsOf` used to drop every group with no *pending* changes, so
+  // a comment the run addressed without changing anything went unnamed.
+  it("a change-less group (a reply and no change) stays listed with a (0) count and no Accept/Reject controls", () => {
     const groups: ChangeSetCommentGroup[] = [
       { commentId: "t1", label: "brave", severity: "H" },
       { commentId: "t2", label: "cheerful" },

@@ -37,8 +37,25 @@ export async function appendTranscriptEvent(root: string, card: TimelineCard): P
 export async function loadTranscript(root: string): Promise<TimelineCard[]> {
   const events = await callBackend<TranscriptEventWire[]>("load_transcript", { root });
   return rekeyRepeatedIds(
-    events.map(stripSchemaVersion).filter(isNotProjectGroundingCard).map(tolerateLegacyChangeIds).map(tolerateLegacyCommentRevision),
+    keepLatestBatchSnapshot(
+      events.map(stripSchemaVersion).filter(isNotProjectGroundingCard).map(tolerateLegacyChangeIds).map(tolerateLegacyCommentRevision),
+    ),
   );
+}
+
+/** An address run's change-set card is appended again each time the run delivers more, under one id.
+ * It loads once, as last written, where it first appeared. */
+function keepLatestBatchSnapshot(cards: TimelineCard[]): TimelineCard[] {
+  const isSnapshot = (card: TimelineCard) => card.kind === "change-set" && card.runId !== undefined
+    && card.id === `batch-address-${card.runId}`;
+  const latest = new Map(cards.filter(isSnapshot).map((card) => [card.id, card]));
+  const placed = new Set<string>();
+  return cards.flatMap((card) => {
+    if (!isSnapshot(card)) return [card];
+    if (placed.has(card.id)) return [];
+    placed.add(card.id);
+    return [latest.get(card.id)!];
+  });
 }
 
 /** D15 transcript cards are local snapshots, so pre-J10 comments need the new correction fields

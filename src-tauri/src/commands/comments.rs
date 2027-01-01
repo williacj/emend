@@ -1004,7 +1004,8 @@ pub struct StartAddressRunOutcome {
 /// provider must see only the durable target set (FR-AGENT-6).
 fn admitted_batch_prompt(fold: &comments::Fold, addressed: &[String]) -> String {
     let mut prompt = format!(
-        "Address the following {} comment thread(s): for each, propose a tracked change, or reply explaining why none is needed.",
+        "Address the following {} comment thread(s): for each, propose a tracked change, or reply explaining why none is needed. \
+         In every `propose_changes` edit, list in `answers` the ids of the comments that edit answers. An edit that answers two comments lists both.",
         addressed.len()
     );
     for (index, id) in addressed.iter().enumerate() {
@@ -1025,6 +1026,7 @@ fn admitted_single_prompt(thread: &comments::Thread, guidance: Option<&str>) -> 
 }
 
 fn append_thread_summary(prompt: &mut String, thread: &comments::Thread) {
+    prompt.push_str(&format!("Comment id: {}\n", thread.id));
     if let Some(anchor) = &thread.anchor {
         prompt.push_str(&format!("Quoted passage: \"{}\"\n", anchor.text_snapshot));
     }
@@ -3011,6 +3013,58 @@ mod tests {
         assert_eq!(outcome.progress.skipped, ids);
         assert!(outcome.progress.addressed.is_empty());
         assert!(queue.state().active.is_none());
+    }
+
+    #[test]
+    fn a_batch_prompt_states_each_comment_id_and_asks_for_answers() {
+        let (_dir, root) = project("Hello world");
+        let mut ids: Vec<String> = Vec::new();
+        for (index, body) in ["first", "second"].into_iter().enumerate() {
+            let id = create_comment(
+                root.clone(),
+                "doc.md".into(),
+                "alice".into(),
+                body.into(),
+                None,
+                index as i64,
+            )
+            .unwrap()
+            .into_iter()
+            .find(|thread| thread.body == body)
+            .unwrap()
+            .id;
+            ids.push(id);
+        }
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = prompts.clone();
+        let queue = RunQueue::new(move |request: &RunRequest| {
+            seen.lock().unwrap().push(request.prompt.clone());
+            Err(SessionError::Spawn(std::io::Error::other("no provider")))
+        });
+
+        start_address_run_on_watching(
+            &queue,
+            root,
+            "doc.md".into(),
+            ids.clone(),
+            "alice".into(),
+            3,
+            "ignored".into(),
+            String::new(),
+            true,
+            None,
+            |_, _| {},
+        )
+        .unwrap();
+
+        let prompt = prompts.lock().unwrap().join("");
+        for (id, body) in ids.iter().zip(["first", "second"]) {
+            assert!(
+                prompt.contains(&format!("Comment id: {id}\nComment: {body}")),
+                "{prompt}"
+            );
+        }
+        assert!(prompt.contains("`answers`"), "{prompt}");
     }
 
     #[test]

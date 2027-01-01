@@ -6,7 +6,7 @@ export {
   type TimelineRunRevealRequest,
 } from "./TimelinePanel";
 export { TimelineCard, type TimelineCardProps } from "./TimelineCard";
-export { batchChangeSetCardFor, type BatchChangeSetCardOptions } from "./batchChangeSetCard";
+export { batchChangeSetCardFor, type BatchRunDelivery } from "./batchChangeSetCard";
 export { ChatMessageCard, type ChatMessageCardProps } from "./ChatMessageCard";
 export { CommentCard, type CommentCardProps } from "./CommentCard";
 export { ChangeSetCard, type ChangeSetCardProps } from "./ChangeSetCard";

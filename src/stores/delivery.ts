@@ -35,6 +35,8 @@ export interface DeliveryNotice {
   /** The delivered document, project-relative — matched against the open tabs. */
   doc: string;
   changeSetId: string;
+  /** The run that delivered, where known. */
+  runId?: string | null;
   revision: string;
   /** The delivered document text, CriticMarkup and all: what the buffer reseeds from. */
   content: string;
@@ -120,7 +122,7 @@ export function changeSetCardFor(
     });
   }
 
-  return createChangeSetCard(notice.changeSetId, notice.summary, changes, {
+  const card = createChangeSetCard(notice.changeSetId, notice.summary, changes, {
     id,
     timestamp,
     // The document these ids may be triaged against, and the parse generation they came from
@@ -131,6 +133,7 @@ export function changeSetCardFor(
     doc: notice.doc,
     generation: notice.revision,
   });
+  return notice.runId ? { ...card, runId: notice.runId } : card;
 }
 
 /** The redline sides a card shows for a change, sliced out of the delivered text. */

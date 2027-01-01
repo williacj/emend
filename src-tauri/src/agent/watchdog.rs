@@ -635,11 +635,20 @@ impl Watchdog {
             && self.baselines.get(doc).is_some_and(|base| base != on_disk)
     }
 
-    /// Links converted writes to the comment `run` was asked to address (FR-CMT-2) — the same rule
-    /// a `propose_changes` delivery follows.
-    pub fn link_run_delivery(&self, run: &str, change_ids: &[String]) -> Result<(), WatchdogError> {
+    /// Links converted writes to the comment `run` was asked to address (FR-CMT-2). A converted
+    /// write names no comment, so only a run with one comment links it (TD-1 amended #301).
+    /// Returns the ids linked.
+    pub fn link_run_delivery(
+        &self,
+        run: &str,
+        change_ids: &[String],
+    ) -> Result<Vec<String>, WatchdogError> {
+        let delivered: Vec<(String, Vec<String>)> = change_ids
+            .iter()
+            .map(|id| (id.clone(), Vec::new()))
+            .collect();
         self.store
-            .link_run_delivery(run, change_ids)
+            .link_run_delivery(run, &delivered)
             .map_err(WatchdogError::from)
     }
 
@@ -807,6 +816,7 @@ impl Watchdog {
         let notice = Box::new(DeliveryNotice {
             doc: doc.to_string(),
             change_set_id: change_set_id.clone(),
+            run_id: None,
             revision: new_doc.revision().as_str().to_string(),
             content: rendered.text,
             replaced: Some(new_text.to_string()),

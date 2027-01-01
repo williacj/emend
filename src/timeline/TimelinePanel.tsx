@@ -69,6 +69,7 @@ import {
   createCommentCard,
   type AgentWorkingCard as AgentWorkingCardData,
   type AgentRunCardStatus,
+  type ChangeSetCard as ChangeSetCardData,
   type ChangeSetDecision,
   type ChangeSetTriageTarget,
   type CommentCard as CommentCardData,
@@ -109,6 +110,7 @@ function foldRunStatus(prev: TimelineCard[], status: AgentRunCardStatus, timesta
       activity: status.activity,
       elapsedSecs: status.elapsedSecs,
       landed: status.landed,
+      replies: status.replies,
     };
   }
   if (!isBackendRunStatus(status)) return next;
@@ -206,6 +208,31 @@ function timelineCardIdentities(card: TimelineCard): string[] {
  * owner-delivered sequences append them. All three paths use this boundary so none can reintroduce
  * the duplicate through a slightly different id-only fold.
  */
+function upsertCard(cards: TimelineCard[], card: TimelineCard): TimelineCard[] {
+  return cards.some((existing) => existing.id === card.id)
+    ? cards.map((existing) => (existing.id === card.id ? card : existing))
+    : [...cards, card];
+}
+
+/** Whether `card` shows change set `changeSetId`; a batch card shows every one its run delivered. */
+function coversChangeSet(card: ChangeSetCardData, changeSetId: string): boolean {
+  return card.changeSetId === changeSetId || (card.changeSetIds?.includes(changeSetId) ?? false);
+}
+
+/** What the panel holds for one admitted address run until it remounts. */
+interface BatchRun {
+  root: string;
+  path: string;
+  /** The run's delivery cards for its document, in arrival order. */
+  deliveries: ChangeSetCardData[];
+  /** The document's threads as last read, which hold the change links (TD-15). */
+  threads: CommentThread[];
+  /** Counts refreshes, so a superseded read cannot replace a newer card. */
+  sequence: number;
+  timestamp?: string;
+  written: Promise<unknown>;
+}
+
 function mergeTimelineCards(
   current: TimelineCard[],
   incoming: TimelineCard[],
@@ -1288,7 +1315,7 @@ export function TimelinePanel({
   const handleReviewLanded = useCallback((landed: LandedWork[]) => {
     const { cards, onOpenDocument } = reviewLandedContext.current;
     const target = reviewTarget(landed, (changeSetId) =>
-      cards.some((card) => card.kind === "change-set" && card.changeSetId === changeSetId));
+      cards.some((card) => card.kind === "change-set" && coversChangeSet(card, changeSetId)));
     if (target?.kind === "document") onOpenDocument?.(target.path);
     else if (target?.kind === "thread") onOpenDocument?.(target.doc);
     setLandedReveal(target?.kind === "document" ? null : target);
@@ -1297,7 +1324,7 @@ export function TimelinePanel({
   useEffect(() => {
     if (!landedReveal) return;
     const delivered = (card: TimelineCard) => landedReveal.kind === "change-set"
-      ? card.kind === "change-set" && card.changeSetId === landedReveal.changeSetId
+      ? card.kind === "change-set" && coversChangeSet(card, landedReveal.changeSetId)
       : card.kind === "comment" && card.thread.id === landedReveal.threadId;
     const target = cards.find(delivered);
     if (!target) return;
@@ -1759,6 +1786,39 @@ export function TimelinePanel({
     { cards, threads, root, commentPath, author, commentNow, handleThreadsChange, documentKey };
   const concludingLostAddressRunIds = useRef(new Set<string>());
 
+  // J4 Batch: one change-set card per address run, built from what the run delivers. Each change is
+  // grouped under the comments its threads link it to (TD-15), so nothing is claimed at admission.
+  const batchRunsRef = useRef(new Map<string, BatchRun>());
+  const refreshBatchCard = useCallback((runId: string) => {
+    const batch = batchRunsRef.current.get(runId);
+    if (!batch) return;
+    const sequence = ++batch.sequence;
+    void loadCommentThreads(batch.root, batch.path)
+      .then((latest) => {
+        batch.threads = latest;
+      })
+      // The last threads read still hold; a later delivery or the run's end reads again.
+      .catch(() => {})
+      .then(() => {
+        if (sequence !== batch.sequence) return;
+        const runCard = commentContextRef.current.cards.find(
+          (card): card is AgentWorkingCardData => card.kind === "agent-working" && card.runId === runId,
+        );
+        const card = batchChangeSetCardFor(
+          { runId, deliveries: batch.deliveries, replies: runCard?.replies ?? [], threads: batch.threads },
+          { timestamp: batch.timestamp ?? now?.() },
+        );
+        if (!card) return;
+        batch.timestamp = card.timestamp;
+        setCards((prev) => upsertCard(prev, card));
+        // Every snapshot shares one id and the transcript keeps the last, so writes stay in order.
+        batch.written = batch.written
+          .then(() => appendTranscriptEvent(batch.root, card))
+          .catch(() => {});
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` is a per-render seam
+  }, []);
+
   const showLatestThreads = useCallback((documentRoot: string, path: string, latest: CommentThread[]) => {
     const activeContext = commentContextRef.current;
     if (activeContext.root === documentRoot && activeContext.commentPath === path) {
@@ -2126,9 +2186,27 @@ export function TimelinePanel({
   const appendedCardIds = useRef(new Set<string>());
   useEffect(() => {
     if (!incomingCards || incomingCards.length === 0) return;
-    const fresh = incomingCards.filter((card) => !appendedCardIds.current.has(card.id));
+    const fresh: TimelineCard[] = [];
+    const batchRunIds = new Set<string>();
+    for (const card of incomingCards) {
+      if (appendedCardIds.current.has(card.id)) continue;
+      const runId = card.kind === "change-set" ? card.runId : undefined;
+      const batch = runId === undefined ? undefined : batchRunsRef.current.get(runId);
+      // A delivery can beat the admission response that says its run is an address batch.
+      if (
+        runId !== undefined && !batch && batchAdmissionPending.current
+        && !batchAdmissionPending.current.knownOtherRunIds.has(runId)
+      ) continue;
+      appendedCardIds.current.add(card.id);
+      if (runId !== undefined && batch && card.kind === "change-set" && card.doc === batch.path) {
+        batch.deliveries.push(card);
+        batchRunIds.add(runId);
+      } else {
+        fresh.push(card);
+      }
+    }
+    batchRunIds.forEach(refreshBatchCard);
     if (fresh.length === 0) return;
-    fresh.forEach((card) => appendedCardIds.current.add(card.id));
     fresh.filter(isTerminalAgentWorkingCard).forEach((card) => {
       persistedTerminalRunIds.current.add(card.runId);
     });
@@ -2146,7 +2224,19 @@ export function TimelinePanel({
       if (root && card.kind !== "project-grounding") void appendTranscriptEvent(root, card).catch(() => {});
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `root` changes remount the panel
-  }, [incomingCards]);
+  }, [incomingCards, running]);
+
+  // A run's replies and defenses are known once it ends, and a run that only replied delivers no
+  // change set, so its card is brought up to date then.
+  const finishedBatchRunIds = useRef(new Set<string>());
+  useEffect(() => {
+    for (const card of cards) {
+      if (!isTerminalAgentWorkingCard(card) || !batchRunsRef.current.has(card.runId)) continue;
+      if (finishedBatchRunIds.current.has(card.runId)) continue;
+      finishedBatchRunIds.current.add(card.runId);
+      refreshBatchCard(card.runId);
+    }
+  }, [cards, running, refreshBatchCard]);
 
   useEffect(() => {
     if (!persistedIncomingCards || persistedIncomingCards.length === 0) return;
@@ -2249,13 +2339,9 @@ export function TimelinePanel({
    * admits the run and its Address records together, so J10 correction is refused from queue
    * acceptance rather than after a second IPC call.
    *
-   * A clean or partial run also raises J4 Batch's one grouped-by-comment change-set card
-   * (ux-design.md §2/§3, `batchChangeSetCard.ts`, #537) alongside the header accounting — the
-   * `BatchAddressStatus` sibling names *which* threads the run touched, this card is the reviewable
-   * artifact those threads produced. Its groups carry no changes: nothing says which change of a
-   * multi-comment run answers which comment (the P2a-15 gap #1721 does not close), so this is
-   * the honest, forward-compatible shape today (`batchChangeSetCardFor`'s own docs) — a run that
-   * addressed nothing raises no card at all.
+   * An admitted run is registered so that what it delivers lands on J4 Batch's one
+   * grouped-by-comment change-set card (`batchChangeSetCard.ts`). Admission itself raises none:
+   * nothing has been addressed yet.
    */
   const handleAddressAll = (root: string, path: string) => (threadIds: string[], includeHeldThreadIds: string[] = []) => {
     batchAdmissionPending.current = {
@@ -2296,17 +2382,20 @@ export function TimelinePanel({
         // result so the user can cancel it immediately.
         const admittedRun = result.run;
         if (admittedRun) {
+          batchRunsRef.current.set(admittedRun.id, {
+            root,
+            path,
+            deliveries: [],
+            threads: result.threads,
+            sequence: 0,
+            written: Promise.resolve(),
+          });
           const acknowledged = withOutboundContext(admittedRun, submittedDocuments);
           setCards((prev) => acknowledgeAddressRun(prev, acknowledged, now?.()));
           onBatchRunAccepted?.(admittedRun.id);
           if (cancelledRunIdsRef.current.has(admittedRun.id)) {
             concludeAddressRunsFor(admittedRun.id, "stopped");
           }
-        }
-        const card = batchChangeSetCardFor(outcome, { timestamp: now?.() });
-        if (card) {
-          setCards((prev) => [...prev, card]);
-          void appendTranscriptEvent(root, card).catch(() => {});
         }
       } catch (error: unknown) {
         // A rejected atomic admission has neither a run nor an Address event. The backend returns

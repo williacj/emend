@@ -575,8 +575,18 @@ impl RunObserver for OpenProjectRunObserver {
                             ),
                         }
                     }
-                    if let Err(error) = watchdog.link_run_delivery(run_id, &converted) {
-                        eprintln!("Emend could not link a delivery to its comment: {error}");
+                    match watchdog.link_run_delivery(run_id, &converted) {
+                        // Names the run on what answers its comment, as a tool delivery does.
+                        Ok(linked) => {
+                            for notice in &mut notices {
+                                if notice.changes.iter().any(|c| linked.contains(&c.change_id)) {
+                                    notice.run_id = Some(run_id.to_string());
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("Emend could not link a delivery to its comment: {error}")
+                        }
                     }
                     watchdog.end_run(run_id);
                 }
