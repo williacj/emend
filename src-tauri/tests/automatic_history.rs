@@ -25,6 +25,8 @@ use emend_lib::gitops::automatic_history::{
 use emend_lib::gitops::main_checkout::{
     Abandonment, Checkpoint, CommitIdentity, Deferral, MainCheckout, Step,
 };
+use emend_lib::store::log::AppLog;
+use emend_lib::store::project_identity::project_dir;
 use notify::event::{EventKind, ModifyKind, RemoveKind, RenameMode};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -395,13 +397,28 @@ fn a_deleted_ignore_rule_is_restored_before_each_commit() {
 #[test]
 fn no_commit_is_made_while_the_ignore_rule_cannot_be_restored() {
     let repo = Repo::new();
-    let worker = Worker::start(repo.path());
+    let data = tempfile::tempdir().unwrap();
+    let log = AppLog::open(data.path());
+    let clock = Arc::new(ManualClock::default());
+    let history = AutomaticHistory::start_logging(
+        repo.path(),
+        Arc::clone(&clock) as Arc<_>,
+        log.project(repo.path()),
+    );
+    let worker = Worker { clock, history };
     // A folder where the file belongs cannot be appended to.
     fs::create_dir_all(repo.path().join(".emend/.gitignore")).unwrap();
     worker.change(&repo, "a.md", "second\n");
     worker.change(&repo, "b.md", "new\n");
     worker.pass(MINUTE);
     assert_eq!(repo.commits(), 1);
+    log.flush(Duration::from_secs(30));
+    let folder = project_dir(data.path(), "logs", repo.path());
+    let logged: String = fs::read_dir(folder)
+        .unwrap()
+        .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+        .collect();
+    assert!(logged.contains("\"checkpoint.failed\""), "{logged}");
 
     fs::remove_dir(repo.path().join(".emend/.gitignore")).unwrap();
     worker.change(&repo, "a.md", "third\n");

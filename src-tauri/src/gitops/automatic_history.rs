@@ -18,6 +18,7 @@ use super::main_checkout::{
 use crate::commands::document::is_supported_document_path;
 use crate::commands::path_confine::canonical_relative;
 use crate::project_files::{is_project_path_enumerable, is_user_visible, EntryKind};
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 use crate::store::tab_session;
 
 /// How long nothing may change before a pending checkpoint is due.
@@ -172,6 +173,15 @@ pub struct AutomaticHistory(HistoryHandle);
 
 impl AutomaticHistory {
     pub fn start(project_root: &Path, clock: Arc<dyn HistoryClock>) -> AutomaticHistory {
+        AutomaticHistory::start_logging(project_root, clock, ProjectLog::default())
+    }
+
+    /// [`start`](Self::start), recording what a checkpoint could not do in `log` (TD-34).
+    pub fn start_logging(
+        project_root: &Path,
+        clock: Arc<dyn HistoryClock>,
+        log: ProjectLog,
+    ) -> AutomaticHistory {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             unreported: Mutex::new(None),
@@ -189,7 +199,7 @@ impl AutomaticHistory {
         let worker = Arc::clone(&shared);
         let root = project_root.to_path_buf();
         // Never joined: a close that stops waiting leaves it to finish behind a foreign lane.
-        thread::spawn(move || run(&worker, &root));
+        thread::spawn(move || run(&worker, &root, &log));
         AutomaticHistory(HistoryHandle(shared))
     }
 
@@ -276,7 +286,7 @@ impl HistoryHandle {
     }
 }
 
-fn run(shared: &Shared, project_root: &Path) {
+fn run(shared: &Shared, project_root: &Path, log: &ProjectLog) {
     let mut state = shared.lock();
     loop {
         let ticket = state.settle_requested;
@@ -306,7 +316,7 @@ fn run(shared: &Shared, project_root: &Path) {
             let abandonment = Arc::new(Abandonment::default());
             state.running = Some((covers, Arc::clone(&abandonment)));
             drop(state);
-            let recorded = checkpoint(project_root, &abandonment);
+            let recorded = checkpoint(project_root, log, &abandonment);
             state = shared.lock();
             state.running = None;
             if recorded {
@@ -329,27 +339,33 @@ fn run(shared: &Shared, project_root: &Path) {
 }
 
 /// Runs one checkpoint, and says whether nothing is left for it to record.
-fn checkpoint(project_root: &Path, abandonment: &Abandonment) -> bool {
-    try_checkpoint(project_root, abandonment).unwrap_or_else(|error| {
-        eprintln!("Emend could not save automatic history: {error}");
+fn checkpoint(project_root: &Path, log: &ProjectLog, abandonment: &Abandonment) -> bool {
+    try_checkpoint(project_root, log, abandonment).unwrap_or_else(|error| {
+        log.record(ProjectEvent::CheckpointFailed(error));
         false
     })
 }
 
 fn try_checkpoint(
     project_root: &Path,
+    log: &ProjectLog,
     abandonment: &Abandonment,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let checkout = MainCheckout::new(project_root);
+) -> Result<bool, ErrorValue> {
+    let checkout = MainCheckout::new(project_root).logging(log.clone());
     // D12: a folder with no repository gets no file, the ignore rule included.
-    if !checkout.is_versioned()? {
+    if !checkout.is_versioned().map_err(|error| error.value())? {
         return Ok(true);
     }
-    tab_session::restore_ignore_rule(project_root)?;
+    tab_session::restore_ignore_rule_logging(project_root, log)
+        .map_err(|error| ErrorValue::io(&error))?;
     let identity = CommitIdentity::without_account();
     // Only for the local time and offset; `identity` signs the commit (FR-X-14).
-    let when = git2::Signature::now(&identity.name, &identity.email)?.when();
-    let outcome = checkout.checkpoint_abandonable(&identity, when, abandonment)?;
+    let when = git2::Signature::now(&identity.name, &identity.email)
+        .map_err(|error| ErrorValue::git(&error))?
+        .when();
+    let outcome = checkout
+        .checkpoint_abandonable(&identity, when, abandonment)
+        .map_err(|error| error.value())?;
     Ok(!matches!(outcome, Checkpoint::Deferred(_)))
 }
 

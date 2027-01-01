@@ -45,6 +45,7 @@ use crate::project_files::{
 };
 use crate::store::atomic;
 use crate::store::changes::{self, ChangeRecord, ChangeType};
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 use crate::store::service::{SidecarError, SidecarStore};
 
 /// Identifies one in-flight agent run (a provider session). Its target docs stay protected for the
@@ -226,7 +227,13 @@ impl DocWatcher {
             let event = match result {
                 Ok(event) => event,
                 Err(error) => {
-                    eprintln!("Emend document watchdog notification failed: {error}");
+                    watchdog
+                        .lock()
+                        .expect("document watchdog mutex is never poisoned")
+                        .log
+                        .record(ProjectEvent::WatchdogNotificationFailed(
+                            ErrorValue::notify(&error),
+                        ));
                     continue;
                 }
             };
@@ -252,7 +259,7 @@ impl DocWatcher {
                     continue;
                 }
                 if let Err(error) = watchdog.on_native_write(doc) {
-                    eprintln!("Emend document watchdog could not inspect {doc}: {error}");
+                    watchdog.record_uninspected(doc, &error);
                 }
             }
             if let Some(normalized) = normalized_event(&event, docs) {
@@ -473,6 +480,13 @@ impl std::fmt::Display for WatchdogError {
 
 impl std::error::Error for WatchdogError {}
 
+impl WatchdogError {
+    /// What the log records of this error. The variants keep only text, which it never holds.
+    pub fn value(&self) -> ErrorValue {
+        ErrorValue::OTHER
+    }
+}
+
 impl From<ConfineError> for WatchdogError {
     fn from(e: ConfineError) -> WatchdogError {
         WatchdogError::Confinement(e)
@@ -500,9 +514,24 @@ pub struct Watchdog {
     protected: SharedProtectedSet,
     baselines: HashMap<String, String>,
     ledger: AttributionLedger,
+    log: ProjectLog,
 }
 
 impl Watchdog {
+    /// Records this watchdog's failures in `log`.
+    pub fn logging(mut self, log: ProjectLog) -> Watchdog {
+        self.log = log;
+        self
+    }
+
+    /// Records that `doc` could not be inspected. The log names it by its UUID, never its path.
+    pub(crate) fn record_uninspected(&self, doc: &str, error: &WatchdogError) {
+        self.log.record(ProjectEvent::WatchdogInspectionFailed {
+            document: self.store.doc_id_for_path(doc).ok().flatten(),
+            error: error.value(),
+        });
+    }
+
     /// A watchdog with its own private, freshly empty protected set. Use
     /// [`with_protected_set`](Self::with_protected_set) instead when another consumer (e.g. an
     /// `McpContext`) needs to observe the exact same live membership.
@@ -524,6 +553,7 @@ impl Watchdog {
             protected,
             baselines: HashMap::new(),
             ledger: AttributionLedger::new(),
+            log: ProjectLog::default(),
         }
     }
 

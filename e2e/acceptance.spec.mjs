@@ -22,6 +22,7 @@ import { createFixtureProject } from "./support/fixtureProject.mjs";
 import { runFakeAgentScenario } from "./support/fakeAgent.mjs";
 import { post } from "./support/testDriverClient.mjs";
 import { permissionDriver } from "./support/permissionDriver.mjs";
+import { recordSaveEvidence } from "./support/saveFailureEvidence.mjs";
 
 // CodeMirror resolves its own "Mod-" keybindings (Cmd/Ctrl+S, Cmd/Ctrl+A) against the browser's
 // reported platform — Chromium reports the *host* OS even in headless mode, so the modifier this
@@ -2164,6 +2165,7 @@ test.describe("P2a-2 walking skeleton", () => {
     );
 
     await editor.click();
+    const evidence = recordSaveEvidence(page, () => project.readSaved());
     await page.keyboard.press(`${mod}+a`);
     const autosaved = finished("/save_document");
     await page.keyboard.type("# Walking skeleton\n\n");
@@ -2179,7 +2181,12 @@ test.describe("P2a-2 walking skeleton", () => {
     await page.keyboard.type("Saved after a late read.");
     await page.keyboard.press(`${mod}+s`);
 
-    await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\nSaved after a late read.");
+    try {
+      await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\nSaved after a late read.");
+    } catch (error) {
+      error.message += `\n\n${await evidence.describe()}`;
+      throw error;
+    }
   });
 
   test("file-backed rich text uses the bundled document-body typography (#2386)", async ({

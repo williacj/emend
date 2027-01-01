@@ -107,6 +107,7 @@ use crate::commands::path_confine::confine;
 use crate::store::changes::SCHEMA_VERSION as CHANGE_SCHEMA_VERSION;
 use crate::store::changes::{ChangeRecord, ChangeType};
 use crate::store::comments::{CommentEvent, EventKind, SCHEMA_VERSION as COMMENT_SCHEMA_VERSION};
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 use crate::store::service::{SidecarError, SidecarStore};
 use textops::{Anchor, Document, ReAnchor, Revision};
 
@@ -873,26 +874,15 @@ pub fn decode_v1_sidecar_stem(stem: &str) -> String {
 
 /// Brings a project's version 1 comments and tracked changes in as it is opened (D22). A failure
 /// never stops the open (FR-X-5): each file that could not be imported, or the reason none could,
-/// is written to `diagnostics`.
-pub fn upgrade_on_open(repo_root: &Path, mut diagnostics: impl io::Write) {
-    // A diagnostic that cannot be written has nowhere else to go.
+/// is recorded in `log`, which holds no path (TD-34).
+pub fn upgrade_on_open(repo_root: &Path, log: &ProjectLog) {
     match run_v1_upgrade(&SidecarStore::new(repo_root), repo_root) {
         Ok(summary) => {
-            for file in summary.failed_files {
-                let _ = writeln!(
-                    diagnostics,
-                    "Emend could not import the version 1 file {}",
-                    file.display()
-                );
+            for _ in summary.failed_files {
+                log.record(ProjectEvent::V1ImportFileFailed);
             }
         }
-        Err(error) => {
-            let _ = writeln!(
-                diagnostics,
-                "Emend could not import the version 1 data in {}: {error}",
-                repo_root.display()
-            );
-        }
+        Err(error) => log.record(ProjectEvent::V1ImportFailed(ErrorValue::io(&error))),
     }
 }
 
@@ -1970,7 +1960,7 @@ mod run_v1_upgrade_tests {
     }
 
     #[test]
-    fn the_diagnostics_name_each_file_that_could_not_be_imported_and_no_other() {
+    fn each_file_that_could_not_be_imported_is_recorded_and_no_other() {
         let dir = TempDir::new().unwrap();
         write_file(dir.path(), ".comments/broken.md.json", "{not json");
         write_file(
@@ -1985,32 +1975,33 @@ mod run_v1_upgrade_tests {
             ".track-changes/far.md.json",
             &v1_track_changes("ch1", 1 << 63),
         );
-        let mut diagnostics = Vec::new();
 
-        upgrade_on_open(dir.path(), &mut diagnostics);
-
-        let printed = String::from_utf8(diagnostics).unwrap();
-        for file in [
-            ".comments/broken.md.json",
-            ".track-changes/torn.md.json",
-            ".track-changes/far.md.json",
-        ] {
-            let path: PathBuf = dir.path().join(file).components().collect();
-            assert!(printed.contains(&path.display().to_string()), "{printed}");
-        }
-        assert!(!printed.contains("good.md"), "{printed}");
+        assert_eq!(logged_by_upgrade(dir.path()), ["v1_import.file_failed"; 3]);
     }
 
     #[test]
-    fn the_diagnostics_name_a_v1_folder_that_cannot_be_read() {
+    fn a_v1_folder_that_cannot_be_read_is_recorded() {
         let dir = TempDir::new().unwrap();
         write_file(dir.path(), ".comments", "not a folder");
-        let mut diagnostics = Vec::new();
 
-        upgrade_on_open(dir.path(), &mut diagnostics);
+        assert_eq!(logged_by_upgrade(dir.path()), ["v1_import.failed"]);
+    }
 
-        let printed = String::from_utf8(diagnostics).unwrap();
-        assert!(printed.contains(".comments"), "{printed}");
+    /// The events [`upgrade_on_open`] records for the project at `root`.
+    fn logged_by_upgrade(root: &Path) -> Vec<String> {
+        let data = TempDir::new().unwrap();
+        let log = crate::store::log::AppLog::open(data.path());
+        upgrade_on_open(root, &log.project(root));
+        log.flush(std::time::Duration::from_secs(10));
+        let folder = crate::store::project_identity::project_dir(data.path(), "logs", root);
+        fs::read_to_string(folder.join("emend.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                record["event"].as_str().unwrap().to_string()
+            })
+            .collect()
     }
 
     #[test]

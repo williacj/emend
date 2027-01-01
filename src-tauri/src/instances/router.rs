@@ -20,6 +20,7 @@ use super::{
 };
 use crate::agent::project::{OpenProject, ProjectObservers, ProjectRoutingSession};
 use crate::store::lock;
+use crate::store::log::{AppEvent, ErrorValue, OpenRoute, OpenStage};
 use crate::store::project_identity;
 use crate::store::recent_projects;
 
@@ -95,6 +96,8 @@ trait RouteOperation: Send + Sync {
         asked_at_ms: i64,
         clock: &dyn Clock,
     ) -> ProjectRouteOutcome;
+    /// A request whose deadline passed while it waited, so it is never performed.
+    fn expired(&self) {}
 }
 
 pub struct ProjectRouter {
@@ -264,6 +267,7 @@ impl ProjectRouter {
             }
         };
         if self.clock.now_ms() >= task.deadline_at_ms {
+            self.operation.expired();
             return ProjectRouteOutcome::failed_undetermined(
                 task.display_root.clone(),
                 RouteFailure::DeadlineExpired,
@@ -379,6 +383,17 @@ impl ProjectRouteOperation {
         }
     }
 
+    /// Records an open the user asked for that failed (TD-34).
+    fn failed_open(&self, stage: OpenStage, error: ErrorValue) {
+        self.project_observers
+            .log
+            .record(AppEvent::ProjectOpenFailed {
+                route: OpenRoute::InApp,
+                stage,
+                error,
+            });
+    }
+
     fn adopt(
         &self,
         root: &Path,
@@ -394,14 +409,16 @@ impl ProjectRouteOperation {
             self.project_observers.clone(),
         ) {
             Ok(project) => project,
-            Err(_) => {
+            Err(error) => {
+                self.failed_open(OpenStage::Open, ErrorValue::io(&error));
                 return ProjectRouteOutcome::failed_undetermined(
                     root_text,
                     RouteFailure::OpenFailed,
-                )
+                );
             }
         };
         if clock.now_ms() >= deadline_from_ask(asked_at_ms, self.launch_budget) {
+            self.failed_open(OpenStage::Open, ErrorValue::OTHER);
             return ProjectRouteOutcome::failed_undetermined(
                 root_text,
                 RouteFailure::DeadlineExpired,
@@ -411,34 +428,48 @@ impl ProjectRouteOperation {
         let service =
             match OwnerActivationService::start(registry_dir, Arc::clone(&self.owner_window)) {
                 Ok(service) => service,
-                Err(_) => {
+                Err(error) => {
+                    self.failed_open(OpenStage::Open, ErrorValue::io(&error));
                     return ProjectRouteOutcome::failed_undetermined(
                         root_text,
                         RouteFailure::RegistryUnavailable,
-                    )
+                    );
                 }
             };
         if !project.install_owner_activation(service) {
+            self.failed_open(OpenStage::Open, ErrorValue::OTHER);
             return ProjectRouteOutcome::failed_undetermined(
                 root_text,
                 RouteFailure::RegistryUnavailable,
             );
         }
         if !self.session.adopt_if_empty(project) {
+            self.failed_open(OpenStage::Open, ErrorValue::OTHER);
             return ProjectRouteOutcome::failed_undetermined(
                 root_text,
                 RouteFailure::RegistryUnavailable,
             );
         }
-        recent_projects::remember(&self.app_local_data_dir, root, clock.now_ms());
+        recent_projects::remember(
+            &self.app_local_data_dir,
+            root,
+            clock.now_ms(),
+            &self.project_observers.log,
+        );
         ProjectRouteOutcome::AdoptedHere { root: root_text }
     }
 }
 
 impl RouteOperation for ProjectRouteOperation {
     fn canonicalize(&self, chosen_root: &Path) -> Result<PathBuf, RouteFailure> {
-        project_identity::require_canonical_root(chosen_root)
-            .map_err(|_| RouteFailure::ProjectUnavailable)
+        project_identity::require_canonical_root(chosen_root).map_err(|error| {
+            self.failed_open(OpenStage::Resolve, ErrorValue::io(&error));
+            RouteFailure::ProjectUnavailable
+        })
+    }
+
+    fn expired(&self) {
+        self.failed_open(OpenStage::Open, ErrorValue::OTHER);
     }
 
     fn perform(
@@ -454,15 +485,16 @@ impl RouteOperation for ProjectRouteOperation {
             .unwrap_or(SelfState::Empty);
         let action = match resolve(canonical_root, self_state, &self.registry) {
             Ok(action) => action,
-            Err(_) => {
+            Err(error) => {
+                self.failed_open(OpenStage::Resolve, ErrorValue::io(&error));
                 return ProjectRouteOutcome::failed_undetermined(
                     canonical_root.to_string_lossy().into_owned(),
                     RouteFailure::RegistryUnavailable,
-                )
+                );
             }
         };
 
-        match action {
+        let outcome = match action {
             Action::AlreadyOpenHere { root } => ProjectRouteOutcome::AlreadyOpenHere {
                 root: root.to_string_lossy().into_owned(),
             },
@@ -507,7 +539,18 @@ impl RouteOperation for ProjectRouteOperation {
                     ProjectFailureRoute::Launch,
                 )
             }
+        };
+        // `adopt` records its own failures, with the error it holds.
+        if matches!(
+            outcome,
+            ProjectRouteOutcome::Failed {
+                failure_route: ProjectFailureRoute::Raise | ProjectFailureRoute::Launch,
+                ..
+            }
+        ) {
+            self.failed_open(OpenStage::Open, ErrorValue::OTHER);
         }
+        outcome
     }
 }
 
@@ -863,6 +906,51 @@ mod tests {
         assert!(
             matches!(notices[4], ProjectRoutingNotice::Finished { ref outcome, .. } if matches!(outcome, ProjectRouteOutcome::Failed { reason: RouteFailure::DeadlineExpired, .. }))
         );
+    }
+
+    #[test]
+    fn an_open_request_that_expires_before_it_starts_is_recorded_once_without_its_path() {
+        let data = tempfile::TempDir::new().unwrap();
+        let parent = tempfile::TempDir::new().unwrap();
+        let project = parent.path().join("folder-nobody-may-log");
+        std::fs::create_dir(&project).unwrap();
+        let log = crate::store::log::AppLog::open(data.path());
+        let operation = Arc::new(ProjectRouteOperation {
+            registry: Arc::new(InstanceRegistry::new(data.path())),
+            session: ProjectRoutingSession::new(crate::commands::project::new_session()),
+            app_local_data_dir: data.path().to_path_buf(),
+            project_observers: ProjectObservers {
+                log: log.clone(),
+                ..Default::default()
+            },
+            launcher: Arc::new(DetachedLauncher::current().unwrap()),
+            activation: Arc::new(SystemRequesterActivation),
+            owner_window: Arc::new(VisibleWindow),
+            raise_budget: PROJECT_ROUTE_RAISE_BUDGET,
+            launch_budget: Duration::ZERO,
+        });
+        // No time at all: the request has expired by the moment it would start.
+        let router = ProjectRouter::with_operation(
+            operation,
+            Arc::new(RecordingObserver::default()),
+            Arc::new(TestClock::new(100)),
+            Duration::ZERO,
+        );
+
+        assert!(matches!(
+            router.route(&project),
+            ProjectRouteOutcome::Failed {
+                reason: RouteFailure::DeadlineExpired,
+                ..
+            }
+        ));
+
+        log.flush(Duration::from_secs(10));
+        let text = std::fs::read_to_string(data.path().join("logs/app/emend.jsonl")).unwrap();
+        assert_eq!(text.matches("project.open_failed").count(), 1, "{text}");
+        assert!(text.contains(r#""route":"in_app""#), "{text}");
+        assert!(text.contains(r#""stage":"open""#), "{text}");
+        assert!(!text.contains("folder-nobody-may-log"), "{text}");
     }
 
     #[test]

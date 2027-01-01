@@ -717,7 +717,14 @@ These events replace no message:
 | `checkpoint.recovery_failed` | project | error | error value | could not recover an interrupted checkpoint (`agent/project.rs`) |
 | `checkpoint.links_refused` | project | warning | error value | hard links refused, or a Git lock not linked (`gitops/main_checkout/locks.rs`, `gitops/main_checkout.rs`) |
 | `checkpoint.folder_skipped` | project | warning | error value | skipped an unreadable folder (`gitops/main_checkout/scope.rs`) |
+| `checkpoint.failed` | project | error | error value | could not save automatic history (`gitops/automatic_history.rs`) |
 | `ignore_probe.removal_failed` | project | warning | error value | could not remove its ignore-rule probe (`store/gitignore.rs`) |
+| `recent_list.read_failed` | app | warning | error value | could not read the recent list (`commands/project.rs`) |
+| `recent_list.write_failed` | app | warning | error value | could not add the project to the recent list (`store/recent_projects.rs`) |
+| `change_records.read_failed` | project | warning | error value | could not read a saved document's change records (`commands/changes.rs`) |
+| `change_records.write_failed` | project | warning | error value | could not keep a change's record with its saved text (`commands/changes.rs`) |
+| `v1_import.file_failed` | project | warning | none, and never the file's name | could not import a version 1 file, once for each file (`store/import_v1.rs`) |
+| `v1_import.failed` | project | error | error value | could not import the version 1 data (`store/import_v1.rs`) |
 
 - **The loose lines go.** Each message above stops being printed, except TD-28's line, which TD-28 requires. (7) adds one line of its own. What the tests, benchmarks, build script and helper crates print is not Emend's log and stays as it is.
 - **A document's UUID** is the one `.emend/docs.json` already maps to its path, and only where it reads as a UUID. Logging never mints one.
