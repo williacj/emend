@@ -22,6 +22,7 @@ import { createFixtureProject } from "./support/fixtureProject.mjs";
 import { runFakeAgentScenario } from "./support/fakeAgent.mjs";
 import { post } from "./support/testDriverClient.mjs";
 import { permissionDriver } from "./support/permissionDriver.mjs";
+import { recordSaveEvidence } from "./support/saveFailureEvidence.mjs";
 
 // CodeMirror resolves its own "Mod-" keybindings (Cmd/Ctrl+S, Cmd/Ctrl+A) against the browser's
 // reported platform — Chromium reports the *host* OS even in headless mode, so the modifier this
@@ -2164,6 +2165,7 @@ test.describe("P2a-2 walking skeleton", () => {
     );
 
     await editor.click();
+    const evidence = recordSaveEvidence(page, () => project.readSaved());
     await page.keyboard.press(`${mod}+a`);
     const autosaved = finished("/save_document");
     await page.keyboard.type("# Walking skeleton\n\n");
@@ -2179,7 +2181,12 @@ test.describe("P2a-2 walking skeleton", () => {
     await page.keyboard.type("Saved after a late read.");
     await page.keyboard.press(`${mod}+s`);
 
-    await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\nSaved after a late read.");
+    try {
+      await expect.poll(() => project.readSaved()).toBe("# Walking skeleton\n\nSaved after a late read.");
+    } catch (error) {
+      error.message += `\n\n${await evidence.describe()}`;
+      throw error;
+    }
   });
 
   test("file-backed rich text uses the bundled document-body typography (#2386)", async ({
@@ -3484,6 +3491,71 @@ test.describe("P2a-6 tabs, session restore, dirty-close guard", () => {
   async function pauseAutosave(page) {
     await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
   }
+
+  /**
+   * Saves over a recorded draft and restarts with no session write answered from the file write on.
+   * `beforeTheFile` says what happens to a session write asked for ahead of it.
+   */
+  async function saveAndRestart(page, beforeTheFile) {
+    await page.goto("/");
+    await pauseAutosave(page);
+    await openTab(page, project.path);
+    const editor = page.locator(".cm-content:visible");
+    await expect(editor).toContainText("First doc");
+    await editor.click();
+    await page.keyboard.press(`${mod}+End`);
+
+    // The first keystroke turns the tab dirty, which is when the session records a draft.
+    const draftRecorded = page.waitForResponse((response) =>
+      response.url().endsWith("/save_tab_session") &&
+      response.request().postDataJSON().session.tabs.some((tab) => tab.unsavedContent !== null));
+    await page.keyboard.type("A");
+    await draftRecorded;
+    await page.keyboard.type(" later addition");
+
+    // The app ends having answered no session write from the file write on.
+    let fileWriteIssued = false;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/save_document")) fileWriteIssued = true;
+    });
+    let heldWrite;
+    const held = new Promise((resolve) => {
+      heldWrite = resolve;
+    });
+    await page.route("**/save_tab_session", async (route) => {
+      if (fileWriteIssued) heldWrite();
+      else await beforeTheFile(route);
+    });
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toContain("A later addition");
+    const saved = project.readSaved();
+    await held;
+
+    await page.reload();
+    await page.unroute("**/save_tab_session");
+    await pauseAutosave(page);
+
+    await expect(editor).toContainText("A later addition");
+    const tab = page.getByRole("tab", { name: project.path, exact: false });
+    await expect(tab).toHaveAttribute("data-dirty", "false");
+    const rewritten = page.waitForResponse("**/save_document");
+    await editor.click();
+    await page.keyboard.press(`${mod}+s`);
+    await rewritten;
+    expect(project.readSaved()).toBe(saved);
+  }
+
+  test("a restart before the session records a save shows the saved text, not the older draft (#442)", async ({
+    page,
+  }) => {
+    await saveAndRestart(page, (route) => route.continue());
+  });
+
+  test("a save whose session write failed still shows the saved text after a restart (#442)", async ({
+    page,
+  }) => {
+    await saveAndRestart(page, (route) => route.abort("failed"));
+  });
 
   test("open two tabs -> switch preserves each tab's state -> reload restores the session incl. unsaved content -> dirty-close guard (cancel then save)", async ({
     page,

@@ -4,6 +4,9 @@
 use std::io;
 
 use serde::Serialize;
+use tauri::State;
+
+use crate::store::log::{AppEvent, AppLog, ErrorValue};
 
 /// Every address Emend may hand to the operating system. The provider install pages (FR-X-7) are
 /// mirrored by `src/onboarding/providerMeta.ts`.
@@ -27,18 +30,33 @@ pub fn open_external_link_with(
     if !ALLOWED_ADDRESSES.contains(&url) {
         return Err(ExternalLinkError::AddressNotAllowed);
     }
-    open(url).map_err(|error| {
-        eprintln!("Emend could not open the browser: {error}");
-        ExternalLinkError::OpenFailed
+    open(url).map_err(|_| ExternalLinkError::OpenFailed)
+}
+
+/// [`open_external_link_with`], recording an opener that failed in `log` (TD-34). The record never
+/// holds the address.
+pub fn open_external_link_logging(
+    url: &str,
+    log: &AppLog,
+    open: impl FnOnce(&str) -> io::Result<()>,
+) -> Result<(), ExternalLinkError> {
+    open_external_link_with(url, |address| {
+        open(address).inspect_err(|error| {
+            log.record(AppEvent::ExternalLinkOpenFailed(ErrorValue::io(error)))
+        })
     })
 }
 
 /// `async` + `spawn_blocking` for the same reason as `detect_providers`: the operating system's
 /// handler may be slow, and a sync command would hold the Tauri main thread while it is.
 #[tauri::command]
-pub async fn open_external_link(url: String) -> Result<(), ExternalLinkError> {
+pub async fn open_external_link(
+    url: String,
+    log: State<'_, AppLog>,
+) -> Result<(), ExternalLinkError> {
+    let log = log.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        open_external_link_with(&url, open_in_default_browser)
+        open_external_link_logging(&url, &log, open_in_default_browser)
     })
     .await
     .unwrap_or(Err(ExternalLinkError::OpenFailed))

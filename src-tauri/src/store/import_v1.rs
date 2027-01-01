@@ -27,11 +27,14 @@
 //! project-relative path, mint/reuse that document's UUID, persist the converted
 //! events/records through the store's normal append path, and finally retire the
 //! legacy directories ([`mark_legacy_sidecars_migrated`]) once every document has
-//! been attempted.
+//! been attempted. A store write that fails leaves the legacy directories in place,
+//! so a later open tries again. Opening a project runs this ([`upgrade_on_open`]).
 //!
 //! An interrupted upgrade is finished by running it again: comment events the log already holds
 //! are not appended twice, and a legacy directory is read only while its `.v1-migrated` name is
 //! free. A sidecar whose name decodes to a path outside the project is left unread and reported.
+//! While a symbolic or hard link stands where the upgrade would write, it writes nothing
+//! (FR-ED-1).
 //! The disk-facing pieces that don't depend on doc identity
 //! ([`read_v1_comments`]/[`read_v1_track_changes`], including the
 //! truncated/corrupt-JSON ugly case) remain usable standalone for a caller that
@@ -58,26 +61,29 @@
 //!
 //! # Anchor resolution (D17/TD-6 reuse, not reinvention)
 //!
-//! v1 comments carry a byte/UTF-16-ambiguous `start_offset`/`end_offset` plus the
-//! exact quoted `text_snapshot` — no captured context. Resolution tries, in order:
-//! 1. **Exact slice match** — `doc[start_offset..end_offset] == text_snapshot`. The
-//!    common case (first-open migration, document unchanged since v1 wrote it).
-//! 2. **[`textops::Anchor::fuzzy_reanchor`]** (D17/P1-5b), fed the v1 snapshot with
-//!    empty captured context (v1 never stored any) — its token-exact stage 1 finds
-//!    the identical text anywhere else in the document without needing correct
-//!    offsets at all, which is exactly what recovers the CRLF-era ugly case (v1's
-//!    line/col secondary anchors go unused here: byte offsets shift when
-//!    `\r\n`-authored text is re-saved `\n`-normalized, but the quoted text itself
-//!    is untouched, so the token-exact search still finds it).
-//! 3. Otherwise, or when stage 2 only finds text that differs from the quote: a
-//!    **counted orphan** (D17's "never guess" rule; test-plan §3's "resolves to equal
-//!    text or is a counted orphan").
+//! v1 comments carry `start_offset`/`end_offset` plus the exact quoted
+//! `text_snapshot` — no captured context. v1's editor counted UTF-16 code units,
+//! possibly over LF text without the byte-order mark, so those readings of an offset
+//! are tried before a byte reading ([`v1_offset_starts`]). Resolution tries, in order:
+//! 1. **The quote at the stored offset**, in any of those readings and either line ending.
+//! 2. **The quote's only occurrence** in the document, wherever it now is.
+//! 3. When the quote does not occur as written, [`textops::Anchor::fuzzy_reanchor`]
+//!    (D17/P1-5b) with empty context, accepted only if the words equal the quote's
+//!    (a rewrapped paragraph).
+//! 4. Otherwise — the quote is gone, or occurs more than once away from its offset — a
+//!    **counted orphan** (D17's "never guess" rule). A reader places such an anchor only
+//!    where the quote occurs exactly once ([`is_unplaced`]), never on similar text.
 //!
 //! Track-changes anchors have no stored snapshot at all in v1 (only
 //! `start_offset` — "the actual change content lives in the markdown as
-//! CriticMarkup; this stores attribution … only"), so resolution instead looks for
-//! a live CriticMarkup marker whose span starts at that exact offset
-//! ([`textops::parse`]); no marker there is an orphan.
+//! CriticMarkup; this stores attribution … only"), so resolution instead pairs the
+//! changes with the document's live CriticMarkup markers. Text edited above a marker
+//! moves it, and may move another marker onto its stored offset, but does not reorder
+//! markers. So changes and markers are paired in document order, kind for kind, as
+//! many as can be. Of those pairings the likeliest is the one that needs text edited
+//! in the fewest places, counting none for text that shrank where a change is now
+//! gone, and then the one that moves the fewest changes. Where the likeliest pairings
+//! disagree about a change, it is an orphan.
 //!
 //! # Mixed-vintage v1 input
 //!
@@ -101,6 +107,7 @@ use crate::commands::path_confine::confine;
 use crate::store::changes::SCHEMA_VERSION as CHANGE_SCHEMA_VERSION;
 use crate::store::changes::{ChangeRecord, ChangeType};
 use crate::store::comments::{CommentEvent, EventKind, SCHEMA_VERSION as COMMENT_SCHEMA_VERSION};
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 use crate::store::service::{SidecarError, SidecarStore};
 use textops::{Anchor, Document, ReAnchor, Revision};
 
@@ -148,11 +155,19 @@ pub struct V1ChangeEntry {
     pub id: String,
     #[serde(rename = "type")]
     pub change_type: V1ChangeType,
+    #[serde(deserialize_with = "change_offset")]
     pub start_offset: usize,
     pub author: String,
     pub timestamp: String,
     #[serde(default)]
     pub group_id: Option<String>,
+}
+
+/// Reads a change's offset, refusing one past any document's end: it marks the file as damaged,
+/// and the pairing arithmetic ([`likeliest_pairs`]) has no room for it. A comment's offsets need
+/// no limit, because its quote places it.
+fn change_offset<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    u32::deserialize(deserializer).map(|offset| offset as usize)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -218,15 +233,29 @@ fn resolve_comment_anchor(doc: Option<&Document>, range: &V1TextRange) -> Commen
     };
     let text = doc.text();
 
-    if let Some(slice) = safe_slice(text, range.start_offset, range.end_offset) {
-        if slice == range.text_snapshot {
-            let length = range.end_offset - range.start_offset;
-            return CommentAnchorResolution::Resolved(Anchor::new(doc, range.start_offset, length));
+    let forms = line_ending_forms(&range.text_snapshot);
+
+    for start in v1_offset_starts(text, range.start_offset) {
+        if let Some(form) = forms.iter().find(|form| text[start..].starts_with(*form)) {
+            let (start, length) = whole_line_ending(text, start, form.len());
+            return CommentAnchorResolution::Resolved(Anchor::new(doc, start, length));
         }
     }
 
-    // Exact offsets didn't land on the quoted text (drift, or a CRLF-era byte vs.
-    // UTF-16 offset mismatch) — fall back to fuzzy re-anchor on the snapshot alone
+    let found = occurrences(text, &forms);
+    match found.iter().next() {
+        Some(&(start, length)) if found.len() == 1 => {
+            return CommentAnchorResolution::Resolved(Anchor::new(doc, start, length));
+        }
+        Some(_) => {
+            return CommentAnchorResolution::Orphan {
+                quote: range.text_snapshot.clone(),
+            };
+        }
+        None => {}
+    }
+
+    // The quote does not occur as written — fall back to fuzzy re-anchor on the snapshot alone
     // (D17/P1-5b; v1 never captured context, so both sides are empty here, which
     // `fuzzy_reanchor` treats as an always-truncated, safely-excluded side).
     let phantom = Anchor {
@@ -262,32 +291,276 @@ fn orphaned_anchor(range: &V1TextRange) -> Anchor {
         text_snapshot: range.text_snapshot.clone(),
         context_before: String::new(),
         context_after: String::new(),
-        base_revision: Revision::of(&format!("\0v1-orphan:{}", range.text_snapshot)),
+        base_revision: orphan_revision(&range.text_snapshot),
     }
 }
 
-/// Resolve a v1 track-change's anchor: find the live CriticMarkup marker whose
-/// full span starts exactly at `start_offset` (§ module docs — v1 stored no
-/// snapshot/length for changes, only the offset). `None` means no such marker
-/// exists any more (accepted/rejected/hand-edited away, or offset drift) — a
-/// counted orphan with a best-effort quote (up to 40 bytes of the live text at
-/// that offset, if still in bounds; v1 has nothing better to offer here).
-///
-/// Takes the document's already-parsed markers (rather than re-parsing raw text)
-/// so a caller resolving many changes against the same file parses it once, not
-/// once per change.
-fn resolve_change_anchor(
-    doc: Option<&Document>,
+fn orphan_revision(quote: &str) -> Revision {
+    Revision::of(&format!("\0v1-orphan:{quote}"))
+}
+
+/// Whether `anchor` is a comment the import could not place. Such an anchor holds no context, so
+/// only the quote itself may place it ([`place_unique_quote`]).
+pub fn is_unplaced(anchor: &Anchor) -> bool {
+    anchor.base_revision == orphan_revision(&anchor.text_snapshot)
+}
+
+/// An anchor on `quote`'s only occurrence in `doc`, in either line ending.
+pub fn place_unique_quote(doc: &Document, quote: &str) -> Option<Anchor> {
+    let found = occurrences(doc.text(), &line_ending_forms(quote));
+    let &(start, length) = found.iter().next()?;
+    (found.len() == 1).then(|| Anchor::new(doc, start, length))
+}
+
+/// `quote` as written, with LF endings and with CRLF endings.
+fn line_ending_forms(quote: &str) -> [String; 3] {
+    let lf = quote.replace("\r\n", "\n");
+    let crlf = lf.replace('\n', "\r\n");
+    [quote.to_string(), lf, crlf]
+}
+
+/// The match at `start`, widened to take in the CR where it begins on the LF of a CRLF, so it
+/// never splits a line ending and one passage is one match whichever form found it.
+fn whole_line_ending(text: &str, start: usize, length: usize) -> (usize, usize) {
+    if text[start..].starts_with('\n') && text[..start].ends_with('\r') {
+        (start - 1, length + 1)
+    } else {
+        (start, length)
+    }
+}
+
+/// Every place any of `forms` occurs in `text`, overlapping ones included, as `(start, length)`.
+fn occurrences(text: &str, forms: &[String]) -> BTreeSet<(usize, usize)> {
+    let mut found = BTreeSet::new();
+    for form in forms {
+        let Some(first) = form.chars().next() else {
+            continue;
+        };
+        let mut from = 0;
+        while let Some(at) = text[from..].find(form.as_str()) {
+            found.insert(whole_line_ending(text, from + at, form.len()));
+            from += at + first.len_utf8();
+        }
+    }
+    found
+}
+
+/// The byte positions a v1 offset may name, most likely first: UTF-16 code units over LF text,
+/// UTF-16 code units over the text as it is, then bytes.
+fn v1_offset_starts(text: &str, offset: usize) -> Vec<usize> {
+    [
+        utf16_position(text, offset, true),
+        utf16_position(text, offset, false),
+        text.is_char_boundary(offset).then_some(offset),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The byte position `units` UTF-16 code units past any byte-order mark, counting CRLF as one
+/// unit when `crlf_is_one`.
+fn utf16_position(text: &str, units: usize, crlf_is_one: bool) -> Option<usize> {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let skipped = text.len() - body.len();
+    let mut seen = 0;
+    for (at, character) in body.char_indices() {
+        if seen == units {
+            return Some(skipped + at);
+        }
+        if crlf_is_one && character == '\r' && body[at + 1..].starts_with('\n') {
+            continue;
+        }
+        seen += character.len_utf16();
+    }
+    (seen == units).then_some(text.len())
+}
+
+/// The live marker each of `changes` is recorded against, in the order of `changes` (§ module
+/// docs — v1 stored no snapshot or length for a change, only its offset). `None` is a counted
+/// orphan. No marker is given to two changes.
+fn match_change_markers<'a>(
+    changes: &[V1ChangeEntry],
+    text: &str,
+    markers: &'a [textops::Markup],
+) -> Vec<Option<&'a textops::Markup>> {
+    let mut by_offset: Vec<usize> = (0..changes.len()).collect();
+    by_offset.sort_by_key(|&at| changes[at].start_offset);
+    let recorded: Vec<&V1ChangeEntry> = by_offset.iter().map(|&at| &changes[at]).collect();
+
+    let readings =
+        marker_offsets(text, markers).map(|offsets| likeliest_pairs(&recorded, markers, &offsets));
+    let fewest = readings.iter().map(|(edits, _)| *edits).min();
+
+    // The pairs any likeliest reading holds, by their place in the alignment.
+    let mut held: Vec<BTreeSet<(usize, usize)>> = Vec::new();
+    for (edits, pairs) in &readings {
+        if Some(*edits) == fewest {
+            held.resize(pairs.len(), BTreeSet::new());
+            for (place, found) in held.iter_mut().zip(pairs) {
+                place.extend(found);
+            }
+        }
+    }
+
+    let mut matched = vec![None; changes.len()];
+    for place in held {
+        if let (1, Some(&(change, marker))) = (place.len(), place.first()) {
+            matched[by_offset[change]] = Some(&markers[marker]);
+        }
+    }
+    matched
+}
+
+/// Where each marker starts, as each kind of v1 offset would count it ([`v1_offset_starts`]).
+fn marker_offsets(text: &str, markers: &[textops::Markup]) -> [Vec<usize>; 3] {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let skipped = text.len() - body.len();
+    let before = |marker: &textops::Markup| &body[..marker.full.start - skipped];
+    let units = |marker| before(marker).encode_utf16().count();
+    [
+        markers
+            .iter()
+            .map(|marker| units(marker) - before(marker).matches("\r\n").count())
+            .collect(),
+        markers.iter().map(units).collect(),
+        markers.iter().map(|marker| marker.full.start).collect(),
+    ]
+}
+
+/// What a pairing of changes with markers says was edited since v1 recorded them. Less is
+/// likelier: first the places text must have been edited, then the changes that have moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Edits {
+    places: usize,
+    moved: usize,
+}
+
+impl std::ops::Add for Edits {
+    type Output = Edits;
+
+    fn add(self, other: Edits) -> Edits {
+        Edits {
+            places: self.places + other.places,
+            moved: self.moved + other.moved,
+        }
+    }
+}
+
+/// What it takes for the change at `index` to now be `shift` past its offset, when the change
+/// paired before it is at `previous` (its index and shift). A shift that differs needs an edit of
+/// its own, unless text shrank where a change between them was accepted or rejected.
+fn edits_between(previous: Option<(usize, isize)>, index: usize, shift: isize) -> Edits {
+    let (next, before) = previous.map_or((0, 0), |(at, shift)| (at + 1, shift));
+    let resolved = shift < before && index > next;
+    Edits {
+        places: usize::from(shift != before && !resolved),
+        moved: usize::from(shift != 0),
+    }
+}
+
+/// The likeliest ways to pair `recorded` (in offset order) with `markers` of the same kind, keeping
+/// document order and pairing as many as can be: the edits they assume, and for each place in the
+/// alignment every `(change, marker)` one of them puts there.
+fn likeliest_pairs(
+    recorded: &[&V1ChangeEntry],
     markers: &[textops::Markup],
-    start_offset: usize,
-) -> Option<Anchor> {
-    let doc = doc?;
-    let marker = markers.iter().find(|m| m.full.start == start_offset)?;
-    Some(Anchor::new(
-        doc,
-        marker.full.start,
-        marker.full.end - marker.full.start,
-    ))
+    offsets: &[usize],
+) -> (Edits, Vec<Vec<(usize, usize)>>) {
+    let (changes, found) = (recorded.len(), markers.len());
+    let same = |change: usize, marker: usize| {
+        recorded[change].change_type == marker_change_type(&markers[marker])
+    };
+    // The most pairs possible among the first `c` changes and `m` markers, and among the rest.
+    let mut head = vec![vec![0; found + 1]; changes + 1];
+    let mut tail = head.clone();
+    for c in 0..changes {
+        for m in 0..found {
+            head[c + 1][m + 1] = if same(c, m) {
+                head[c][m] + 1
+            } else {
+                head[c][m + 1].max(head[c + 1][m])
+            };
+        }
+    }
+    for c in (0..changes).rev() {
+        for m in (0..found).rev() {
+            tail[c][m] = if same(c, m) {
+                tail[c + 1][m + 1] + 1
+            } else {
+                tail[c + 1][m].max(tail[c][m + 1])
+            };
+        }
+    }
+
+    // Every pair some largest alignment holds, by its place in that alignment.
+    let mut places: Vec<Vec<(usize, usize)>> = vec![Vec::new(); tail[0][0]];
+    for c in 0..changes {
+        for m in 0..found {
+            if same(c, m) && head[c][m] + 1 + tail[c + 1][m + 1] == tail[0][0] {
+                places[head[c][m]].push((c, m));
+            }
+        }
+    }
+
+    let shift = |(c, m): (usize, usize)| offsets[m] as isize - recorded[c].start_offset as isize;
+    let step = |from: (usize, usize), to: (usize, usize)| {
+        edits_between(Some((from.0, shift(from))), to.0, shift(to))
+    };
+    let follows = |from: (usize, usize), to: (usize, usize)| from.0 < to.0 && from.1 < to.1;
+
+    // The fewest edits from the start up to each pair, and from each pair to the end.
+    let mut up_to: Vec<Vec<Edits>> = Vec::with_capacity(places.len());
+    for (place, pairs) in places.iter().enumerate() {
+        let costs = pairs.iter().map(|&pair| match place.checked_sub(1) {
+            None => edits_between(None, pair.0, shift(pair)),
+            Some(last) => places[last]
+                .iter()
+                .zip(&up_to[last])
+                .filter(|(&from, _)| follows(from, pair))
+                .map(|(&from, &cost)| cost + step(from, pair))
+                .min()
+                .unwrap_or_default(),
+        });
+        let costs = costs.collect();
+        up_to.push(costs);
+    }
+    let mut onward: Vec<Vec<Edits>> = vec![Vec::new(); places.len()];
+    for (place, pairs) in places.iter().enumerate().rev() {
+        let costs = pairs.iter().map(|&pair| {
+            places.get(place + 1).map_or_else(Edits::default, |next| {
+                next.iter()
+                    .zip(&onward[place + 1])
+                    .filter(|(&to, _)| follows(pair, to))
+                    .map(|(&to, &cost)| step(pair, to) + cost)
+                    .min()
+                    .unwrap_or_default()
+            })
+        });
+        onward[place] = costs.collect();
+    }
+
+    let fewest = up_to
+        .last()
+        .and_then(|costs| costs.iter().copied().min())
+        .unwrap_or_default();
+    for (place, pairs) in places.iter_mut().enumerate() {
+        let mut costs = up_to[place].iter().zip(&onward[place]);
+        pairs.retain(|_| {
+            costs
+                .next()
+                .is_some_and(|(&before, &after)| before + after == fewest)
+        });
+    }
+    (fewest, places)
+}
+
+fn marker_change_type(marker: &textops::Markup) -> V1ChangeType {
+    match marker.kind {
+        textops::MarkupKind::Insertion { .. } => V1ChangeType::Insertion,
+        textops::MarkupKind::Deletion { .. } => V1ChangeType::Deletion,
+        textops::MarkupKind::Substitution { .. } => V1ChangeType::Substitution,
+    }
 }
 
 /// Best-effort quote for an orphaned track-change: up to 40 bytes of live text at
@@ -311,17 +584,6 @@ fn ceil_within(text: &str, mut index: usize) -> usize {
         index += 1;
     }
     index
-}
-
-fn safe_slice(text: &str, start: usize, end: usize) -> Option<&str> {
-    if start > end
-        || end > text.len()
-        || !text.is_char_boundary(start)
-        || !text.is_char_boundary(end)
-    {
-        return None;
-    }
-    Some(&text[start..end])
 }
 
 // --- comments migration --------------------------------------------------------
@@ -470,8 +732,13 @@ pub fn migrate_changes(
     let doc = doc_text.map(Document::new);
     let markers: Vec<textops::Markup> = doc_text.map(textops::parse).unwrap_or_default();
 
-    for entry in &metadata.changes {
-        match resolve_change_anchor(doc.as_ref(), &markers, entry.start_offset) {
+    let matched = match_change_markers(&metadata.changes, doc_text.unwrap_or_default(), &markers);
+
+    for (entry, marker) in metadata.changes.iter().zip(matched) {
+        let anchor = doc.as_ref().zip(marker).map(|(doc, marker)| {
+            Anchor::new(doc, marker.full.start, marker.full.end - marker.full.start)
+        });
+        match anchor {
             Some(anchor) => {
                 let timestamp = parse_v1_timestamp(&entry.timestamp);
                 records.push(ChangeRecord {
@@ -605,6 +872,20 @@ pub fn decode_v1_sidecar_stem(stem: &str) -> String {
     stem.replace("__", "/")
 }
 
+/// Brings a project's version 1 comments and tracked changes in as it is opened (D22). A failure
+/// never stops the open (FR-X-5): each file that could not be imported, or the reason none could,
+/// is recorded in `log`, which holds no path (TD-34).
+pub fn upgrade_on_open(repo_root: &Path, log: &ProjectLog) {
+    match run_v1_upgrade(&SidecarStore::new(repo_root), repo_root) {
+        Ok(summary) => {
+            for _ in summary.failed_files {
+                log.record(ProjectEvent::V1ImportFileFailed);
+            }
+        }
+        Err(error) => log.record(ProjectEvent::V1ImportFailed(ErrorValue::io(&error))),
+    }
+}
+
 /// Tallies for one project-wide [`run_v1_upgrade`] (test-plan §3's counted-invariant discipline,
 /// extended to the project level). `failed_files` names any legacy sidecar this run could not
 /// read/parse/persist, or refused because its name decodes to a path outside the project — never
@@ -633,29 +914,33 @@ pub struct V1UpgradeSummary {
 /// reuses that document's UUID (`SidecarStore::get_or_mint_for_path` — TD §3.2b), reads the live
 /// document text if present (for anchor resolution, § module docs), converts and persists its
 /// comments (if any) and its tracked changes (if any) through the store, and counts the result.
-/// Legacy directories are retired **after** every document has been attempted, regardless of
-/// individual failures — retiring is non-destructive (rename aside, never delete, §
-/// `mark_legacy_sidecars_migrated`), so a partially-failed run still leaves the raw v1 data
-/// recoverable by hand.
+/// Legacy directories are retired **after** every document has been attempted, unless the store
+/// failed a write, which a later run may complete. A file that cannot be read or parsed does not
+/// keep them: retiring renames aside and never deletes, so it stays recoverable by hand.
 pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1UpgradeSummary> {
     let mut summary = V1UpgradeSummary::default();
 
     let [comments_dir, changes_dir] =
         LEGACY_DIRS.map(|(old, migrated)| unmigrated_dir(repo_root, old, migrated));
+    let mut store_failed = false;
+    let linked = sidecar_outputs_hold_a_link(&repo_root.join(".emend"));
 
     for stem in legacy_sidecar_stems([&comments_dir, &changes_dir])? {
         let sidecar_in = |dir: &Option<PathBuf>| {
             dir.as_ref()
                 .map(|dir| dir.join(format!("{stem}.json")))
-                .filter(|file| file.exists())
+                // A link that leads nowhere is still a file to report.
+                .filter(|file| file.symlink_metadata().is_ok())
         };
         let comments_path = sidecar_in(&comments_dir);
         let changes_path = sidecar_in(&changes_dir);
 
         let path = decode_v1_sidecar_stem(&stem);
-        let registered = confine(repo_root, &path).ok().and_then(|document| {
-            let doc_id = store.get_or_mint_for_path(&path).ok()?;
-            Some((document, doc_id))
+        let importable = confine(repo_root, &path).ok().filter(|_| !linked);
+        let registered = importable.and_then(|document| {
+            let doc_id = store.get_or_mint_for_path(&path);
+            store_failed |= doc_id.is_err();
+            Some((document, doc_id.ok()?))
         });
         let Some((document, doc_id)) = registered else {
             summary
@@ -673,6 +958,7 @@ pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1Up
                     if persist_comment_events(store, doc_id, &migration.events, &mut summary)
                         .is_err()
                     {
+                        store_failed = true;
                         summary.failed_files.push(comments_path);
                     }
                 }
@@ -687,7 +973,10 @@ pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1Up
                     summary.change_orphans += migration.orphans.len();
                     match store.append_change_records(doc_id, &migration.records) {
                         Ok(()) => summary.change_records_written += migration.records.len(),
-                        Err(_) => summary.failed_files.push(changes_path),
+                        Err(_) => {
+                            store_failed = true;
+                            summary.failed_files.push(changes_path);
+                        }
                     }
                 }
                 Err(_) => summary.failed_files.push(changes_path),
@@ -697,8 +986,59 @@ pub fn run_v1_upgrade(store: &SidecarStore, repo_root: &Path) -> io::Result<V1Up
         summary.documents_migrated += 1;
     }
 
-    mark_legacy_sidecars_migrated(repo_root)?;
+    if !store_failed && !linked {
+        mark_legacy_sidecars_migrated(repo_root)?;
+    }
     Ok(summary)
+}
+
+/// Whether a write of the upgrade could follow a link out of Emend's own files, and so into a
+/// document: a symbolic link, or a file that has another name. A project can bring links with it.
+/// What cannot be examined counts as one.
+fn sidecar_outputs_hold_a_link(emend: &Path) -> bool {
+    fn holds_a_link(path: &Path) -> io::Result<bool> {
+        let kind = path.symlink_metadata()?.file_type();
+        if kind.is_dir() {
+            for entry in fs::read_dir(path)? {
+                if holds_a_link(&entry?.path())? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(kind.is_symlink() || (kind.is_file() && name_count(path)? > 1))
+    }
+    let absent_or = |found: io::Result<bool>| {
+        found.unwrap_or_else(|error| error.kind() != io::ErrorKind::NotFound)
+    };
+    absent_or(emend.symlink_metadata().map(|found| found.is_symlink()))
+        || ["docs.json.tmp", "comments", "changes"]
+            .iter()
+            .any(|output| absent_or(holds_a_link(&emend.join(output))))
+}
+
+/// How many names (hard links) the file at `path` has.
+#[cfg(unix)]
+fn name_count(path: &Path) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(path.symlink_metadata()?.nlink())
+}
+
+/// How many names (hard links) the file at `path` has.
+#[cfg(windows)]
+fn name_count(path: &Path) -> io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let file = fs::File::open(path)?;
+    // SAFETY: the structure is plain integers, for which all zeroes is a value.
+    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open for the whole call, and `information` is a valid place to write.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(information.nNumberOfLinks.into())
 }
 
 /// Appends the events `doc_id`'s log does not already hold, so a run that follows an interrupted
@@ -734,8 +1074,10 @@ fn unmigrated_dir(repo_root: &Path, old: &str, migrated: &str) -> Option<PathBuf
 fn legacy_sidecar_stems(dirs: [&Option<PathBuf>; 2]) -> io::Result<Vec<String>> {
     let mut stems = BTreeSet::new();
     for dir in dirs.into_iter().flatten() {
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
+        let named =
+            |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", dir.display()));
+        for entry in fs::read_dir(dir).map_err(named)? {
+            let path = entry.map_err(named)?.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                     stems.insert(stem.to_string());
@@ -854,6 +1196,16 @@ mod comment_anchor_resolution_tests {
     }
 
     #[test]
+    fn a_repeated_quote_away_from_its_offset_is_an_orphan_not_a_guess() {
+        let doc = Document::new("quick, then quick.");
+        let range = comment_fixtures::range(3, 8, "quick");
+        assert!(matches!(
+            resolve_comment_anchor(Some(&doc), &range),
+            CommentAnchorResolution::Orphan { .. }
+        ));
+    }
+
+    #[test]
     fn a_missing_document_orphans_every_anchored_comment_with_its_quote() {
         let range = comment_fixtures::range(4, 9, "quick");
         match resolve_comment_anchor(None, &range) {
@@ -867,29 +1219,92 @@ mod comment_anchor_resolution_tests {
 mod change_anchor_resolution_tests {
     use super::*;
 
+    fn insertion_at(start_offset: usize) -> V1ChangeEntry {
+        V1ChangeEntry {
+            id: "ch1".to_string(),
+            change_type: V1ChangeType::Insertion,
+            start_offset,
+            author: "user".to_string(),
+            timestamp: String::new(),
+            group_id: None,
+        }
+    }
+
+    fn matched_text(doc_text: &str, start_offset: usize) -> Option<&str> {
+        let markers = textops::parse(doc_text);
+        match_change_markers(&[insertion_at(start_offset)], doc_text, &markers)[0]
+            .map(|marker| &doc_text[marker.full.clone()])
+    }
+
     #[test]
     fn a_marker_starting_exactly_at_the_stored_offset_resolves() {
-        let doc_text = "before {++inserted++} after";
-        let doc = Document::new(doc_text);
-        let markers = textops::parse(doc_text);
-        let anchor = resolve_change_anchor(Some(&doc), &markers, 7).expect("marker at offset 7");
         assert_eq!(
-            &doc_text[anchor.offset..anchor.offset + anchor.length],
-            "{++inserted++}"
+            matched_text("before {++inserted++} after", 7),
+            Some("{++inserted++}")
         );
     }
 
     #[test]
     fn no_marker_at_the_stored_offset_is_none() {
-        let doc_text = "no markup here at all";
-        let doc = Document::new(doc_text);
-        let markers = textops::parse(doc_text);
-        assert!(resolve_change_anchor(Some(&doc), &markers, 3).is_none());
+        assert_eq!(matched_text("no markup here at all", 3), None);
+        assert_eq!(matched_text("a {--deleted--} b", 2), None);
+    }
+
+    #[test]
+    fn more_markers_than_changes_away_from_the_offset_are_never_guessed_between() {
+        assert_eq!(matched_text("{++one++} and {++two++}", 3), None);
+    }
+
+    #[test]
+    fn a_change_takes_a_marker_only_where_the_likeliest_pairings_agree() {
+        let changes = [insertion_at(0), insertion_at(10)];
+        let matched = |doc_text: &str| {
+            let markers = textops::parse(doc_text);
+            match_change_markers(&changes, doc_text, &markers)
+                .into_iter()
+                .map(|marker| marker.map(|marker| doc_text[marker.full.clone()].to_string()))
+                .collect::<Vec<_>>()
+        };
+        let one = Some("{++one++}".to_string());
+        let two = Some("{++two++}".to_string());
+
+        assert_eq!(
+            matched("{++one++} {++two++} {++three++}"),
+            [one.clone(), two]
+        );
+        assert_eq!(matched("{++one++} x {++two++} {++three++}"), [one, None]);
+        // Ten characters typed above: the second change's offset now names the first's marker.
+        assert_eq!(
+            matched("xxxxxxxxxx{++one++} {++two++} {++three++}"),
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn a_marker_that_survives_keeps_its_change_whichever_other_is_gone() {
+        // Recorded in `{++one++} {++three++} {++five++}`.
+        let changes = [insertion_at(0), insertion_at(10), insertion_at(22)];
+        for (doc_text, expected) in [
+            ("one {++three++} {++five++}", [None, Some(4), Some(16)]),
+            ("{++one++} three {++five++}", [Some(0), None, Some(16)]),
+            ("{++one++} {++three++} five", [Some(0), Some(10), None]),
+            ("xxxxxxxxx {++three++} five", [None, Some(10), None]),
+        ] {
+            let markers = textops::parse(doc_text);
+            let starts: Vec<_> = match_change_markers(&changes, doc_text, &markers)
+                .into_iter()
+                .map(|marker| marker.map(|marker| marker.full.start))
+                .collect();
+            assert_eq!(starts, expected, "{doc_text:?}");
+        }
     }
 
     #[test]
     fn a_missing_document_never_resolves() {
-        assert!(resolve_change_anchor(None, &[], 0).is_none());
+        let metadata = V1TrackChangesMetadata {
+            changes: vec![insertion_at(0)],
+        };
+        assert!(migrate_changes(&metadata, None).records.is_empty());
     }
 
     #[test]
@@ -1542,6 +1957,51 @@ mod run_v1_upgrade_tests {
             .path()
             .join(".comments.v1-migrated/broken.json")
             .exists());
+    }
+
+    #[test]
+    fn each_file_that_could_not_be_imported_is_recorded_and_no_other() {
+        let dir = TempDir::new().unwrap();
+        write_file(dir.path(), ".comments/broken.md.json", "{not json");
+        write_file(
+            dir.path(),
+            ".comments/good.md.json",
+            &v1_comment("c1", "hi"),
+        );
+        write_file(dir.path(), ".track-changes/torn.md.json", "{");
+        write_file(dir.path(), "far.md", "{++new++}");
+        write_file(
+            dir.path(),
+            ".track-changes/far.md.json",
+            &v1_track_changes("ch1", 1 << 63),
+        );
+
+        assert_eq!(logged_by_upgrade(dir.path()), ["v1_import.file_failed"; 3]);
+    }
+
+    #[test]
+    fn a_v1_folder_that_cannot_be_read_is_recorded() {
+        let dir = TempDir::new().unwrap();
+        write_file(dir.path(), ".comments", "not a folder");
+
+        assert_eq!(logged_by_upgrade(dir.path()), ["v1_import.failed"]);
+    }
+
+    /// The events [`upgrade_on_open`] records for the project at `root`.
+    fn logged_by_upgrade(root: &Path) -> Vec<String> {
+        let data = TempDir::new().unwrap();
+        let log = crate::store::log::AppLog::open(data.path());
+        upgrade_on_open(root, &log.project(root));
+        log.flush(std::time::Duration::from_secs(10));
+        let folder = crate::store::project_identity::project_dir(data.path(), "logs", root);
+        fs::read_to_string(folder.join("emend.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                record["event"].as_str().unwrap().to_string()
+            })
+            .collect()
     }
 
     #[test]

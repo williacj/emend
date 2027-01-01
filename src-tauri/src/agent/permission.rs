@@ -2,6 +2,7 @@
 // ABOUTME: A callback waits for an ordered human decision; cancellation and exit never grant.
 
 use super::permission_adapter::{script_identity, ScriptIdentity};
+use crate::store::log::ProjectLog;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -61,7 +62,7 @@ pub enum PermissionDecision {
 pub trait PermissionObserver: Send + Sync {
     fn changed(&self, state: &PermissionState);
     /// Arrival-only attention; decisions, automatic grants and completion do not call this.
-    fn requested(&self) {}
+    fn requested(&self, _log: &ProjectLog) {}
 }
 
 impl<F: Fn(&PermissionState) + Send + Sync> PermissionObserver for F {
@@ -93,6 +94,7 @@ pub struct PermissionBroker {
     root: PathBuf,
     inner: Mutex<Inner>,
     observer: Mutex<Option<Arc<dyn PermissionObserver>>>,
+    log: Mutex<ProjectLog>,
 }
 
 impl PermissionBroker {
@@ -104,7 +106,15 @@ impl PermissionBroker {
                 ..Inner::default()
             }),
             observer: Mutex::new(observer),
+            log: Mutex::default(),
         }
+    }
+
+    pub fn set_log(&self, log: ProjectLog) {
+        *self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
     }
 
     pub fn set_observer(&self, observer: Option<Arc<dyn PermissionObserver>>) {
@@ -317,7 +327,12 @@ impl PermissionBroker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(observer) = observer {
-            observer.requested();
+            let log = self
+                .log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            observer.requested(&log);
         }
         // No approval timeout: a decision, request cancellation, or terminal cleanup replies.
         receiver
@@ -673,7 +688,7 @@ mod tests {
             fn changed(&self, state: &PermissionState) {
                 let _ = self.states.send(state.clone());
             }
-            fn requested(&self) {
+            fn requested(&self, _log: &ProjectLog) {
                 self.attention.send(()).unwrap();
             }
         }
