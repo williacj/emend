@@ -60,6 +60,7 @@ fn observing(recorder: &Arc<Recorder>) -> ProjectObservers {
         delivery: Some(Arc::clone(recorder) as Arc<dyn DeliveryObserver>),
         births: Some(Arc::clone(recorder) as Arc<dyn DocumentBirthObserver>),
         project_files: Some(Arc::clone(recorder) as Arc<dyn ProjectFilesObserver>),
+        log: Default::default(),
     }
 }
 

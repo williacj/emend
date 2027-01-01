@@ -30,6 +30,7 @@ pub use scope::NameRules;
 use scope::Scope;
 
 use crate::store::atomic;
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 
 const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
@@ -107,6 +108,16 @@ impl fmt::Display for CheckpointError {
 
 impl std::error::Error for CheckpointError {}
 
+impl CheckpointError {
+    /// What the log records of this error.
+    pub fn value(&self) -> ErrorValue {
+        match self {
+            Self::Io(error) => ErrorValue::io(error),
+            Self::Git(error) => ErrorValue::git(error),
+        }
+    }
+}
+
 impl From<io::Error> for CheckpointError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
@@ -174,6 +185,7 @@ pub struct MainCheckout {
     project_root: PathBuf,
     /// Overrides the checkout's own rules, so a test can run one platform's rules on another.
     name_rules: Option<NameRules>,
+    log: ProjectLog,
 }
 
 impl MainCheckout {
@@ -181,7 +193,14 @@ impl MainCheckout {
         MainCheckout {
             project_root: project_root.to_path_buf(),
             name_rules: None,
+            log: ProjectLog::default(),
         }
+    }
+
+    /// Records what a checkpoint could not do in `log`.
+    pub fn logging(mut self, log: ProjectLog) -> MainCheckout {
+        self.log = log;
+        self
     }
 
     #[doc(hidden)]
@@ -197,7 +216,7 @@ impl MainCheckout {
         let Some(repo) = self.repository()? else {
             return Ok(());
         };
-        let checkout = checkout_of(&repo);
+        let checkout = checkout_of(&repo, &self.log);
         let _lane = checkout.lane()?;
         locks::recover(&repo, &checkout)?;
         Ok(())
@@ -243,7 +262,7 @@ impl MainCheckout {
             }
             Err(error) => return Err(error),
         };
-        let checkout = checkout_of(&repo);
+        let checkout = checkout_of(&repo, &self.log);
         let _lane = checkout.lane()?;
         locks::recover(&repo, &checkout)?;
 
@@ -254,8 +273,10 @@ impl MainCheckout {
             Some(name_rules) => name_rules,
             None => name_rules_of(&repo)?,
         };
+        let mut scope = Scope::new(workdir, &self.project_root, name_rules)?;
+        scope.log = self.log.clone();
         let transaction = Transaction {
-            scope: Scope::new(workdir, &self.project_root, name_rules)?,
+            scope,
             repo: &repo,
             checkout,
             signature: Signature::new(&identity.name, &identity.email, &when)?,
@@ -280,8 +301,9 @@ fn name_rules_of(repo: &Repository) -> Result<NameRules, git2::Error> {
     })
 }
 
-fn checkout_of(repo: &Repository) -> Checkout {
+fn checkout_of(repo: &Repository, log: &ProjectLog) -> Checkout {
     Checkout {
+        log: log.clone(),
         git_dir: repo.path().to_path_buf(),
         common_dir: repo.commondir().to_path_buf(),
     }
@@ -586,9 +608,9 @@ impl Transaction<'_> {
         }
         let directory = self.checkout.ignore_probe(&self.nonce);
         // In the Git directory, so no watcher sees it.
-        Ok(Some(crate::store::gitignore::IgnoreProbe::load(
-            directory, &sources,
-        )?))
+        let log = self.checkout.log.clone();
+        let probe = crate::store::gitignore::IgnoreProbe::load(directory, &sources, log)?;
+        Ok(Some(probe))
     }
 
     fn write_tree(
@@ -658,9 +680,9 @@ impl Transaction<'_> {
         locks::create_journal(checkout, &journal)?;
         observer.reached(Step::JournalWritten)?;
 
-        take_lock(&index_pin, &checkout.index_lock())?;
+        take_lock(&index_pin, &checkout.index_lock(), &checkout.log)?;
         observer.reached(Step::IndexLocked)?;
-        take_lock(&head_pin, &checkout.head_lock())?;
+        take_lock(&head_pin, &checkout.head_lock(), &checkout.log)?;
         observer.reached(Step::HeadLocked)?;
 
         let index_now = read_if_present(&checkout.index())?;
@@ -669,7 +691,7 @@ impl Transaction<'_> {
         }
         observer.reached(Step::Validated)?;
 
-        take_lock(&ref_pin, &checkout.branch_lock())?;
+        take_lock(&ref_pin, &checkout.branch_lock(), &checkout.log)?;
         observer.reached(Step::BranchLocked)?;
         if locks::branch(self.repo)? != Branch::At(parent) {
             return Err(Stop::Defer(Deferral::CheckoutChanged));
@@ -765,14 +787,14 @@ fn enable_object_fsync() -> Result<(), git2::Error> {
 }
 
 /// Takes a Git lock as a hard link to its pin, which is Git's own exclusive create.
-fn take_lock(pin: &Path, lock: &Path) -> Result<(), Stop> {
+fn take_lock(pin: &Path, lock: &Path, log: &ProjectLog) -> Result<(), Stop> {
     match fs::hard_link(pin, lock) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             Err(Stop::Defer(Deferral::Locked))
         }
         Err(error) => {
-            eprintln!("Emend's checkpoint could not link a Git lock: {error}");
+            log.record(ProjectEvent::CheckpointLinksRefused(ErrorValue::io(&error)));
             Err(Stop::Defer(Deferral::LinksUnsupported))
         }
     }

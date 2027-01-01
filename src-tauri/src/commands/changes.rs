@@ -31,6 +31,7 @@ use textops::{Anchor, Document, Revision, Utf16Offsets};
 use uuid::Uuid;
 
 use crate::store::changes::{now_millis, ChangeRecord};
+use crate::store::log::{ProjectEvent, ProjectLog};
 use crate::store::service::SidecarStore;
 
 use super::document::CommandError;
@@ -375,6 +376,7 @@ pub fn keep_change_records(
     content: &str,
     revision: &str,
     changes: &BufferChanges,
+    log: &ProjectLog,
 ) {
     let root_path = Path::new(root);
     let Ok(confined) = confine(root_path, path) else {
@@ -394,16 +396,16 @@ pub fn keep_change_records(
     let Ok(Some(doc_id)) = store.doc_id_for_path(&key) else {
         return;
     };
-    let records = match change_records(&store, doc_id) {
-        Ok(records) => records,
+    let records: Vec<ChangeRecord> = match store.fold_changes(doc_id) {
+        Ok(fold) => fold.changes.into_values().collect(),
         Err(error) => {
-            eprintln!("Emend could not read a saved document's change records: {error:?}");
+            log.record(ProjectEvent::ChangeRecordsReadFailed(error.value()));
             return;
         }
     };
     let moved = moved_records(&records, content, &saved, changes);
     if let Err(error) = store.append_change_records(doc_id, &moved) {
-        eprintln!("Emend could not keep a change's record with its saved text: {error}");
+        log.record(ProjectEvent::ChangeRecordsWriteFailed(error.value()));
     }
 }
 

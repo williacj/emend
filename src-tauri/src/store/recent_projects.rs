@@ -17,6 +17,7 @@ use fs4::FileExt;
 use serde::{Deserialize, Serialize};
 
 use crate::store::atomic;
+use crate::store::log::{AppEvent, AppLog, ErrorValue};
 
 pub const SCHEMA_VERSION: u32 = 1;
 /// The ten newest (#321 question 15, accepted by the owner on 2026-12-26).
@@ -112,9 +113,9 @@ pub fn record(
 
 /// [`record`] for a project that has just opened: the list is a convenience, so failing to write
 /// it is logged and never fails the open (FR-X-5).
-pub fn remember(app_local_data_dir: &Path, canonical_root: &Path, opened_at_ms: i64) {
+pub fn remember(app_local_data_dir: &Path, canonical_root: &Path, opened_at_ms: i64, log: &AppLog) {
     if let Err(error) = record(app_local_data_dir, canonical_root, opened_at_ms) {
-        eprintln!("Emend could not add the project to the recent list: {error}");
+        log.record(AppEvent::RecentListWriteFailed(ErrorValue::io(&error)));
     }
 }
 

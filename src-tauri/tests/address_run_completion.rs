@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
+use emend_lib::agent::failure::RunFailure;
 use emend_lib::agent::project::{OpenProjectRunObserver, ProjectObservers};
 use emend_lib::agent::run_queue::{
     NoopEmitter, RunObserver, RunPhase, RunQueue, RunRequest, StopOutcome,
@@ -383,7 +384,7 @@ impl RunObserver for CompletionGate {
     fn stop_requested(&self, run_id: &str) {
         self.inner.stop_requested(run_id);
     }
-    fn run_completed(&self, run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), String> {
+    fn run_completed(&self, run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), RunFailure> {
         if self.pause == Pause::BeforeRecording {
             self.reached.send(()).unwrap();
         }

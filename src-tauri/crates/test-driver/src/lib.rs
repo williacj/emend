@@ -2016,6 +2016,7 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                     delivery: Some(Arc::clone(&observer) as Arc<dyn DeliveryObserver>),
                     births: Some(Arc::clone(&observer) as Arc<dyn DocumentBirthObserver>),
                     project_files: Some(Arc::clone(&observer) as Arc<dyn ProjectFilesObserver>),
+                    log: Default::default(),
                 },
             );
             // Tauri dispatches events synchronously, but D23 queues them until the next poll. Once
@@ -2095,10 +2096,16 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                             project_files: Some(
                                 Arc::clone(&observer) as Arc<dyn ProjectFilesObserver>
                             ),
+                            log: Default::default(),
                         },
                     ) {
                         Ok(()) => {
-                            recent_projects::remember(data_dir, &canonical, SystemClock.now_ms());
+                            recent_projects::remember(
+                                data_dir,
+                                &canonical,
+                                SystemClock.now_ms(),
+                                &Default::default(),
+                            );
                             events.project_opened(&canonical);
                             observer.activate();
                             ProjectRouteOutcome::AdoptedHere { root: root.clone() }
