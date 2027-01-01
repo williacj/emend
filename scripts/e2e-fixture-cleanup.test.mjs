@@ -10,6 +10,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { pbkdf2 } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -57,6 +59,7 @@ process.env.EMEND_E2E_TEST_DRIVER_URL = driver.url;
 const { createFixtureProject } = await import(
   new URL("../e2e/support/fixtureProject.mjs", import.meta.url).href
 );
+const { tallyRemovals } = await import(new URL("./fixture-removal-tally.mjs", import.meta.url).href);
 
 after(() => driver.close());
 
@@ -520,6 +523,174 @@ test("a removal that finishes in time prints no stall evidence", async () => {
   assert.equal(existsSync(project.root), false);
   assert.deepEqual(evidenceLines.filter((line) => line.includes(project.root)), []);
 });
+
+// #443: on ext4 an unlink that drops a file's last reference waits for any writeback of that file
+// already under way, which on a busy disk outlasts the removal limit. A handle held across the
+// removal moves that wait to the close, which the teardown does not wait for.
+test("a removal holds each file open until the tree is gone", async (t) => {
+  if (process.platform !== "linux") {
+    t.skip("files are held across the removal on Linux only");
+    return;
+  }
+  const project = createFixtureProject("# fixture\n");
+  const nested = path.join(".emend", "review", "pending.json");
+  mkdirSync(path.join(project.root, path.dirname(nested)), { recursive: true });
+  writeFileSync(path.join(project.root, nested), "{}");
+  // Real opens and closes, watched: which files were held, and what stood when each was let go.
+  const held = [];
+  const released = [];
+  let allReleased;
+  const release = new Promise((resolve) => (allReleased = resolve));
+  const open = fsPromises.open;
+  const watch = t.mock.method(fsPromises, "open", async (file, ...rest) => {
+    const handle = await open(file, ...rest);
+    const close = handle.close.bind(handle);
+    held.push(path.relative(project.root, file));
+    handle.close = async () => {
+      const rootStood = existsSync(project.root);
+      await close();
+      released.push(rootStood);
+      if (released.length === 2) allReleased();
+    };
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await project.cleanup(fakePage());
+
+    assert.deepEqual(held.sort(), [nested, "notes.md"]);
+    await release;
+    assert.deepEqual(released, [false, false]);
+  } finally {
+    watch.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+// The repro command's last line is what its reader takes as the result (#443): a teardown that
+// failed before the removal, or in it but inside the limit, is not a removal past its limit.
+test("the removal repro counts only a removal past its limit against that limit", async () => {
+  const projects = [1, 2, 3, 4].map(() => createFixtureProject("# fixture\n"));
+  const [healthy, unanswered, unclosed, overrun] = projects;
+  try {
+    driver.answers = false;
+    const closeProjectFailure = await cleanupFailure(unanswered, fakePage(), {
+      budgets: { closeProject: 250 },
+    });
+    driver.answers = true;
+    const pageCloseFailure = await cleanupFailure(
+      unclosed,
+      fakePage({ close: () => new Promise(() => {}) }),
+      { budgets: { pageClose: 250 } },
+    );
+    const healthyOutcome = await cleanupFailure(healthy, fakePage());
+    const overrunFailure = await stallRemoval(overrun, { stallEvidence: 50 });
+
+    assert.deepEqual(
+      tallyRemovals([healthyOutcome, closeProjectFailure, pageCloseFailure, overrunFailure], 25),
+      {
+        line: "1 of 2 removals failed their 25ms limit; 2 of 4 rounds failed before the removal began",
+        failed: true,
+      },
+    );
+    // A teardown that failed earlier still fails the run, though no removal passed its limit.
+    assert.deepEqual(tallyRemovals([closeProjectFailure], 25), {
+      line: "0 of 0 removals failed their 25ms limit; 1 of 1 rounds failed before the removal began",
+      failed: true,
+    });
+    assert.deepEqual(tallyRemovals([healthyOutcome], 25), {
+      line: "0 of 1 removals failed their 25ms limit",
+      failed: false,
+    });
+  } finally {
+    driver.answers = true;
+    for (const project of projects) rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("the removal repro reports a removal that failed inside its limit as another error", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("directory permissions gate removal this way only for a non-root POSIX user");
+    return;
+  }
+  const project = createFixtureProject("# fixture\n");
+  const locked = path.join(project.root, "locked");
+  mkdirSync(locked);
+  writeFileSync(path.join(locked, "kept.md"), "# kept\n");
+  chmodSync(locked, 0o500);
+  try {
+    const refused = await cleanupFailure(project, fakePage());
+
+    assert.deepEqual(tallyRemovals([refused], 5_000), {
+      line: "0 of 1 removals failed their 5000ms limit; 1 removal failed with another error",
+      failed: true,
+    });
+  } finally {
+    chmodSync(locked, 0o700);
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+/** The longest delay a timer takes: one set for this does not come due while a cell runs. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
+// A busy event loop runs the limit's timer late, so a removal past its limit can settle before the
+// timer does (#443). That order is set here, not left to how fast this host removes a file: the
+// limit's timer is put off for good, the real removal is made, and the clock is taken past the
+// limit before `settle` hands the result on.
+async function assertLateRemovalFails(t, { settle = () => {}, lastError, afterwards }) {
+  const project = createFixtureProject("# fixture\n");
+  const setTimer = globalThis.setTimeout;
+  const timers = t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) =>
+    setTimer(callback, ms === 25 ? LONGEST_TIMER_MS : ms, ...args),
+  );
+  const rm = fsPromises.rm;
+  const watch = t.mock.method(fsPromises, "rm", async (target, options) => {
+    await rm(target, options);
+    if (target !== project.root) return;
+    // By the clock the fixture reads: one wait can end a little short of it.
+    const until = Date.now() + 100;
+    while (Date.now() < until) holdLoop(until - Date.now());
+    settle();
+  });
+  syncBuiltinESMExports();
+  try {
+    const error = await cleanupFailure(project, fakePage(), {
+      budgets: { removeDirectory: 25, stallEvidence: 30_000 },
+    });
+
+    assert.ok(timers.mock.calls.some((call) => call.arguments[1] === 25), "the limit's timer was put off");
+    assert.ok(error, "a removal past its 25ms limit fails the teardown");
+    assert.match(error.message, /failed at directory removal .*did not settle within 25ms/);
+    assert.ok(
+      error.message.endsWith(`last error ${lastError}; remaining entries: (none)`),
+      error.message,
+    );
+    assert.ok(evidence(project.root, "failure").includes("did not settle within 25ms"));
+    assert.match(evidence(project.root, PROBE), /^took \d+ms$/);
+    const took = afterwards.exec(evidence(project.root, AFTERWARDS));
+    assert.ok(took && Number(took[1]) >= 100, evidence(project.root, AFTERWARDS));
+    assert.match(evidence(project.root, LOOP_DELAY), /^\d+ms over \d+ms$/);
+  } finally {
+    watch.mock.restore();
+    timers.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(project.root, { recursive: true, force: true });
+  }
+}
+
+test("a removal that succeeds past its limit before the timer runs still fails with its evidence", (t) =>
+  assertLateRemovalFails(t, { lastError: "none", afterwards: /^finished (\d+)ms after it started/ }));
+
+test("a removal that fails past its limit before the timer runs still fails with its evidence", (t) =>
+  assertLateRemovalFails(t, {
+    settle: () => {
+      throw Object.assign(new Error("injected after the removal"), { code: "EIO" });
+    },
+    lastError: "EIO",
+    afterwards: /^failed with EIO (\d+)ms after it started/,
+  }));
 
 // The app reports and compares canonical paths. A fixture root left as tmpdir() gave it differs on
 // hosted Windows (an 8.3 RUNNER~1 short name) and on macOS (/var -> /private/var), and J7's literal

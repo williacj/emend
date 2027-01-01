@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, write
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { holdFiles } from "./heldFiles.mjs";
 import { observeRemoval, reportRemovalStall } from "./removalStallEvidence.mjs";
 import { closeProject } from "./testDriverClient.mjs";
 
@@ -72,6 +73,8 @@ function describeEntries(root) {
     const shown = entries.slice(0, REPORTED_ENTRIES).join(", ");
     return entries.length > REPORTED_ENTRIES ? `${shown} (${entries.length} total)` : shown;
   } catch (error) {
+    // A removal can finish before a limit it passed is noticed.
+    if (error?.code === "ENOENT") return "(none)";
     return `unreadable (${error?.code ?? error?.message})`;
   }
 }
@@ -92,14 +95,13 @@ async function removeDirectory(root, budgetMs, evidenceMs) {
   const giveUpAt = startedAt + budgetMs + evidenceMs;
   let attempts = 0;
   let lastCode = "none";
-  let overdue = false;
   let failure;
   const stalled = () =>
     `directory removal did not settle within ${budgetMs}ms after ${attempts} ` +
     `attempt${attempts === 1 ? "" : "s"}; ` +
     `last error ${lastCode}; remaining entries: ${describeEntries(root)}`;
   const observation = observeRemoval(startedAt);
-  const retried = async () => {
+  const attempted = async () => {
     for (;;) {
       attempts += 1;
       try {
@@ -115,43 +117,61 @@ async function removeDirectory(root, budgetMs, evidenceMs) {
       }
     }
   };
+  // Inside the budget, so a stall in opening the files fails and is reported like any other.
+  const retried = async () => {
+    const release = await holdFiles(root);
+    try {
+      await attempted();
+    } finally {
+      release();
+    }
+  };
 
-  let removal;
+  // Closed as the removal settles, ahead of anything waiting on it.
+  const removal = retried().finally(observation.end);
+  // Asked of the clock once the removal has settled: a busy event loop runs the limit's timer late,
+  // and the removal can then settle past the limit before the timer does (#443).
+  const settledLate = () => observation.end().elapsedMs > budgetMs;
+  // A removal the budget gave up on keeps running. If it goes on to finish, say how long it took,
+  // however late: that tells a slow removal from one that never ends.
+  removal
+    .then(() => {
+      if (failure === undefined && !settledLate()) return;
+      console.warn(
+        `fixture cleanup: directory removal completed after ${Date.now() - startedAt}ms, ` +
+          `past its ${budgetMs}ms budget [root ${root}]`,
+      );
+    })
+    // A late failure is not a completion, and it is handled below. A line that cannot be printed has
+    // nowhere else to go; neither may replace the removal's own failure.
+    .catch(() => {});
+
+  let thrown;
   try {
-    // Closed as the removal settles, ahead of anything waiting on it.
-    removal = retried().finally(observation.end);
-    // A removal the budget gave up on keeps running. If it goes on to finish, say how long it took,
-    // however late: that tells a slow removal from one that never ends.
-    removal
-      .then(() => {
-        if (!overdue) return;
-        console.warn(
-          `fixture cleanup: directory removal completed after ${Date.now() - startedAt}ms, ` +
-            `past its ${budgetMs}ms budget [root ${root}]`,
-        );
-      })
-      // A late failure is not a completion, and `bounded` already handles it. A line that cannot
-      // be printed has nowhere else to go; neither may replace the removal's own failure.
-      .catch(() => {});
     await bounded(removal, budgetMs, () => {
-      overdue = true;
       // Taken at the limit, so it names what was left then rather than after the evidence.
       failure = stalled();
       return failure;
     });
   } catch (error) {
-    if (overdue) {
-      await reportRemovalStall({
-        root,
-        failure,
-        removal,
-        budgetMs,
-        limitMs: evidenceMs,
-        observation,
-      });
-    }
-    throw error;
+    thrown = error;
   }
+  if (failure === undefined && settledLate()) {
+    lastCode = thrown?.code ?? lastCode;
+    failure = stalled();
+    thrown = new Error(failure, { cause: thrown });
+  }
+  if (failure !== undefined) {
+    await reportRemovalStall({
+      root,
+      failure,
+      removal,
+      budgetMs,
+      limitMs: evidenceMs,
+      observation,
+    });
+  }
+  if (thrown) throw thrown;
 }
 
 /** Closes the page unless it is already closed, bounded so an unresponsive browser is reported. */

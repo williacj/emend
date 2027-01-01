@@ -917,9 +917,25 @@ Hand-picked cases did not find every difference in that evaluator. Comparing it 
 
 Vary the lines too, not only the patterns: a comparison over whole generated files (quoting, NUL escapes, macros, odd attribute names) found that Git reads a quoted name only up to a decoded NUL, takes `"[attr]x"` as a macro but a bare `[attr]` as a pattern, drops a line naming a `builtin_` attribute, and defines `binary` itself. Git older than the one compared may treat a `**` straight after a pattern's literal start differently; the Git here and on CI did not.
 
+## 2026-12-31 — #443: a fixture folder removal stalls in `unlink`, waiting for the disk
+
+**Cause.** On ext4, an `unlink` that drops a file's last reference does not return until the kernel has finished any writeback of that file already under way. The name is gone first. So a busy or slow disk holds the fixture's `rm` past 5 s while the folder lists as empty, with no error, an idle event loop and a fast write-and-delete beside it (a new small file need not reach the disk to be written and deleted). That is the signature in the judges' reports. Nothing in Emend is involved.
+
+**Seen.** `/proc/self/task/<tid>/syscall` and `wchan` showed the stalled thread in state D inside `unlink(…/notes.md)` or `unlink(…/.emend/a.json)`, mostly at `folio_wait_bit_common`, once at `__lock_buffer`. What started the writeback in the judges' runs was not observed.
+
+**Fix.** The fixture opens its files before it removes them and closes them afterwards without waiting (`e2e/support/heldFiles.mjs`). `unlink` then only drops the name. The wait moves to `close`, one at a time so it occupies at most one libuv thread. Run `npm run repro:fixture-removal -- <folder on ext4>` to see it: before the fix 5 of 20 removals passed 5 s, after it none did.
+
+**Not covered.** A directory cannot be held this way. One `rmdir` was seen waiting at `__lock_buffer` under load, for well under a second. Opening the files can stall too: once, under heavier load, a removal passed its limit with 0 attempts made.
+
+**A late removal could pass.** The limit was only the timer's callback. With the event loop busy, a removal finished at 5,340 ms before the callback ran and was reported as success, with no evidence. The fixture now also checks the clock once the removal settles.
+
+**Comparing with and without the fix.** Load the disk from a process that does not import the fixture. The repro script does, so switching the hold off also slows its writing, and the side without the fix runs under less load.
+
+**Other browser-suite timeouts (#464).** A disk stalled by other work also times out steps that are not folder removal. In one such run the driver's trace showed no POST unanswered or over 2 s, although `close_project` was reported as not responding. Do not read that message as a slow backend without the trace.
+
 ## 2026-12-30 — #361: what to read when a fixture folder removal stalls
 
-The cause is still unknown. The next stall prints `fixture cleanup evidence:` lines (`e2e/support/removalStallEvidence.mjs`); put them on a new card with the test output. The write-and-delete probe uses the same libuv threadpool as the removal, so a slow probe can mean a busy pool as well as a slow disk. The event-loop delay tells a blocked process from a blocked file system call.
+The cause was unknown when this was written; #443 above found it. The next stall prints `fixture cleanup evidence:` lines (`e2e/support/removalStallEvidence.mjs`); put them on a new card with the test output. The write-and-delete probe uses the same libuv threadpool as the removal, so a slow probe can mean a busy pool as well as a slow disk. The event-loop delay tells a blocked process from a blocked file system call.
 
 A removal past its limit keeps retrying for the evidence window too. The live-writer cell in `scripts/e2e-fixture-cleanup.test.mjs` sets a short `stallEvidence` for that reason: with the default, its writer used up `/tmp` and other suites failed with `ENOSPC`, while `df` showed free space once it stopped.
 
