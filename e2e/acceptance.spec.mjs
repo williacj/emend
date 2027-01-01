@@ -5861,11 +5861,11 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
 
     // FR-AGENT-6: the run's own accounting, named on the header (scoped past the unrelated
     // editor-only-mode status chip — `role="status"` is not unique on this page).
-    await expect(page.locator(".batch-address-status")).toContainText("2 addressed");
+    await expect(page.locator(".batch-address-status")).toContainText("2 in this run");
 
     // Neither thread reads Working (issue #1778, ux-design.md §2 "Batch … Working means started,
     // not targeted", UXR-Q10/#1122): dispatching the batch *targets* both threads — FR-AGENT-6's
-    // "addressed" here means the batch's own transition landed, not that any per-thread work
+    // admission accounting means the batch's own transition landed, not that any per-thread work
     // began — but this build has no per-thread signal to say either one has actually started, so
     // neither may claim it. Both stay Open, and the run's own header accounting above remains the
     // only *progress* surface this mode can honestly offer. §2's rung line (issue #2228) says a
@@ -5893,25 +5893,6 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(page.locator(".cm-commentHighlight-working")).toHaveCount(0);
     await expect(page.locator(".cm-commentHighlight-open")).toHaveCount(2);
     await expect(page.locator(".cm-commentHighlight-addressed-pending")).toHaveCount(0);
-
-    // J4 Batch's own reviewable artifact (#537): the run also raises one grouped-by-comment
-    // change-set card in the timeline, with one `▸` group per addressed comment — the deferred
-    // half of P2b-3b's rendering (#398/#351) a real batch outcome now actually reaches, not just
-    // the header's own accounting above. Each group carries no changes yet — nothing spawns the
-    // provider run behind a batch address and ties its delivery back to a comment id yet
-    // (P2a-15's own scope) — so it stays listed at a `(0)` count with no Accept/Reject controls
-    // (review finding #537: a change-less group must still name the comment it addressed, not
-    // vanish for having nothing to sweep) — the honest shape the wiring produces today.
-    const batchCard = page.locator('[data-card-kind="change-set"]');
-    await expect(batchCard).toContainText("ADDRESSED 2 COMMENTS · Agent");
-    await expect(batchCard).toContainText("0 changes · 0 replies · 0 defenses");
-    await expect(batchCard.getByText("brave (0)")).toBeVisible();
-    await expect(batchCard.getByText("cheerful (0)")).toBeVisible();
-    // Nothing to sweep yet — no per-group Accept/Reject rendered on either group ("Accept all" — the
-    // footer's own sweep control, still present and unaffected — is an exact-name substring match
-    // this scoping must not collide with).
-    await expect(batchCard.getByRole("button", { name: "Accept", exact: true })).toHaveCount(0);
-    await expect(batchCard.getByRole("button", { name: "Reject", exact: true })).toHaveCount(0);
 
     const threads = await loadCommentThreads(project.root, project.path);
     const threadA = threads.find((t) => t.body === "finding A");
@@ -5953,6 +5934,71 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     );
     await expect(popoverB).not.toContainText("Addressed — pending review.");
     await expect(popoverB.locator(".comment-thread-card__linked-changes")).toHaveCount(0);
+    // The run delivered nothing, so no card says it addressed anything (J4 Batch).
+    await expect(page.locator('[data-card-kind="change-set"]')).toHaveCount(0);
+  });
+
+  test("#302 an Address all delivery is one card grouped by comment, and each group decides its own comment", async ({
+    page,
+  }) => {
+    const content = "Hello brave world, and cheerful clouds today.\n";
+    project = createFixtureProject(content);
+    // Each body scripts how `address-provider` answers it through the real MCP server.
+    const comments = [
+      ["brave", "rewrite as valiant then reply"],
+      ["cheerful", "rewrite as sunny"],
+      ["today", "defend this"],
+    ];
+    for (const [index, [word, body]] of comments.entries()) {
+      await createComment(project.root, project.path, "reviewer", body,
+        { content, utf16Offset: content.indexOf(word), utf16Length: word.length }, index);
+    }
+    const threads = await loadCommentThreads(project.root, project.path);
+    const [braveId, cheerfulId, todayId] = comments.map(([, body]) => threads.find((t) => t.body === body).id);
+
+    const driver = await permissionDriver(page, "address-provider");
+    try {
+      await openDoc(page);
+      const clock = commentClock(page);
+      await clock.advance();
+
+      await page.getByRole("button", { name: /Address all/ }).click();
+      await page.getByRole("button", { name: /^Address \d+ comments?$/ }).click();
+
+      const batchCard = page.locator('[data-card-kind="change-set"]');
+      await expect(batchCard).toContainText("2 changes · 1 reply · 1 defense");
+      await expect(batchCard).toHaveCount(1);
+      await expect(batchCard).toContainText("ADDRESSED 3 COMMENTS · Agent");
+      const group = (id) => batchCard.locator(`.change-set-card__comment-group[data-comment-id="${id}"]`);
+      await expect(group(braveId).locator("summary")).toHaveText(/brave \(1\)/);
+      await expect(group(cheerfulId).locator("summary")).toHaveText(/cheerful \(1\)/);
+      await expect(group(todayId)).toHaveCount(0);
+      await expect(batchCard.locator(`.change-set-card__defense[data-comment-id="${todayId}"]`))
+        .toContainText("defended: today");
+
+      const resolved = async () => {
+        const latest = await loadCommentThreads(project.root, project.path);
+        return [braveId, cheerfulId, todayId].map((id) => latest.find((t) => t.id === id).resolved);
+      };
+      const threadCard = (id) => page.locator(`.timeline-panel [data-card-kind="comment"][data-card-id="${id}"]`);
+
+      await clock.advance();
+      await group(braveId).locator("summary").click();
+      await group(braveId).getByRole("button", { name: "Accept", exact: true }).click();
+      await expect.poll(resolved).toEqual([true, false, false]);
+
+      await clock.advance();
+      await group(cheerfulId).locator("summary").click();
+      await group(cheerfulId).getByRole("button", { name: "Reject", exact: true }).click();
+      await page.getByRole("button", { name: "Comments", exact: true }).click();
+      await expect(threadCard(cheerfulId)).toContainText("Reopened");
+      await expect(threadCard(braveId).getByRole("button", { name: "Reopen" })).toBeVisible();
+      await expect(threadCard(todayId)).not.toContainText("Reopened");
+      await expect.poll(resolved).toEqual([true, false, false]);
+    } finally {
+      await waitUntilRunStops(driver);
+      await driver.close();
+    }
   });
 
   test("#2258 a run absent from the queued set stays on rung 2 in Timeline and popover", async ({ page }) => {
@@ -5972,7 +6018,7 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     try {
       await page.getByRole("button", { name: /Address all/ }).click();
       await page.getByRole("button", { name: /^Address \d+ comments?$/ }).click();
-      await expect(page.locator(".batch-address-status")).toContainText("2 addressed");
+      await expect(page.locator(".batch-address-status")).toContainText("2 in this run");
       await polls.held;
       const rung2 = "In an agent run — it already has this comment as written; you can edit or delete it once the run finishes.";
       const rung1 = "Queued behind an agent run — it already has this comment as written; you can edit or delete it once the run finishes.";
@@ -6183,9 +6229,9 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await page.getByRole("button", { name: /^Address 3 comments$/ }).click();
 
     // FR-AGENT-6's whole point, at the surface the user actually reads: partial, and honest about
-    // it. Not "3 addressed", not a silent failure that reads as though everything was handled.
+    // it. Not "3 in this run", not a silent failure that reads as though everything was handled.
     const firstStatus = page.locator(".batch-address-status").filter({ hasText: "Batch 1" });
-    await expect(firstStatus).toContainText("1 addressed");
+    await expect(firstStatus).toContainText("1 in this run");
     await expect(firstStatus).toContainText("2 untouched");
     await expect(firstStatus).toContainText("stopped early");
 
@@ -6197,9 +6243,8 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(page.locator(".cm-commentHighlight-working")).toHaveCount(0);
     await expect(page.locator(".cm-commentHighlight-open")).toHaveCount(3);
     await expect(page.locator(".cm-commentHighlight-addressed-pending")).toHaveCount(0);
-    await expect(page.locator('[data-card-kind="change-set"]')).toContainText(
-      "ADDRESSED 1 COMMENT · Agent",
-    );
+    // Nothing was delivered, so no card says a comment was addressed (J4 Batch).
+    await expect(page.locator('[data-card-kind="change-set"]')).toHaveCount(0);
 
     // An interruption is recoverable, not a dead end. By the retry, `/run_state` has also observed
     // the first run's safe provider failure and cleared its one pending marker, so all three open
@@ -6210,15 +6255,13 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await page.getByRole("button", { name: /Address all/ }).click();
     await page.getByRole("button", { name: /^Address 3 comments$/ }).click();
     const retryStatus = page.locator(".batch-address-status").filter({ hasText: "Batch 2" });
-    await expect(retryStatus).toContainText("3 addressed");
+    await expect(retryStatus).toContainText("3 in this run");
     await expect(retryStatus).not.toContainText("untouched");
     // All three remain Open: neither safe driver failure may leave a false Working claim.
     await expect(page.locator(".cm-commentHighlight-working")).toHaveCount(0);
     await expect(page.locator(".cm-commentHighlight-open")).toHaveCount(3);
     await expect(page.locator(".cm-commentHighlight-addressed-pending")).toHaveCount(0);
-    await expect(page.locator('[data-card-kind="change-set"]').last()).toContainText(
-      "ADDRESSED 3 COMMENTS · Agent",
-    );
+    await expect(page.locator('[data-card-kind="change-set"]')).toHaveCount(0);
   });
 
   test("a comment made on an edited buffer is marked in the document once the save names the buffer's revision (#1121)", async ({
