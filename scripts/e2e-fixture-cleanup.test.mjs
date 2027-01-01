@@ -632,16 +632,26 @@ test("the removal repro reports a removal that failed inside its limit as anothe
   }
 });
 
+/** The longest delay a timer takes: one set for this does not come due while a cell runs. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
 // A busy event loop runs the limit's timer late, so a removal past its limit can settle before the
-// timer does (#443). The real removal is made, and the loop is then held past the limit before its
-// result is handed on, by `settle`.
+// timer does (#443). That order is set here, not left to how fast this host removes a file: the
+// limit's timer is put off for good, the real removal is made, and the clock is taken past the
+// limit before `settle` hands the result on.
 async function assertLateRemovalFails(t, { settle = () => {}, lastError, afterwards }) {
   const project = createFixtureProject("# fixture\n");
+  const setTimer = globalThis.setTimeout;
+  const timers = t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) =>
+    setTimer(callback, ms === 25 ? LONGEST_TIMER_MS : ms, ...args),
+  );
   const rm = fsPromises.rm;
   const watch = t.mock.method(fsPromises, "rm", async (target, options) => {
     await rm(target, options);
     if (target !== project.root) return;
-    holdLoop(100);
+    // By the clock the fixture reads: one wait can end a little short of it.
+    const until = Date.now() + 100;
+    while (Date.now() < until) holdLoop(until - Date.now());
     settle();
   });
   syncBuiltinESMExports();
@@ -650,6 +660,7 @@ async function assertLateRemovalFails(t, { settle = () => {}, lastError, afterwa
       budgets: { removeDirectory: 25, stallEvidence: 30_000 },
     });
 
+    assert.ok(timers.mock.calls.some((call) => call.arguments[1] === 25), "the limit's timer was put off");
     assert.ok(error, "a removal past its 25ms limit fails the teardown");
     assert.match(error.message, /failed at directory removal .*did not settle within 25ms/);
     assert.ok(
@@ -663,6 +674,7 @@ async function assertLateRemovalFails(t, { settle = () => {}, lastError, afterwa
     assert.match(evidence(project.root, LOOP_DELAY), /^\d+ms over \d+ms$/);
   } finally {
     watch.mock.restore();
+    timers.mock.restore();
     syncBuiltinESMExports();
     rmSync(project.root, { recursive: true, force: true });
   }
