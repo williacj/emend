@@ -241,6 +241,14 @@ export interface BatchDelivery {
   undelivered: { commentId: string; label: string }[];
 }
 
+/** What counting an `Address all` run's delivery needs from its admission. */
+export interface BatchRunContext {
+  /** The document the run addresses. */
+  path: string;
+  /** Targeted comments that admission was interrupted before reaching. */
+  untouched?: string[];
+}
+
 /** A live-or-resolved agent run (P2a integration #345, J1 Phase A "Working" / ux-design §2 Agent
  * states) — the timeline's rendering of one `agent::run_queue::RunStatus`. `runId` doubles as
  * this card's own `id` by construction (see `createAgentWorkingCard`), so a later push for the
@@ -255,6 +263,8 @@ export interface AgentWorkingCard extends TimelineCardBase {
   landed?: LandedWork[];
   /** [`RunStatus.replies`](./agentActivity). */
   replies?: PostedReply[];
+  /** Persisted with an interrupted `Address all` run's card, so a reopened app can still count it. */
+  batchRun?: BatchRunContext;
   /** On a stopped, failed or cancelled `Address all` run; persisted with its terminal card. */
   batchDelivery?: BatchDelivery;
   /** The comments could not be read, so `batchDelivery` is still owed. Never persisted. */

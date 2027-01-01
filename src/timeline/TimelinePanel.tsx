@@ -70,6 +70,7 @@ import {
   createCommentCard,
   type AgentWorkingCard as AgentWorkingCardData,
   type AgentRunCardStatus,
+  type BatchRunContext,
   type ChangeSetCard as ChangeSetCardData,
   type ChangeSetDecision,
   type ChangeSetTriageTarget,
@@ -234,6 +235,13 @@ interface BatchRun extends SavedBatchRun {
 /** A run that ended some way other than completing, so it may have delivered only part. */
 function isInterrupted({ phase }: AgentWorkingCardData): boolean {
   return phase.phase === "stopped" || phase.phase === "failed" || phase.phase === "cancelled";
+}
+
+/** What `card`'s delivery is counted from: the tracked run, or else what the card was saved with.
+ * `undefined` for a run that is no batch, and while admission is unsettled. */
+function batchContextOf(card: AgentWorkingCardData, tracked?: BatchRun): BatchRunContext | undefined {
+  if (!tracked) return card.batchRun;
+  return tracked.admitting ? undefined : { path: tracked.path, untouched: tracked.untouched };
 }
 
 function trackedBatchRun(saved: SavedBatchRun, threads: CommentThread[] = []): BatchRun {
@@ -1760,7 +1768,11 @@ export function TimelinePanel({
       persistedTerminalRunIds.current.add(card.runId);
       unpersistedLineRunIds.current.delete(card.runId);
       if (card.batchDelivery) unpersistedDeliveryRunIds.current.delete(card.runId);
-      void appendTranscriptEvent(root, { ...card, batchDeliveryUnread: undefined }).catch(() => {});
+      // Saved with the card before its account is read, which the app may close during.
+      const batchRun = isInterrupted(card)
+        ? batchContextOf(card, batchRunsRef.current.get(card.runId))
+        : undefined;
+      void appendTranscriptEvent(root, { ...card, batchRun, batchDeliveryUnread: undefined }).catch(() => {});
     }
     // `root` changes remount this panel; the ref is therefore scoped to exactly one project open.
   }, [cards, root, running, separateAdmissionRevision]);
@@ -1837,20 +1849,6 @@ export function TimelinePanel({
         const runCard = commentContextRef.current.cards.find(
           (card): card is AgentWorkingCardData => card.kind === "agent-working" && card.runId === runId,
         );
-        // Counted once, so a later change to a thread cannot rewrite what the run delivered.
-        if (runCard && isInterrupted(runCard) && !runCard.batchDelivery && !batch.admitting) {
-          const accounted = read
-            ? {
-              batchDelivery: batchDeliveryFor({
-                runId, threads: batch.threads, replies: runCard.replies ?? [], untouched: batch.untouched,
-              }),
-              batchDeliveryUnread: undefined,
-            }
-            : { batchDeliveryUnread: true };
-          if (read) unpersistedDeliveryRunIds.current.add(runId);
-          setCards((prev) => prev.map((card) =>
-            card.kind === "agent-working" && card.runId === runId ? { ...card, ...accounted } : card));
-        }
         const card = batchChangeSetCardFor(
           {
             runId,
@@ -1872,6 +1870,44 @@ export function TimelinePanel({
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` is a per-render seam
   }, []);
+
+  // Counted from the run card, so a run whose app closed before the count is counted on reopen.
+  const accountForDelivery = useCallback((runId: string) => {
+    const { cards: currentCards, root: currentRoot } = commentContextRef.current;
+    const runCard = currentCards.find(
+      (card): card is AgentWorkingCardData => card.kind === "agent-working" && card.runId === runId,
+    );
+    const batchRun = runCard && batchContextOf(runCard, batchRunsRef.current.get(runId));
+    if (!currentRoot || !runCard || !batchRun) return;
+    const update = (accounted: Partial<AgentWorkingCardData>) => setCards((prev) => prev.map((card) =>
+      card.kind === "agent-working" && card.runId === runId ? { ...card, ...accounted } : card));
+    void loadCommentThreads(currentRoot, batchRun.path).then(
+      (latest) => {
+        unpersistedDeliveryRunIds.current.add(runId);
+        update({
+          batchDelivery: batchDeliveryFor({
+            runId, threads: latest, replies: runCard.replies ?? [], untouched: batchRun.untouched,
+          }),
+          batchDeliveryUnread: undefined,
+        });
+      },
+      // The card says so and offers to read again, as does reopening the project.
+      () => update({ batchDeliveryUnread: true }),
+    );
+  }, []);
+
+  // Each interrupted batch run is counted once, so a later change to a thread cannot rewrite what
+  // the run delivered. `running` falls when admission settles, which may follow the run's end.
+  const accountedRunIds = useRef(new Set<string>());
+  useEffect(() => {
+    for (const card of cards) {
+      if (card.kind !== "agent-working" || !isInterrupted(card) || card.batchDelivery) continue;
+      if (accountedRunIds.current.has(card.runId)) continue;
+      if (!batchContextOf(card, batchRunsRef.current.get(card.runId))) continue;
+      accountedRunIds.current.add(card.runId);
+      accountForDelivery(card.runId);
+    }
+  }, [cards, running, accountForDelivery]);
 
   const showLatestThreads = useCallback((documentRoot: string, path: string, latest: CommentThread[]) => {
     const activeContext = commentContextRef.current;
@@ -2123,7 +2159,7 @@ export function TimelinePanel({
     (card: TimelineCard) =>
       renderCard(card, {
         batchAccounting: card.kind === "agent-working" ? batchAccountingByRun.get(card.runId) : undefined,
-        onRetryDelivery: refreshBatchCard,
+        onRetryDelivery: accountForDelivery,
         onStopRun: handleStopRun,
         onReviewLanded: handleReviewLanded,
         permissionState,
@@ -2184,6 +2220,7 @@ export function TimelinePanel({
       }),
     [
       refreshBatchCard,
+      accountForDelivery,
       handleStopRun,
       handleReviewLanded,
       batchAccountingByRun,
@@ -2458,8 +2495,6 @@ export function TimelinePanel({
             batch.admitting = false;
             batch.untouched = result.progress.untouched;
             saveBatchRun(runId, batch);
-            // The run may already have ended, and was not counted while admission was unsettled.
-            if (finishedBatchRunIds.current.has(runId)) refreshBatchCard(runId);
           }
           const acknowledged = withOutboundContext(admittedRun, submittedDocuments);
           setCards((prev) => acknowledgeAddressRun(prev, acknowledged, now?.()));

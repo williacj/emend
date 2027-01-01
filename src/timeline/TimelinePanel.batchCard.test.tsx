@@ -472,6 +472,45 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
     expect(document.querySelectorAll('[data-card-kind="agent-working"]')).toHaveLength(1);
   });
 
+  async function recoversAccount(read: () => Promise<CommentThread[]>) {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "load_transcript") return Promise.resolve([]);
+      if (command === "start_address_run")
+        return Promise.resolve(admitted({ addressed: ["a", "b"], untouched: ["d"] }));
+      if (command === "load_comment_threads") return read();
+      return Promise.resolve(undefined);
+    });
+    const first = render(threePanel());
+    runBatch();
+    await admittedRun();
+    finish({ phase: "stopped", delivered: true }, [{ threadId: "b", defense: false }]);
+    const written = () => invokeMock.mock.calls
+      .filter(([command]) => command === "append_transcript_event").map(([, args]) => args.event);
+    await waitFor(() => expect(written().some((event) => event.kind === "agent-working")).toBe(true));
+    const saved = written();
+    first.unmount();
+    sessionStorage.clear();
+    invokeMock.mockReset();
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "load_transcript") return Promise.resolve(saved);
+      if (command === "load_comment_threads") return Promise.resolve(linked);
+      return Promise.resolve(undefined);
+    });
+
+    render(threePanel());
+
+    // `d` was left out of the partial admission, which only the saved run card can still say.
+    await waitFor(() => expect(accounting()).toBe("Delivered: 2 comments · Not delivered: 2 comments"));
+    expect(undelivered()).toEqual(["finding c", "a comment"]);
+    await waitFor(() => expect(written().some((event) => event.batchDelivery)).toBe(true));
+  }
+
+  it("recovers the account when the app closes while its terminal read is still pending",
+    () => recoversAccount(() => new Promise(() => {})));
+
+  it("recovers the account when the app closes after its terminal read failed",
+    () => recoversAccount(() => Promise.reject(new Error("read failed"))));
+
   it("says it could not read what was delivered, and counts on retry", async () => {
     let readable = false;
     invokeMock.mockImplementation((command: string) => {
