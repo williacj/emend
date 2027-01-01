@@ -1,7 +1,7 @@
 // ABOUTME: The `Show log files` button in General Settings (ux-design §2, Log files control), with
 // ABOUTME: its sentence and the message for a log folder that is empty or cannot be shown.
 import { useId, useRef, useState } from "react";
-import { errorDetail } from "../backend";
+import { errorMessage } from "../backend";
 import { showLogFolder, type LogFolderError } from "./logFolderIpc";
 
 type Message = { kind: "none" } | { kind: "failed"; path: string; detail: string };
@@ -22,7 +22,7 @@ export function LogFilesControl() {
       setMessage({
         kind: "failed",
         path: (error as LogFolderError).path,
-        detail: errorDetail(error),
+        detail: errorMessage(error) ?? "",
       });
     } finally {
       pending.current = false;

@@ -109,13 +109,13 @@ describe("settings/LogFilesControl", () => {
   });
 
   it("gives the full path on its own line and then the failure's own text, last and verbatim", async () => {
-    callBackendMock.mockRejectedValue({ path: PATH, message: "no file  manager\nhere" });
+    callBackendMock.mockRejectedValue({ path: PATH, message: "  no file  manager\nhere \n" });
     await openDialog();
 
     await use();
 
     const lines = Array.from(message().children, (line) => line.textContent);
-    expect(lines).toEqual([CANNOT, PATH, "no file  manager\nhere"]);
+    expect(lines).toEqual([CANNOT, PATH, "  no file  manager\nhere \n"]);
     expect(button()).toHaveFocus();
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
   });

@@ -27,7 +27,7 @@ fn run_opener(command: &mut std::process::Command) -> io::Result<()> {
     }
     let text = std::fs::read(said.path())?;
     Err(io::Error::other(
-        String::from_utf8_lossy(&text).trim().to_string(),
+        String::from_utf8_lossy(&text).into_owned(),
     ))
 }
 
@@ -98,8 +98,8 @@ mod tests {
         };
 
         assert_eq!(
-            text("echo 'no file manager here' >&2; exit 3"),
-            "no file manager here"
+            text("printf '  no file manager here \\n' >&2; exit 3"),
+            "  no file manager here \n"
         );
         assert_eq!(text("exit 3"), "");
     }
