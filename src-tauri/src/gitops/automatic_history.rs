@@ -4,19 +4,20 @@
 //! The rules are tech-design §3.2c, "When an automatic checkpoint runs". [`Schedule`] holds the
 //! timing alone; [`AutomaticHistory`] owns the one thread that runs checkpoints for a project.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use notify::event::{EventKind, ModifyKind, RemoveKind};
+use notify::event::{EventKind, ModifyKind};
 
 use super::main_checkout::{
     is_portable_sidecar, Abandonment, Checkpoint, CommitIdentity, MainCheckout,
 };
 use crate::commands::document::is_supported_document_path;
 use crate::commands::path_confine::canonical_relative;
-use crate::project_files::is_project_path_enumerable;
+use crate::project_files::{is_project_path_enumerable, is_user_visible, EntryKind};
 use crate::store::tab_session;
 
 /// How long nothing may change before a pending checkpoint is due.
@@ -326,69 +327,222 @@ fn try_checkpoint(
     Ok(!matches!(outcome, Checkpoint::Deferred(_)))
 }
 
-/// Whether a native filesystem event under `root` is a change to something a checkpoint records.
-pub fn is_history_change(root: &Path, event: &notify::Event) -> bool {
-    event.paths.iter().any(|path| {
-        path.strip_prefix(root).is_ok_and(|relative| {
-            let relative = canonical_relative(&relative.to_string_lossy());
-            is_changed_path(&relative, event.kind, path)
-        })
-    })
+/// How long after a folder arrives it is looked into again.
+const SECOND_LOOK: Duration = Duration::from_secs(1);
+
+/// Which events under a project are changes to something a checkpoint records. A path that has gone
+/// says nothing about what it was, so this keeps the names of the recorded files it has seen.
+pub struct HistoryScope {
+    root: PathBuf,
+    recorded: BTreeSet<String>,
+    /// Folders that have arrived and are still to be looked into again.
+    arrived: BTreeSet<String>,
 }
 
-fn is_changed_path(relative: &str, kind: EventKind, path: &Path) -> bool {
-    // An atomic write's temporary file; the rename onto its target is the change.
-    if relative.is_empty() || relative.to_ascii_lowercase().ends_with(".tmp") {
+impl HistoryScope {
+    pub fn new(root: &Path) -> HistoryScope {
+        let mut scope = HistoryScope {
+            root: root.to_path_buf(),
+            recorded: BTreeSet::new(),
+            arrived: BTreeSet::new(),
+        };
+        scope.learn("");
+        scope
+    }
+
+    /// Whether a native filesystem event is such a change.
+    pub fn is_change(&mut self, event: &notify::Event) -> bool {
+        let mut changed = false;
+        for path in &event.paths {
+            if let Ok(relative) = path.strip_prefix(&self.root) {
+                let relative = canonical_relative(&relative.to_string_lossy());
+                // Every path is looked at, so that the names stay current.
+                changed |= self.path_changed(&relative, event.kind, path);
+            }
+        }
+        changed
+    }
+
+    /// Whether a folder has arrived that is still to be looked into again. A platform may watch a
+    /// new folder only after reporting it, so what is written into it in between says nothing.
+    pub fn awaits_second_look(&self) -> bool {
+        !self.arrived.is_empty()
+    }
+
+    /// Looks into the folders that have arrived, and says whether any holds a file not yet seen.
+    pub fn look_again(&mut self) -> bool {
+        let before = self.recorded.len();
+        for folder in std::mem::take(&mut self.arrived) {
+            self.learn(&folder);
+        }
+        self.recorded.len() > before
+    }
+
+    fn path_changed(&mut self, relative: &str, kind: EventKind, path: &Path) -> bool {
+        // An atomic write's temporary file; the rename onto its target is the change.
+        if relative.is_empty() || relative.to_ascii_lowercase().ends_with(".tmp") {
+            return false;
+        }
+        match path.symlink_metadata() {
+            Ok(found) if found.is_dir() => {
+                // A folder can arrive holding files, and say nothing else about them.
+                let arrival = matches!(
+                    kind,
+                    EventKind::Any | EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+                );
+                if !arrival || !is_entered(relative) {
+                    return false;
+                }
+                self.arrived.insert(relative.to_string());
+                let held = self.forget(relative);
+                let holds = self.learn(relative);
+                held || holds
+            }
+            Ok(_) if is_recorded(relative) => {
+                self.recorded.insert(relative.to_string());
+                true
+            }
+            // Gone, or not a file a checkpoint records. A folder takes its files with it.
+            found => {
+                let held = self.forget(relative);
+                held || (found.is_err() && is_recorded(relative))
+            }
+        }
+    }
+
+    /// Notes the recorded files under `folder`, and says whether there are any.
+    fn learn(&mut self, folder: &str) -> bool {
+        let Ok(entries) = std::fs::read_dir(self.root.join(folder)) else {
+            return false;
+        };
+        let mut found = false;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let relative = if folder.is_empty() {
+                name
+            } else {
+                format!("{folder}/{name}")
+            };
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                found |= is_entered(&relative) && self.learn(&relative);
+            } else if is_recorded(&relative) {
+                self.recorded.insert(relative);
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Drops `relative` and all that was under it, and says whether anything was there.
+    fn forget(&mut self, relative: &str) -> bool {
+        let under = format!("{relative}/");
+        let gone: Vec<String> = self
+            .recorded
+            .range(under.clone()..)
+            .take_while(|name| name.starts_with(&under))
+            .cloned()
+            .collect();
+        for name in &gone {
+            self.recorded.remove(name);
+        }
+        let named = self.recorded.remove(relative);
+        named || !gone.is_empty()
+    }
+}
+
+/// Whether a folder can hold anything a checkpoint records.
+fn is_entered(relative: &str) -> bool {
+    let first = relative.split('/').next().unwrap_or_default();
+    // The project tree hides `.emend/`, which a checkpoint records.
+    first.eq_ignore_ascii_case(".emend")
+        || relative
+            .split('/')
+            .all(|name| is_user_visible(name, EntryKind::Directory))
+}
+
+/// Whether a checkpoint records a file of this name.
+fn is_recorded(relative: &str) -> bool {
+    if relative.to_ascii_lowercase().ends_with(".tmp") {
         return false;
     }
     let (first, rest) = relative.split_once('/').unwrap_or((relative, ""));
-    let sidecar = first.eq_ignore_ascii_case(".emend").then_some(rest);
-    let in_scope = match sidecar {
+    if first.eq_ignore_ascii_case(".emend") {
         // TD-12: the tab session is machine-local. The rest is what no checkpoint records.
-        Some(rest) => {
-            rest.is_empty()
-                || (is_portable_sidecar(rest)
-                    && !rest.eq_ignore_ascii_case("tab-session.json")
-                    && !rest.eq_ignore_ascii_case("conversations"))
+        !rest.is_empty()
+            && is_portable_sidecar(rest)
+            && !rest.eq_ignore_ascii_case("tab-session.json")
+            && !rest.eq_ignore_ascii_case("conversations")
+    } else {
+        is_project_path_enumerable(relative) && is_supported_document_path(Path::new(relative))
+    }
+}
+
+/// Reports the watcher's events to a project's automatic history.
+pub(crate) struct HistoryReporter {
+    scope: HistoryScope,
+    history: HistoryHandle,
+    look_at: Option<Instant>,
+}
+
+impl HistoryReporter {
+    pub(crate) fn new(root: &Path, history: HistoryHandle) -> HistoryReporter {
+        HistoryReporter {
+            scope: HistoryScope::new(root),
+            history,
+            look_at: None,
         }
-        None => is_project_path_enumerable(relative),
-    };
-    if !in_scope {
-        return false;
     }
-    let renamed = matches!(kind, EventKind::Modify(ModifyKind::Name(_)));
-    let found = path.symlink_metadata().ok();
-    // A folder can arrive holding files, and say nothing else about them.
-    if found.as_ref().is_some_and(|found| found.is_dir()) {
-        return renamed || matches!(kind, EventKind::Any | EventKind::Create(_));
+
+    pub(crate) fn observe(&mut self, event: &notify::Event) {
+        if self.scope.is_change(event) {
+            self.history.changed();
+        }
+        if self.look_at.is_none() && self.scope.awaits_second_look() {
+            self.look_at = Some(Instant::now() + SECOND_LOOK);
+        }
     }
-    let is_recorded =
-        sidecar.is_some_and(|rest| !rest.is_empty()) || is_supported_document_path(path);
-    // A folder that has left takes its files with it.
-    let may_have_been_folder = found.is_none()
-        && (renamed
-            || matches!(
-                kind,
-                EventKind::Remove(RemoveKind::Folder | RemoveKind::Any | RemoveKind::Other)
-            ));
-    is_recorded || may_have_been_folder
+
+    /// How long until [`look_if_due`](Self::look_if_due) has something to do.
+    pub(crate) fn next_look(&self) -> Option<Duration> {
+        self.look_at
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    pub(crate) fn look_if_due(&mut self) {
+        if self.next_look() == Some(Duration::ZERO) {
+            self.look();
+        }
+    }
+
+    /// Takes the second look now.
+    pub(crate) fn look(&mut self) {
+        self.look_at = None;
+        if self.scope.look_again() {
+            self.history.changed();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use notify::event::{CreateKind, DataChange, RenameMode};
+    use notify::event::{CreateKind, DataChange, RemoveKind, RenameMode};
 
     use super::*;
 
     const WRITE: EventKind = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    const RENAMED: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+    const ARRIVED: EventKind = EventKind::Create(CreateKind::Folder);
 
-    fn is_change(root: &Path, relative: &str, kind: EventKind) -> bool {
-        is_history_change(
-            root,
-            &notify::Event::new(kind).add_path(root.join(relative)),
-        )
+    fn write(root: &Path, relative: &str) {
+        fs::create_dir_all(root.join(relative).parent().unwrap()).unwrap();
+        fs::write(root.join(relative), "x").unwrap();
+    }
+
+    fn is_change(scope: &mut HistoryScope, relative: &str, kind: EventKind) -> bool {
+        let path = scope.root.join(relative);
+        scope.is_change(&notify::Event::new(kind).add_path(path))
     }
 
     #[test]
@@ -404,12 +558,12 @@ mod tests {
             ".emend/conversations/one/me.jsonl",
             ".emend/.tmpAbC.tmp",
         ] {
-            fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
-            fs::write(root.join(file), "x").unwrap();
+            write(root, file);
         }
+        let mut scope = HistoryScope::new(root);
 
-        assert!(is_change(root, "a.md", WRITE));
-        assert!(is_change(root, ".emend/docs.json", WRITE));
+        assert!(is_change(&mut scope, "a.md", WRITE));
+        assert!(is_change(&mut scope, ".emend/docs.json", WRITE));
         for out_of_scope in [
             "build.bin",
             ".git/index",
@@ -419,25 +573,86 @@ mod tests {
             ".emend/.tmpAbC.tmp",
         ] {
             let created = EventKind::Create(CreateKind::Any);
-            assert!(!is_change(root, out_of_scope, created), "{out_of_scope}");
+            assert!(
+                !is_change(&mut scope, out_of_scope, created),
+                "{out_of_scope}"
+            );
         }
     }
 
     #[test]
-    fn a_deletion_and_a_folder_that_arrives_or_leaves_are_changes() {
+    fn renaming_or_deleting_an_unsupported_file_is_not_a_change() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
-        fs::create_dir(root.join("notes")).unwrap();
-        let removed_file = EventKind::Remove(RemoveKind::File);
-        let created = EventKind::Create(CreateKind::Folder);
-        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::From));
-        let removed_folder = EventKind::Remove(RemoveKind::Folder);
+        write(root, "old.bin");
+        let mut scope = HistoryScope::new(root);
+        fs::rename(root.join("old.bin"), root.join("new.bin")).unwrap();
 
-        assert!(is_change(root, "gone.md", removed_file));
-        assert!(!is_change(root, "gone.bin", removed_file));
-        assert!(is_change(root, "notes", created));
-        assert!(!is_change(root, "notes", WRITE));
-        assert!(is_change(root, "moved-away", renamed));
-        assert!(is_change(root, "deleted", removed_folder));
+        for mode in [RenameMode::From, RenameMode::To, RenameMode::Any] {
+            let kind = EventKind::Modify(ModifyKind::Name(mode));
+            assert!(!is_change(&mut scope, "old.bin", kind), "{mode:?}");
+            assert!(!is_change(&mut scope, "new.bin", kind), "{mode:?}");
+        }
+        let both = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        let event = notify::Event::new(both)
+            .add_path(root.join("old.bin"))
+            .add_path(root.join("new.bin"));
+        assert!(!scope.is_change(&event));
+        // Windows does not say whether what was removed was a file or a folder.
+        for kind in [RemoveKind::File, RemoveKind::Any] {
+            assert!(!is_change(&mut scope, "gone.bin", EventKind::Remove(kind)));
+        }
+    }
+
+    #[test]
+    fn a_deletion_and_a_folder_that_arrives_or_leaves_with_documents_are_changes() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        write(root, "notes/deep/a.md");
+        write(root, "v1.2/b.md");
+        write(root, ".emend/comments/one/c.json");
+        write(root, "images/d.png");
+        let mut scope = HistoryScope::new(root);
+        let removed = EventKind::Remove(RemoveKind::Folder);
+
+        let gone = EventKind::Remove(RemoveKind::File);
+        assert!(is_change(&mut scope, "gone.md", gone));
+
+        // Moved within the project: both names count, the old one only by what it held.
+        fs::rename(root.join("notes"), root.join("kept")).unwrap();
+        assert!(is_change(&mut scope, "notes", RENAMED));
+        assert!(is_change(&mut scope, "kept", RENAMED));
+        assert!(!is_change(&mut scope, "kept", WRITE));
+        assert!(!is_change(&mut scope, "notes", RENAMED));
+
+        fs::remove_dir_all(root.join("v1.2")).unwrap();
+        assert!(is_change(&mut scope, "v1.2", removed));
+
+        fs::remove_dir_all(root.join(".emend")).unwrap();
+        assert!(is_change(&mut scope, ".emend", removed));
+
+        fs::rename(root.join("images"), root.join("pictures")).unwrap();
+        assert!(!is_change(&mut scope, "images", RENAMED));
+        assert!(!is_change(&mut scope, "pictures", RENAMED));
+
+        write(root, "arrived/e.md");
+        assert!(is_change(&mut scope, "arrived", ARRIVED));
+    }
+
+    /// inotify watches a new folder only after reporting it, so a file written in between says
+    /// nothing.
+    #[test]
+    fn a_second_look_finds_a_document_written_into_a_new_folder_without_an_event() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let mut scope = HistoryScope::new(root);
+        fs::create_dir(root.join("notes")).unwrap();
+        assert!(!is_change(&mut scope, "notes", ARRIVED));
+        assert!(scope.awaits_second_look());
+
+        write(root, "notes/a.md");
+
+        assert!(scope.look_again());
+        assert!(!scope.awaits_second_look());
     }
 }

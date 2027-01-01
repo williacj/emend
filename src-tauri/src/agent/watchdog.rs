@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use super::delivery::{DeliveredChange, DeliveryNotice};
 use crate::commands::path_confine::{confine, identity_relative, ConfineError};
-use crate::gitops::automatic_history::{is_history_change, HistoryHandle};
+use crate::gitops::automatic_history::{HistoryHandle, HistoryReporter};
 use crate::project_files::{
     is_event_path_visible, NativeEventSink, NativeRenameMode, NormalizedEvent, NormalizedEventKind,
 };
@@ -207,8 +207,23 @@ impl DocWatcher {
         let mut watcher = notify::recommended_watcher(tx)?;
         watcher.watch(&root, RecursiveMode::Recursive)?;
 
+        // Here and not in the worker, so that no folder can leave before its files are known.
+        let mut history = history.map(|history| HistoryReporter::new(&root, history));
+
         let worker = std::thread::spawn(move || {
-            for result in rx {
+            loop {
+                if let Some(history) = &mut history {
+                    history.look_if_due();
+                }
+                let received = match history.as_ref().and_then(HistoryReporter::next_look) {
+                    Some(wait) => rx.recv_timeout(wait),
+                    None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                };
+                let result = match received {
+                    Ok(result) => result,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 let event = match result {
                     Ok(event) => event,
                     Err(error) => {
@@ -219,10 +234,8 @@ impl DocWatcher {
                 if matches!(event.kind, EventKind::Access(_)) {
                     continue;
                 }
-                if let Some(history) = &history {
-                    if is_history_change(&root, &event) {
-                        history.changed();
-                    }
+                if let Some(history) = &mut history {
+                    history.observe(&event);
                 }
                 let docs: Vec<String> = event
                     .paths
@@ -248,6 +261,10 @@ impl DocWatcher {
                 if let Some(normalized) = normalized_event(&event, docs) {
                     native_events.observe(normalized);
                 }
+            }
+            // A close may be waiting, and counts what this finds.
+            if let Some(history) = &mut history {
+                history.look();
             }
         });
 

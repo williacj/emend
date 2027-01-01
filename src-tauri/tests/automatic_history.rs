@@ -19,10 +19,13 @@ use emend_lib::commands::project::{
     close_history_before_exit_on, close_history_before_exit_spawning, close_project_on,
     ClosingHistory,
 };
-use emend_lib::gitops::automatic_history::{AutomaticHistory, HistoryClock, HistoryHandle};
+use emend_lib::gitops::automatic_history::{
+    AutomaticHistory, HistoryClock, HistoryHandle, HistoryScope,
+};
 use emend_lib::gitops::main_checkout::{
     Abandonment, Checkpoint, CommitIdentity, Deferral, MainCheckout, Step,
 };
+use notify::event::{EventKind, ModifyKind, RenameMode};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const SECOND: Duration = Duration::from_secs(1);
@@ -176,6 +179,22 @@ impl Worker {
         self.clock.advance(time);
         self.history.handle().settle();
     }
+
+    /// Renames a file no checkpoint records, and reports it as the watcher would: by the old path
+    /// alone, as Windows can, or by both.
+    fn rename_unsupported(&self, repo: &Repo, mode: RenameMode) {
+        let (old, new) = (repo.path().join("old.bin"), repo.path().join("new.bin"));
+        repo.write("old.bin", "binary\n");
+        let mut scope = HistoryScope::new(repo.path());
+        fs::rename(&old, &new).unwrap();
+        let mut event = notify::Event::new(EventKind::Modify(ModifyKind::Name(mode))).add_path(old);
+        if mode == RenameMode::Both {
+            event = event.add_path(new);
+        }
+        if scope.is_change(&event) {
+            self.history.handle().changed();
+        }
+    }
 }
 
 fn open(root: &Path) -> (OpenProject, Arc<ManualClock>) {
@@ -247,7 +266,9 @@ fn a_commit_is_made_one_minute_after_the_last_change() {
     worker.change(&repo, "a.md", "second\n");
     worker.pass(MINUTE - SECOND);
     worker.change(&repo, "a.md", "third\n");
-    worker.pass(MINUTE - SECOND);
+    worker.pass(30 * SECOND);
+    worker.rename_unsupported(&repo, RenameMode::From);
+    worker.pass(30 * SECOND - SECOND);
     assert_eq!(repo.commits(), 1);
 
     worker.pass(SECOND);
@@ -261,6 +282,10 @@ fn continuous_changes_are_committed_every_ten_minutes_and_not_before() {
     let repo = Repo::new();
     let worker = Worker::start(repo.path());
     let step = Duration::from_secs(30);
+
+    // No document has changed yet, so this starts no count.
+    worker.rename_unsupported(&repo, RenameMode::Both);
+    worker.pass(step);
 
     // A change every thirty seconds for twenty-five minutes, noting when each commit appears.
     let mut committed_at = Vec::new();
