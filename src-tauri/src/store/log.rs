@@ -702,6 +702,51 @@ impl ProjectLog {
     }
 }
 
+/// The one folder that holds every log, under `app_local_data_dir`.
+pub fn log_folder(app_local_data_dir: &Path) -> PathBuf {
+    app_local_data_dir.join(LOGS)
+}
+
+/// Whether any log in `logs` has a current or a rotated file. A folder that could not be looked
+/// in is an error only where no other folder holds one.
+pub fn holds_log_files(logs: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(logs) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut unreadable = None;
+    for entry in entries {
+        match entry.and_then(|entry| folder_holds_log_file(&entry)) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => unreadable = Some(error),
+        }
+    }
+    unreadable.map_or(Ok(false), Err)
+}
+
+fn folder_holds_log_file(folder: &fs::DirEntry) -> io::Result<bool> {
+    if !folder.file_type()?.is_dir() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(folder.path())? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let named_as_one =
+            name == CURRENT || (1..=KEPT_FILES).any(|number| name == rotated_name(number).as_str());
+        if named_as_one && entry.file_type()?.is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The name of a log's rotated file `number`, from 1, the newest.
+fn rotated_name(number: u32) -> String {
+    format!("emend.{number}.jsonl")
+}
+
 /// Appends one record to the log in `folder`, rotating first if it would pass `limit`.
 fn append(folder: &Path, line: &str, limit: u64) -> io::Result<()> {
     fs::create_dir_all(folder)?;
@@ -768,7 +813,7 @@ fn inspect(path: &Path) -> io::Result<(u64, bool)> {
 /// Moves the current file to `emend.1.jsonl` and each rotated file up to the first free number,
 /// deleting the oldest only when none is free. So a failed attempt never deletes more on retry.
 fn rotate(folder: &Path) -> io::Result<()> {
-    let rotated = |number: u32| folder.join(format!("emend.{number}.jsonl"));
+    let rotated = |number: u32| folder.join(rotated_name(number));
     let mut free = None;
     for number in 1..=KEPT_FILES {
         if !rotated(number).try_exists()? {

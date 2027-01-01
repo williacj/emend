@@ -1,11 +1,13 @@
 // ABOUTME: Thin IPC command (§3.1) that opens a web address in the user's default browser, only
 // ABOUTME: for the fixed addresses listed here; the webview never navigates or fetches them.
 
+use std::ffi::OsStr;
 use std::io;
 
 use serde::Serialize;
 use tauri::State;
 
+use super::system_opener::open_with_system;
 use crate::store::log::{AppEvent, AppLog, ErrorValue};
 
 /// Every address Emend may hand to the operating system. The provider install pages (FR-X-7) are
@@ -56,76 +58,10 @@ pub async fn open_external_link(
 ) -> Result<(), ExternalLinkError> {
     let log = log.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        open_external_link_logging(&url, &log, open_in_default_browser)
+        open_external_link_logging(&url, &log, |address| open_with_system(OsStr::new(address)))
     })
     .await
     .unwrap_or(Err(ExternalLinkError::OpenFailed))
-}
-
-#[cfg(unix)]
-fn open_in_default_browser(url: &str) -> io::Result<()> {
-    // Linux ships no Emend build; `xdg-open` keeps a development build working there.
-    let program = if cfg!(target_os = "macos") {
-        "/usr/bin/open"
-    } else {
-        "xdg-open"
-    };
-    run_opener(std::process::Command::new(program).arg(url))
-}
-
-/// A launcher that ran but exited unsuccessfully opened nothing.
-#[cfg(unix)]
-fn run_opener(command: &mut std::process::Command) -> io::Result<()> {
-    let status = command.status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "the system opener ended with {status}"
-        )))
-    }
-}
-
-#[cfg(windows)]
-fn open_in_default_browser(url: &str) -> io::Result<()> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::System::Com::{
-        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-    };
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let verb: Vec<u16> = "open\0".encode_utf16().collect();
-    let address: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: `verb` and `address` are NUL-terminated and outlive the call, the remaining pointers
-    // may be null, and `CoUninitialize` runs only after a `CoInitializeEx` that succeeded here.
-    let outcome = unsafe {
-        // The shell may hand the address to a COM extension, so this thread joins an apartment.
-        let initialized = CoInitializeEx(
-            null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        );
-        let outcome = ShellExecuteW(
-            null_mut(),
-            verb.as_ptr(),
-            address.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        ) as isize;
-        if initialized >= 0 {
-            CoUninitialize();
-        }
-        outcome
-    };
-    // `ShellExecuteW` reports success as any value above 32.
-    if outcome > 32 {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "ShellExecuteW failed with {outcome}"
-        )))
-    }
 }
 
 #[cfg(test)]
@@ -179,15 +115,5 @@ mod tests {
         });
 
         assert_eq!(result, Err(ExternalLinkError::OpenFailed));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn external_link_treats_an_opener_that_fails_or_is_missing_as_not_opened() {
-        use std::process::Command;
-
-        assert!(run_opener(&mut Command::new("true")).is_ok());
-        assert!(run_opener(&mut Command::new("false")).is_err());
-        assert!(run_opener(&mut Command::new("emend-no-such-opener")).is_err());
     }
 }
