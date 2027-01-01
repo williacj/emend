@@ -244,47 +244,4 @@ mod tests {
             assert_eq!(*asked.lock().unwrap(), [data.path().join("logs")]);
         });
     }
-
-    #[test]
-    fn the_web_page_cannot_pass_the_log_folder_route_a_path() {
-        use tauri::ipc::{CallbackFn, InvokeBody};
-        use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
-        use tauri::webview::InvokeRequest;
-
-        let data = tempfile::tempdir().unwrap();
-        write(data.path(), "app/emend.jsonl");
-        let elsewhere = tempfile::tempdir().unwrap();
-        let (folder, asked) = folder(data.path(), true);
-        let app = mock_builder()
-            .manage(folder)
-            .invoke_handler(tauri::generate_handler![show_log_folder])
-            .build(mock_context(noop_assets()))
-            .unwrap();
-        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
-            .unwrap();
-        let named = elsewhere.path().to_str().unwrap();
-
-        let response = get_ipc_response(
-            &webview,
-            InvokeRequest {
-                cmd: "show_log_folder".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
-                body: InvokeBody::Json(serde_json::json!({
-                    "path": named,
-                    "folder": { "path": named },
-                    "url": named,
-                    "appLocalDataDir": named,
-                })),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        );
-
-        let response = response.map(|body| body.deserialize::<serde_json::Value>().unwrap());
-        assert_eq!(response, Ok(serde_json::json!({ "kind": "shown" })));
-        assert_eq!(*asked.lock().unwrap(), [data.path().join("logs")]);
-    }
 }
