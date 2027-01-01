@@ -388,19 +388,21 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
     linked = [targeted("a", { linked_changes: [link("c1")] }), targeted("b"), targeted("c")];
   });
 
-  it.each([
-    ["stopped", { phase: "stopped", delivered: true }],
-    ["failed", { phase: "failed", message: "the CLI exited" }],
-  ] as const)("counts and names the comments a %s run delivered nothing for, a reply counting as delivered",
-    async (_name, phase) => {
-      await start();
+  async function countsAndNames(phase: RunStatus["phase"]) {
+    await start();
 
-      finish(phase, [{ threadId: "b", defense: false }]);
+    finish(phase, [{ threadId: "b", defense: false }]);
 
-      await waitFor(() => expect(accounting()).toBe("Delivered: 2 comments · Not delivered: 1 comment"));
-      expect(undelivered()).toEqual(["finding c"]);
-      expect(runCard().textContent).not.toMatch(/started/i);
-    });
+    await waitFor(() => expect(accounting()).toBe("Delivered: 2 comments · Not delivered: 1 comment"));
+    expect(undelivered()).toEqual(["finding c"]);
+    expect(runCard().textContent).not.toMatch(/started/i);
+  }
+
+  it("counts and names the comments a stopped run delivered nothing for, a reply counting as delivered",
+    () => countsAndNames({ phase: "stopped", delivered: true }));
+
+  it("counts and names the comments a failed run delivered nothing for, a reply counting as delivered",
+    () => countsAndNames({ phase: "failed", message: "the CLI exited" }));
 
   it("says nothing was addressed on the run card of a run that delivered nothing", async () => {
     linked = ids.map((id) => targeted(id));
