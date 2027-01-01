@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileSystemType } from "../e2e/support/removalStallEvidence.mjs";
+import { tallyRemovals } from "./fixture-removal-tally.mjs";
 
 const [folder = tmpdir(), ...numbers] = process.argv.slice(2);
 const [mib = 512, rounds = 20, limitMs = 5_000] = numbers.map(Number);
@@ -66,7 +67,7 @@ const { createFixtureProject } = await import("../e2e/support/fixtureProject.mjs
 
 const content = Buffer.alloc(mib * 1024 * 1024, "x");
 const page = { isClosed: () => true, close: async () => {} };
-let failed = 0;
+const outcomes = [];
 let slowest = 0;
 for (let round = 1; round <= rounds; round += 1) {
   const project = createFixtureProject("seed");
@@ -85,8 +86,9 @@ for (let round = 1; round <= rounds; round += 1) {
   }, 10);
   try {
     await project.cleanup(page, { budgets: { removeDirectory: limitMs } });
+    outcomes.push(null);
   } catch (error) {
-    failed += 1;
+    outcomes.push(error);
     console.log(`round ${round} failed: ${error.message}`);
   } finally {
     clearInterval(watch);
@@ -97,8 +99,6 @@ for (let round = 1; round <= rounds; round += 1) {
   rmSync(project.root, { recursive: true, force: true });
 }
 driver.close();
-console.log(
-  `${failed} of ${rounds} removals failed their ${limitMs}ms limit; slowest teardown ${slowest}ms ` +
-    `(${mib} MiB file, ${type})`,
-);
-process.exitCode = failed > 0 ? 1 : 0;
+const { line, failed } = tallyRemovals(outcomes, limitMs);
+console.log(`${line}; slowest teardown ${slowest}ms (${mib} MiB file, ${type})`);
+process.exitCode = failed ? 1 : 0;

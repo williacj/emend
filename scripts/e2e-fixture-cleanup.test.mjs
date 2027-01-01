@@ -59,6 +59,7 @@ process.env.EMEND_E2E_TEST_DRIVER_URL = driver.url;
 const { createFixtureProject } = await import(
   new URL("../e2e/support/fixtureProject.mjs", import.meta.url).href
 );
+const { tallyRemovals } = await import(new URL("./fixture-removal-tally.mjs", import.meta.url).href);
 
 after(() => driver.close());
 
@@ -563,6 +564,70 @@ test("a removal holds each file open until the tree is gone", async (t) => {
   } finally {
     watch.mock.restore();
     syncBuiltinESMExports();
+    rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+// The repro command's last line is what its reader takes as the result (#443): a teardown that
+// failed before the removal, or in it but inside the limit, is not a removal past its limit.
+test("the removal repro counts only a removal past its limit against that limit", async () => {
+  const projects = [1, 2, 3, 4].map(() => createFixtureProject("# fixture\n"));
+  const [healthy, unanswered, unclosed, overrun] = projects;
+  try {
+    driver.answers = false;
+    const closeProjectFailure = await cleanupFailure(unanswered, fakePage(), {
+      budgets: { closeProject: 250 },
+    });
+    driver.answers = true;
+    const pageCloseFailure = await cleanupFailure(
+      unclosed,
+      fakePage({ close: () => new Promise(() => {}) }),
+      { budgets: { pageClose: 250 } },
+    );
+    const healthyOutcome = await cleanupFailure(healthy, fakePage());
+    const overrunFailure = await stallRemoval(overrun, { stallEvidence: 50 });
+
+    assert.deepEqual(
+      tallyRemovals([healthyOutcome, closeProjectFailure, pageCloseFailure, overrunFailure], 25),
+      {
+        line: "1 of 2 removals failed their 25ms limit; 2 of 4 rounds failed before the removal began",
+        failed: true,
+      },
+    );
+    // A teardown that failed earlier still fails the run, though no removal passed its limit.
+    assert.deepEqual(tallyRemovals([closeProjectFailure], 25), {
+      line: "0 of 0 removals failed their 25ms limit; 1 of 1 rounds failed before the removal began",
+      failed: true,
+    });
+    assert.deepEqual(tallyRemovals([healthyOutcome], 25), {
+      line: "0 of 1 removals failed their 25ms limit",
+      failed: false,
+    });
+  } finally {
+    driver.answers = true;
+    for (const project of projects) rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
+test("the removal repro reports a removal that failed inside its limit as another error", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("directory permissions gate removal this way only for a non-root POSIX user");
+    return;
+  }
+  const project = createFixtureProject("# fixture\n");
+  const locked = path.join(project.root, "locked");
+  mkdirSync(locked);
+  writeFileSync(path.join(locked, "kept.md"), "# kept\n");
+  chmodSync(locked, 0o500);
+  try {
+    const refused = await cleanupFailure(project, fakePage());
+
+    assert.deepEqual(tallyRemovals([refused], 5_000), {
+      line: "0 of 1 removals failed their 5000ms limit; 1 removal failed with another error",
+      failed: true,
+    });
+  } finally {
+    chmodSync(locked, 0o700);
     rmSync(project.root, { recursive: true, force: true });
   }
 });
