@@ -981,6 +981,147 @@ mod tests {
         assert!(own_source("C:\\Users\\someone\\lib.rs", 3).is_none());
     }
 
+    /// TD-34's event tables: each event's name, level and own fields.
+    #[test]
+    fn each_listed_event_writes_its_name_level_and_fields() {
+        let dir = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let (log, _) = log_with(dir.path(), SIZE_LIMIT);
+        let error = ErrorValue::OTHER;
+        let run = LoggedRun::of(&format!("run-{}", Uuid::new_v4()));
+        let app = [
+            AppEvent::Started,
+            AppEvent::Ended,
+            AppEvent::Panicked(own_source("src/lib.rs", 3)),
+            AppEvent::SettingsWatchFailed(error),
+            AppEvent::SettingsLoadFailed(error),
+            AppEvent::SettingsReloadFailed(error),
+            AppEvent::StartupArgumentsInvalid("duplicate --project"),
+            AppEvent::ProjectOpenFailed {
+                route: OpenRoute::InApp,
+                stage: OpenStage::Resolve,
+                error,
+            },
+            AppEvent::WindowCloseFailed(error),
+            AppEvent::ExternalLinkOpenFailed(error),
+            AppEvent::RenderFailed {
+                kind: "react-render-failure",
+                event_id: 1,
+                phase: "initial",
+            },
+        ];
+        let project = [
+            ProjectEvent::Opened,
+            ProjectEvent::Closed,
+            ProjectEvent::RunQueued(run),
+            ProjectEvent::RunStarted {
+                run,
+                provider: Provider::Claude,
+                resumed: false,
+            },
+            ProjectEvent::RunCancelled(run),
+            ProjectEvent::RunEnded(
+                run,
+                RunEnd {
+                    outcome: RunOutcome::Failed,
+                    delivered: false,
+                    duration_ms: 5,
+                    failure: Some(FailedRun {
+                        cause: FailureCause::SignIn,
+                        error: None,
+                        exit_code: Some(1),
+                        provider_output: true,
+                    }),
+                },
+            ),
+            ProjectEvent::ActivationListenerFailed(error),
+            ProjectEvent::PermissionNotificationFailed(error),
+            ProjectEvent::ProviderSessionIdIgnored,
+            ProjectEvent::DeliveryLinkFailed { run, error },
+            ProjectEvent::WatchdogNotificationFailed(error),
+            ProjectEvent::WatchdogInspectionFailed {
+                document: None,
+                error,
+            },
+            ProjectEvent::ProjectFilesRefreshStopped,
+            ProjectEvent::SidecarWatchFailed(error),
+            ProjectEvent::CheckpointRecoveryFailed(error),
+            ProjectEvent::CheckpointLinksRefused(error),
+            ProjectEvent::CheckpointFolderSkipped(error),
+            ProjectEvent::IgnoreProbeRemovalFailed(error),
+        ];
+
+        app.into_iter().for_each(|event| log.record(event));
+        let project_log = log.project(root.path());
+        project
+            .into_iter()
+            .for_each(|event| project_log.record(event));
+        log.flush(WAIT);
+
+        let summary = |folder: &Path| -> Vec<String> {
+            records(&folder.join(CURRENT))
+                .iter()
+                .map(|record| {
+                    let fields: Vec<&str> = record["fields"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .map(String::as_str)
+                        .collect();
+                    format!(
+                        "{} {} {}",
+                        record["event"].as_str().unwrap(),
+                        record["level"].as_str().unwrap(),
+                        fields.join(",")
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            summary(&app_folder(dir.path())),
+            [
+                "app.started info arch,os,version",
+                "app.ended info ",
+                "app.panicked error location",
+                "settings.watch_failed warning error",
+                "settings.load_failed warning error",
+                "settings.reload_failed warning error",
+                "startup.arguments_invalid warning reason",
+                "project.open_failed error error,route,stage",
+                "window.close_failed error error",
+                "external_link.open_failed warning error",
+                "render.failed error event_id,kind,phase",
+            ]
+        );
+        assert_eq!(
+            summary(&project_identity::project_dir(
+                dir.path(),
+                LOGS,
+                root.path()
+            )),
+            [
+                "project.opened info ",
+                "project.closed info ",
+                "run.queued info run_id",
+                "run.started info provider,resumed,run_id",
+                "run.cancelled info run_id",
+                "run.ended error delivered,duration_ms,failure,outcome,run_id",
+                "activation.listener_failed warning error",
+                "permission.notification_failed warning error",
+                "provider_session.id_ignored warning ",
+                "delivery.link_failed error error,run_id",
+                "watchdog.notification_failed warning error",
+                "watchdog.inspection_failed error document,error",
+                "project_files.refresh_stopped error ",
+                "sidecar.watch_failed warning error",
+                "checkpoint.recovery_failed error error",
+                "checkpoint.links_refused warning error",
+                "checkpoint.folder_skipped warning error",
+                "ignore_probe.removal_failed warning error",
+            ]
+        );
+    }
+
     #[test]
     fn only_a_run_id_emend_made_is_logged() {
         let id = format!("run-{}", Uuid::new_v4());
