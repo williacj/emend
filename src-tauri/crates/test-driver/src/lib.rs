@@ -339,6 +339,14 @@ struct LoadCommentThreadsArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct LoadRunLinkedCommentsArgs {
+    root: String,
+    path: String,
+    run_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CreateCommentArgs {
     root: String,
     path: String,
@@ -2426,6 +2434,9 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                 reconciled,
                 comments::now_millis,
             )
+        }),
+        "/load_run_linked_comments" => run(body, |a: LoadRunLinkedCommentsArgs| {
+            comments::load_run_linked_comments(a.root, a.path, a.run_id)
         }),
         "/load_comment_threads_by_id" => run(body, |a: IdContentArgs| {
             comments::load_comment_threads_by_id(a.root, a.doc_id, a.content)

@@ -49,22 +49,24 @@ export function batchTargets(ids: string[], threads: CommentThread[]): BatchTarg
 }
 
 /** Which of an interrupted run's targeted comments had something delivered for them. A comment is
- * targeted if the run holds it, or if it is among the admission's `targets`, which include those
- * admission was interrupted before reaching; one skipped at admission is neither. */
+ * targeted if the run holds it, linked a change to it, or if it is among the admission's `targets`,
+ * which include those admission was interrupted before reaching; one skipped at admission is none of
+ * these. `linked` is the run's history, which keeps comments that `threads` no longer shows. */
 export function batchDeliveryFor(
-  { runId, threads, replies, targets = [] }:
-    { runId: string; threads: CommentThread[]; replies: PostedReply[]; targets?: BatchTarget[] },
+  { runId, threads, linked, replies, targets = [] }: {
+    runId: string; threads: CommentThread[]; linked: string[]; replies: PostedReply[]; targets?: BatchTarget[];
+  },
 ): BatchDelivery {
   const targeted = new Set([
     ...threads.filter((thread) => thread.targeting_run_ids.includes(runId)).map((thread) => thread.id),
     ...targets.map((target) => target.commentId),
+    ...linked,
   ]);
   const saved = new Map(targets.map((target) => [target.commentId, target.label]));
-  const replied = new Set(replies.map((reply) => reply.threadId));
+  const delivered = new Set([...linked, ...replies.map((reply) => reply.threadId)]);
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const undelivered = [...targeted]
-    .filter((id) => !replied.has(id)
-      && !byId.get(id)?.linked_changes.some((change) => change.run_id === runId))
+    .filter((id) => !delivered.has(id))
     .map((commentId) => {
       const thread = byId.get(commentId);
       const label = thread && thread.withdrawn_at == null

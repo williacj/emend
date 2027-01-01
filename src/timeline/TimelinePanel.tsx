@@ -17,7 +17,7 @@ import {
   type CommentDocumentOwner,
 } from "../comments";
 import { buildBatchAddressPrompt } from "../comments/addressPrompt";
-import { concludeAddressRun } from "../comments/ipc";
+import { concludeAddressRun, loadRunLinkedComments } from "../comments/ipc";
 import { mintRunId } from "../comments/runId";
 import { type RunConclusionOutcome } from "../comments/types";
 import {
@@ -1879,12 +1879,15 @@ export function TimelinePanel({
     if (!currentRoot || !runCard || !batchRun) return;
     const update = (accounted: Partial<AgentWorkingCardData>) => setCards((prev) => prev.map((card) =>
       card.kind === "agent-working" && card.runId === runId ? { ...card, ...accounted } : card));
-    void loadCommentThreads(currentRoot, batchRun.path).then(
-      (latest) => {
+    void Promise.all([
+      loadCommentThreads(currentRoot, batchRun.path),
+      loadRunLinkedComments(currentRoot, batchRun.path, runId),
+    ]).then(
+      ([latest, linked]) => {
         unpersistedDeliveryRunIds.current.add(runId);
         update({
           batchDelivery: batchDeliveryFor({
-            runId, threads: latest, replies: runCard.replies ?? [], targets: batchRun.targets,
+            runId, threads: latest, linked, replies: runCard.replies ?? [], targets: batchRun.targets,
           }),
           batchDeliveryUnread: undefined,
         });

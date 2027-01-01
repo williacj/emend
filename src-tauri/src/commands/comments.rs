@@ -622,6 +622,29 @@ pub fn load_comment_threads(
     )
 }
 
+/// The ids of the comments on `path` that `run_id` linked a change to, deleted ones included:
+/// deleting a comment takes it out of the threads shown, not out of what the run delivered.
+#[tauri::command]
+pub fn load_run_linked_comments(
+    root: String,
+    path: String,
+    run_id: String,
+) -> Result<Vec<String>, CommandError> {
+    let (store, id, _doc) = open_doc(&root, &path)?;
+    Ok(store
+        .fold_comments(id)?
+        .threads
+        .into_values()
+        .filter(|thread| {
+            thread
+                .linked_changes
+                .iter()
+                .any(|change| change.run_id.as_deref() == Some(run_id.as_str()))
+        })
+        .map(|thread| thread.id)
+        .collect())
+}
+
 /// Creates a new thread: anchored (`anchor: Some`, a live selection) or document-level
 /// (`anchor: None`) per FR-CMT-1. An anchored create captures the `textops::Anchor` from the
 /// [`AnchorRange`]'s own `content`/UTF-16 range (`anchor_from_range`) rather than from `path`'s
@@ -5179,6 +5202,73 @@ mod tests {
             Some("run-1")
         );
         assert_eq!(delivered[0].pending_run.as_deref(), Some("run-2"));
+    }
+
+    #[test]
+    fn a_runs_delivery_to_a_since_deleted_comment_stays_readable() {
+        let (_dir, root) = project("Hello world");
+        let created = create_comment(
+            root.clone(),
+            "doc.md".into(),
+            "you".into(),
+            "x".into(),
+            None,
+            0,
+        )
+        .unwrap();
+        let thread_id = thread_id_for(&created);
+        address_with_ai(
+            root.clone(),
+            "doc.md".into(),
+            thread_id.clone(),
+            "you".into(),
+            1,
+            "run-1".into(),
+            None,
+        )
+        .unwrap();
+        link_changes_for_run(
+            root.clone(),
+            "doc.md".into(),
+            thread_id.clone(),
+            "agent".into(),
+            2,
+            vec!["chg-1".into()],
+            "run-1".into(),
+        )
+        .unwrap();
+        decide_linked_changes(
+            root.clone(),
+            "doc.md".into(),
+            thread_id.clone(),
+            "you".into(),
+            3,
+            vec!["chg-1".into()],
+            LinkedChangeDecision::Accept,
+        )
+        .unwrap();
+        let after = withdraw_comment_on(
+            &RunQueue::new(|_request: &RunRequest| {
+                Err(SessionError::Spawn(std::io::Error::other("no provider")))
+            }),
+            root.clone(),
+            "doc.md".into(),
+            thread_id.clone(),
+            "you".into(),
+            4,
+        )
+        .unwrap();
+        assert!(after.is_empty());
+
+        assert_eq!(
+            load_run_linked_comments(root.clone(), "doc.md".into(), "run-1".into()).unwrap(),
+            vec![thread_id]
+        );
+        assert!(
+            load_run_linked_comments(root, "doc.md".into(), "run-2".into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

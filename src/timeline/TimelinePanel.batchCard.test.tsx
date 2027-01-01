@@ -38,6 +38,11 @@ const pending = open.map(({ id }) => thread(id, { pending_run: "run-1" }));
 /** The threads as the sidecar holds them once the run's changes are linked. */
 let linked: CommentThread[] = pending;
 
+/** What the sidecar history answers for the run, while none of `linked` has been deleted. */
+const runLinks = () => linked
+  .filter((item) => item.linked_changes.some((change) => change.run_id === "run-1"))
+  .map((item) => item.id);
+
 function delivery(changeSetId: string, ...changeIds: string[]) {
   const card = createChangeSetCard(
     changeSetId,
@@ -66,6 +71,7 @@ function backend(admitted: Promise<unknown> = Promise.resolve(admission)) {
     if (command === "load_transcript") return Promise.resolve([]);
     if (command === "start_address_run") return admitted;
     if (command === "load_comment_threads") return Promise.resolve(linked);
+    if (command === "load_run_linked_comments") return Promise.resolve(runLinks());
     return Promise.resolve(undefined);
   });
 }
@@ -251,6 +257,7 @@ describe("timeline/TimelinePanel — an address run's one revision card (J4 Batc
       if (command === "load_transcript")
         return Promise.resolve(saved.map((card) => ({ schema_version: 1, ...card })));
       if (command === "load_comment_threads") return Promise.resolve(linked);
+      if (command === "load_run_linked_comments") return Promise.resolve(runLinks());
       return Promise.resolve(undefined);
     });
   }
@@ -485,6 +492,7 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
           threads: [targeted("a"), targeted("b"), targeted("c"), thread("d")],
         });
       if (command === "load_comment_threads") return read();
+      if (command === "load_run_linked_comments") return Promise.resolve(runLinks());
       return Promise.resolve(undefined);
     });
     const first = render(threePanel());
@@ -501,6 +509,7 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
     invokeMock.mockImplementation((command: string) => {
       if (command === "load_transcript") return Promise.resolve(saved);
       if (command === "load_comment_threads") return Promise.resolve(linked);
+      if (command === "load_run_linked_comments") return Promise.resolve(runLinks());
       return Promise.resolve(undefined);
     });
 
@@ -519,6 +528,37 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
   it("recovers the account when the app closes after its terminal read failed",
     () => recoversAccount(() => Promise.reject(new Error("read failed"))));
 
+  it("counts a delivery to a comment deleted before the terminal read is recovered", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "load_transcript") return Promise.resolve([]);
+      if (command === "start_address_run") return Promise.resolve(admitted());
+      if (command === "load_comment_threads") return Promise.reject(new Error("read failed"));
+      return Promise.resolve(undefined);
+    });
+    const first = render(threePanel());
+    runBatch();
+    await admittedRun();
+    finish({ phase: "stopped", delivered: true });
+    await waitFor(() => expect(runCard().textContent).toMatch(/couldn’t read what this run delivered/i));
+    const saved = invokeMock.mock.calls
+      .filter(([command]) => command === "append_transcript_event").map(([, args]) => args.event);
+    first.unmount();
+    sessionStorage.clear();
+    // Once the run ended, `a`'s change was decided and `a` deleted: no thread read shows it now.
+    invokeMock.mockReset();
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "load_transcript") return Promise.resolve(saved);
+      if (command === "load_comment_threads") return Promise.resolve([targeted("b"), targeted("c")]);
+      if (command === "load_run_linked_comments") return Promise.resolve(["a"]);
+      return Promise.resolve(undefined);
+    });
+
+    render(threePanel());
+
+    await waitFor(() => expect(accounting()).toBe("Delivered: 1 comment · Not delivered: 2 comments"));
+    expect(undelivered()).toEqual(["finding b", "finding c"]);
+  });
+
   it("says it could not read what was delivered, and counts on retry", async () => {
     let readable = false;
     invokeMock.mockImplementation((command: string) => {
@@ -526,6 +566,7 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
       if (command === "start_address_run") return Promise.resolve(admitted());
       if (command === "load_comment_threads")
         return readable ? Promise.resolve(linked) : Promise.reject(new Error("read failed"));
+      if (command === "load_run_linked_comments") return Promise.resolve(runLinks());
       return Promise.resolve(undefined);
     });
     render(threePanel());
@@ -550,6 +591,7 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
       if (command === "start_address_run")
         return Promise.resolve({ ...admitted(), run: { id: "run-1", queuedPosition: 1 } });
       if (command === "load_comment_threads") return Promise.resolve(linked);
+      if (command === "load_run_linked_comments") return Promise.resolve(runLinks());
       if (command === "stop_run") return Promise.resolve("cancelled");
       return Promise.resolve(undefined);
     });
