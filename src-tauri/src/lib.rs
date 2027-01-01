@@ -74,6 +74,7 @@ pub fn run() {
             app.manage(std::sync::Arc::clone(&registry));
             app.manage(std::sync::Arc::clone(&session));
             app.manage(queue);
+            app.manage(commands::project::ClosingHistory::default());
             app.manage(commands::comments::ReconciledDocs::default());
             app.manage(commands::tabs::TabSessionCoordinator::new(
                 app.path().app_local_data_dir()?,
@@ -206,6 +207,19 @@ pub fn run() {
             commands::tabs::load_tab_session,
             commands::tabs::set_open_tabs,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                let handle = app.clone();
+                let held = commands::project::close_history_before_exit_on(
+                    &app.state::<agent::project::SharedOpenProject>(),
+                    &app.state::<commands::project::ClosingHistory>(),
+                    move || handle.exit(code.unwrap_or(0)),
+                );
+                if held {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

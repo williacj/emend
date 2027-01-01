@@ -15,6 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
@@ -25,6 +26,7 @@ use attributes::Attributes;
 #[doc(hidden)]
 pub use locks::Reflog;
 use locks::{Branch, Checkout, Journal, ReflogLength, BRANCH};
+pub(super) use scope::is_portable_sidecar;
 #[doc(hidden)]
 pub use scope::NameRules;
 use scope::Scope;
@@ -88,6 +90,35 @@ pub enum Deferral {
     /// Git's attributes put an external filter, such as git-crypt's, on a file in scope. libgit2
     /// would not run it, so a commit would hold the file's plain text.
     ExternalFilter,
+    /// The caller gave up waiting before the checkpoint wrote its journal.
+    Abandoned,
+}
+
+/// Lets a caller give up on a checkpoint that has not yet written its journal. Whichever of the
+/// two gets there first settles it: an abandoned checkpoint moves no ref, and one that has claimed
+/// its journal finishes.
+#[derive(Debug, Default)]
+pub struct Abandonment(AtomicU8);
+
+impl Abandonment {
+    const OPEN: u8 = 0;
+    const ABANDONED: u8 = 1;
+    const CLAIMED: u8 = 2;
+
+    pub fn abandon(&self) {
+        self.settle(Self::ABANDONED);
+    }
+
+    /// Whether the checkpoint may go on to write its journal.
+    fn claim(&self) -> bool {
+        self.settle(Self::CLAIMED)
+    }
+
+    fn settle(&self, outcome: u8) -> bool {
+        self.0
+            .compare_exchange(Self::OPEN, outcome, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
 }
 
 #[derive(Debug)]
@@ -216,6 +247,28 @@ impl MainCheckout {
         self.checkpoint_observed(identity, when, &mut |_| ControlFlow::Continue(()))
     }
 
+    /// [`checkpoint`](Self::checkpoint), which `abandonment` can stop short of its journal.
+    pub fn checkpoint_abandonable(
+        &self,
+        identity: &CommitIdentity,
+        when: git2::Time,
+        abandonment: &Abandonment,
+    ) -> Result<Checkpoint, CheckpointError> {
+        self.run(identity, when, abandonment, &mut |_| {
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// Whether the project lies in a Git repository (D12).
+    pub fn is_versioned(&self) -> Result<bool, CheckpointError> {
+        match self.repository() {
+            Ok(repo) => Ok(repo.is_some()),
+            // One libgit2 cannot open is still a repository; the checkpoint defers on it.
+            Err(CheckpointError::Git(error)) if error.message().contains("refstorage") => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     fn repository(&self) -> Result<Option<Repository>, CheckpointError> {
         match Repository::discover(&self.project_root) {
             Ok(repo) => Ok(Some(repo)),
@@ -231,6 +284,16 @@ impl MainCheckout {
         &self,
         identity: &CommitIdentity,
         when: git2::Time,
+        observer: &mut dyn FnMut(Step) -> ControlFlow<()>,
+    ) -> Result<Checkpoint, CheckpointError> {
+        self.run(identity, when, &Abandonment::default(), observer)
+    }
+
+    fn run(
+        &self,
+        identity: &CommitIdentity,
+        when: git2::Time,
+        abandonment: &Abandonment,
         observer: &mut dyn FnMut(Step) -> ControlFlow<()>,
     ) -> Result<Checkpoint, CheckpointError> {
         let mut observer = Observer(observer);
@@ -260,6 +323,7 @@ impl MainCheckout {
             checkout,
             signature: Signature::new(&identity.name, &identity.email, &when)?,
             nonce: uuid::Uuid::new_v4().simple().to_string(),
+            abandonment,
         };
         match transaction.run(&mut observer) {
             Ok(outcome) => Ok(outcome),
@@ -293,6 +357,7 @@ struct Transaction<'repo> {
     scope: Scope,
     signature: Signature<'static>,
     nonce: String,
+    abandonment: &'repo Abandonment,
 }
 
 /// One path's content in a tree or an index.
@@ -655,6 +720,9 @@ impl Transaction<'_> {
             ref_pin: locks::identity(&ref_pin)?,
             reflogs: Vec::new(),
         };
+        if !self.abandonment.claim() {
+            return Err(Stop::Defer(Deferral::Abandoned));
+        }
         locks::create_journal(checkout, &journal)?;
         observer.reached(Step::JournalWritten)?;
 

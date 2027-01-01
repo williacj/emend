@@ -49,6 +49,9 @@ use super::delivery::{DeliveryObserver, DeliveryOutcomeObserver, LandedWork};
 use super::mcp::ProjectMcpServer;
 use super::run_queue::{RunObserver, RunRequest};
 use super::watchdog::{DocWatcher, SharedProtectedSet, Watchdog, WriteOutcome};
+use crate::gitops::automatic_history::{
+    AutomaticHistory, HistoryClock, HistoryHandle, MonotonicClock,
+};
 use crate::gitops::main_checkout::MainCheckout;
 use crate::instances::activator::OwnerActivationService;
 use crate::project_files::{
@@ -208,6 +211,10 @@ pub struct OpenProject {
     /// The owner of this project's writes to its checkout's index and branch ref (tech-design
     /// §3.2c).
     main_checkout: MainCheckout,
+    /// TD-8's debounced checkpoint worker. Declared after the watcher and the server, so its
+    /// closing checkpoint runs once neither can write or report any more, and before the lock,
+    /// which the session keeps until that checkpoint is over.
+    history: AutomaticHistory,
     /// The TD-20(6) request watcher for a routed owner. It is declared immediately before the
     /// lock so its bounded worker join completes before this process releases ownership.
     _activation_service: Option<OwnerActivationService>,
@@ -231,7 +238,16 @@ impl OpenProject {
     /// cannot be opened means (`commands::project::open_project` surfaces it as a typed error, and
     /// leaves any already-open project untouched).
     pub fn open(root: impl AsRef<Path>, observers: ProjectObservers) -> io::Result<OpenProject> {
-        Self::open_with(root, None, None, observers)
+        Self::open_with(root, None, None, observers, system_clock())
+    }
+
+    /// [`open`](Self::open), with the clock automatic history goes by.
+    pub fn open_with_history_clock(
+        root: impl AsRef<Path>,
+        clock: Arc<dyn HistoryClock>,
+        observers: ProjectObservers,
+    ) -> io::Result<OpenProject> {
+        Self::open_with(root, None, None, observers, clock)
     }
 
     /// Opens a project with durable per-project provider continuity under app-local data.
@@ -245,6 +261,7 @@ impl OpenProject {
             None,
             Some(app_local_data_dir.to_path_buf()),
             observers,
+            system_clock(),
         )
     }
 
@@ -258,7 +275,7 @@ impl OpenProject {
         ownership: ProjectLockGuard,
         observers: ProjectObservers,
     ) -> io::Result<OpenProject> {
-        Self::open_with(root, Some(ownership), None, observers)
+        Self::open_with(root, Some(ownership), None, observers, system_clock())
     }
 
     /// The production routed-adoption constructor: retains TD-20 ownership and restores TD-5's
@@ -274,6 +291,7 @@ impl OpenProject {
             Some(ownership),
             Some(app_local_data_dir.to_path_buf()),
             observers,
+            system_clock(),
         )
     }
 
@@ -282,6 +300,7 @@ impl OpenProject {
         ownership: Option<ProjectLockGuard>,
         app_local_data_dir: Option<PathBuf>,
         observers: ProjectObservers,
+        history_clock: Arc<dyn HistoryClock>,
     ) -> io::Result<OpenProject> {
         let root = canonical_root(root.as_ref());
         // Before anything watches or serves the project, so its first reader finds what version 1
@@ -308,8 +327,14 @@ impl OpenProject {
             Arc::clone(&project_files),
             observers.project_files,
         ));
-        let doc_watcher = DocWatcher::watch(&root, Arc::clone(&watchdog), automatic_refresh)
-            .map_err(|error| io::Error::other(error.to_string()))?;
+        let history = AutomaticHistory::start(&root, history_clock);
+        let doc_watcher = DocWatcher::watch_with_history(
+            &root,
+            Arc::clone(&watchdog),
+            automatic_refresh,
+            Some(history.handle()),
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
         let delivery_outcomes = Arc::new(RunDeliveryOutcomes::default());
         let delivery = observers.delivery.clone();
         let server = ProjectMcpServer::open_with_protection_observing(
@@ -328,6 +353,7 @@ impl OpenProject {
         }
         Ok(OpenProject {
             main_checkout,
+            history,
             root,
             _doc_watcher: doc_watcher,
             server,
@@ -425,6 +451,11 @@ impl OpenProject {
         &self.main_checkout
     }
 
+    /// This project's automatic history (TD-8).
+    pub fn history(&self) -> HistoryHandle {
+        self.history.handle()
+    }
+
     /// TD-18's one project-files service for this open project's lifetime. The cloned handle lets
     /// a caller release the project-session mutex before a filesystem walk begins (FR-X-4).
     pub fn project_files(&self) -> Arc<ProjectFiles> {
@@ -436,6 +467,10 @@ impl OpenProject {
     pub fn watchdog_mut(&mut self) -> MutexGuard<'_, Watchdog> {
         watchdog_lock(&self.watchdog)
     }
+}
+
+fn system_clock() -> Arc<dyn HistoryClock> {
+    Arc::new(MonotonicClock::default())
 }
 
 /// The app's single open project (M7: one per instance) — `None` before any project is opened and
@@ -1016,6 +1051,7 @@ mod tests {
             resume_session_id: Mutex::new(None),
             provider_session_file: None,
             main_checkout: MainCheckout::new(Path::new("")),
+            history: AutomaticHistory::start(Path::new(""), system_clock()),
             _activation_service: None,
             _ownership: None,
         }

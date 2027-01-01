@@ -39,6 +39,7 @@ use uuid::Uuid;
 
 use super::delivery::{DeliveredChange, DeliveryNotice};
 use crate::commands::path_confine::{confine, identity_relative, ConfineError};
+use crate::gitops::automatic_history::{is_history_change, HistoryHandle};
 use crate::project_files::{
     is_event_path_visible, NativeEventSink, NativeRenameMode, NormalizedEvent, NormalizedEventKind,
 };
@@ -187,6 +188,17 @@ impl DocWatcher {
         watchdog: Arc<Mutex<Watchdog>>,
         native_events: Arc<dyn NativeEventSink>,
     ) -> notify::Result<DocWatcher> {
+        DocWatcher::watch_with_history(root, watchdog, native_events, None)
+    }
+
+    /// [`watch`](Self::watch), also reporting to TD-8's automatic history, which needs the `.emend/`
+    /// events that the project tree never sees.
+    pub fn watch_with_history(
+        root: impl AsRef<Path>,
+        watchdog: Arc<Mutex<Watchdog>>,
+        native_events: Arc<dyn NativeEventSink>,
+        history: Option<HistoryHandle>,
+    ) -> notify::Result<DocWatcher> {
         let root = root
             .as_ref()
             .canonicalize()
@@ -206,6 +218,11 @@ impl DocWatcher {
                 };
                 if matches!(event.kind, EventKind::Access(_)) {
                     continue;
+                }
+                if let Some(history) = &history {
+                    if is_history_change(&root, &event) {
+                        history.changed();
+                    }
                 }
                 let docs: Vec<String> = event
                     .paths

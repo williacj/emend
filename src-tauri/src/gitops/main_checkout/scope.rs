@@ -331,7 +331,7 @@ impl Scope {
 
 /// Whether a path inside `.emend/` is committed data. Conversations stay uncommitted until the
 /// author commits them (TD-8 amended #94).
-fn is_portable_sidecar(relative: &str) -> bool {
+pub(in crate::gitops) fn is_portable_sidecar(relative: &str) -> bool {
     let mut components = relative.split('/');
     let first = components.next().unwrap_or_default();
     if first.eq_ignore_ascii_case(CONVERSATIONS_DIRECTORY) {
