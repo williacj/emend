@@ -5,6 +5,8 @@ import type { CommentThread } from "../comments/types";
 import type { PostedReply } from "./agentActivity";
 import {
   createChangeSetCard,
+  type BatchDelivery,
+  type BatchTarget,
   type ChangeSetCard,
   type ChangeSetCommentGroup,
   type ChangeSetSeverity,
@@ -30,6 +32,48 @@ function commentSeverity(severity: string | null): ChangeSetSeverity | undefined
  * (`anchor: null`, FR-CMT-1) with no passage to quote. */
 function commentLabel(thread: CommentThread): string {
   return thread.anchor?.text_snapshot || thread.body;
+}
+
+/** The quote alone would not tell two comments on one passage apart. */
+function deliveryLabel(thread: CommentThread): string {
+  return thread.anchor ? `${thread.anchor.text_snapshot} — ${thread.body}` : thread.body;
+}
+
+/** `ids` as targets, each labelled by its last entry in `threads`. */
+export function batchTargets(ids: string[], threads: CommentThread[]): BatchTarget[] {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  return ids.map((commentId) => {
+    const thread = byId.get(commentId);
+    return { commentId, label: thread ? deliveryLabel(thread) : "a comment" };
+  });
+}
+
+/** Which of an interrupted run's targeted comments had something delivered for them. A comment is
+ * targeted if the run holds it, linked a change to it, or if it is among the admission's `targets`,
+ * which include those admission was interrupted before reaching; one skipped at admission is none of
+ * these. `linked` is the run's history, which keeps comments that `threads` no longer shows. */
+export function batchDeliveryFor(
+  { runId, threads, linked, replies, targets = [] }: {
+    runId: string; threads: CommentThread[]; linked: string[]; replies: PostedReply[]; targets?: BatchTarget[];
+  },
+): BatchDelivery {
+  const targeted = new Set([
+    ...threads.filter((thread) => thread.targeting_run_ids.includes(runId)).map((thread) => thread.id),
+    ...targets.map((target) => target.commentId),
+    ...linked,
+  ]);
+  const saved = new Map(targets.map((target) => [target.commentId, target.label]));
+  const delivered = new Set([...linked, ...replies.map((reply) => reply.threadId)]);
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const undelivered = [...targeted]
+    .filter((id) => !delivered.has(id))
+    .map((commentId) => {
+      const thread = byId.get(commentId);
+      const label = thread && thread.withdrawn_at == null
+        ? deliveryLabel(thread) : saved.get(commentId) ?? "a comment";
+      return { commentId, label };
+    });
+  return { delivered: targeted.size - undelivered.length, undelivered };
 }
 
 export interface BatchRunDelivery {

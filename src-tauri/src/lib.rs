@@ -173,6 +173,7 @@ pub fn run() {
             commands::project::refresh_project_files,
             commands::project::project_path_is_enumerable,
             commands::comments::load_comment_threads,
+            commands::comments::load_run_linked_comments,
             commands::comments::create_comment,
             commands::comments::reply_comment,
             commands::comments::reply_comment_for_run,

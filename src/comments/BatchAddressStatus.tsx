@@ -4,9 +4,10 @@ import type { BatchAddressOutcome } from "./types";
 
 export interface BatchAddressStatusProps {
   /** One run's immutable admission accounting (FR-AGENT-6). */
-  outcome: BatchAddressOutcome;
-  /** Display order within this panel; the opaque backend run ID remains an internal key. */
-  batchNumber: number;
+  outcome: Pick<BatchAddressOutcome, "addressed" | "skipped" | "untouched" | "interrupted">;
+  /** Display order within this panel; the opaque backend run ID remains an internal key. Absent on
+   * a card restored from the transcript, which no panel has ordered. */
+  batchNumber?: number;
   /** A later queued cancellation does not change admission or append-failure accounting. */
   conclusion?: "cancelled";
 }
@@ -27,7 +28,8 @@ export function BatchAddressStatus({ outcome, batchNumber, conclusion }: BatchAd
   if (outcome.untouched.length > 0) parts.push(`${outcome.untouched.length} untouched`);
   return (
     <p className="batch-address-status" role="status">
-      <span className="batch-address-status__run">Batch {batchNumber}</span> · {parts.join(" · ")}
+      {batchNumber !== undefined && <><span className="batch-address-status__run">Batch {batchNumber}</span> · </>}
+      {parts.join(" · ")}
       {outcome.interrupted !== null && (
         // Never swallowed: a batch that stopped early must say so, and say why, or the user is
         // left believing every comment was handled.

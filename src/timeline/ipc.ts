@@ -37,17 +37,18 @@ export async function appendTranscriptEvent(root: string, card: TimelineCard): P
 export async function loadTranscript(root: string): Promise<TimelineCard[]> {
   const events = await callBackend<TranscriptEventWire[]>("load_transcript", { root });
   return rekeyRepeatedIds(
-    keepLatestBatchSnapshot(
+    keepLatestSnapshot(
       events.map(stripSchemaVersion).filter(isNotProjectGroundingCard).map(tolerateLegacyChangeIds).map(tolerateLegacyCommentRevision),
     ),
   );
 }
 
-/** An address run's change-set card is appended again each time the run delivers more, under one id.
- * It loads once, as last written, where it first appeared. */
-function keepLatestBatchSnapshot(cards: TimelineCard[]): TimelineCard[] {
-  const isSnapshot = (card: TimelineCard) => card.kind === "change-set" && card.runId !== undefined
-    && card.id === `batch-address-${card.runId}`;
+/** An address run's change-set card is appended again each time the run delivers more, and a run
+ * card again when it learns more about itself, each under one id. Each loads once, as last written,
+ * where it first appeared. */
+function keepLatestSnapshot(cards: TimelineCard[]): TimelineCard[] {
+  const isSnapshot = (card: TimelineCard) => card.kind === "agent-working"
+    || (card.kind === "change-set" && card.runId !== undefined && card.id === `batch-address-${card.runId}`);
   const latest = new Map(cards.filter(isSnapshot).map((card) => [card.id, card]));
   const placed = new Set<string>();
   return cards.flatMap((card) => {

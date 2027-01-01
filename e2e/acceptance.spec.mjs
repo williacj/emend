@@ -6145,7 +6145,8 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     const popoverB = await openCommentThread(page, "cheerful");
     await expect(popoverB.locator('[data-thread-state="open"]')).toBeVisible();
     await expect(popoverB.getByRole("button", { name: "Address with AI" })).toBeVisible();
-    await expect(popoverB).toContainText("Address run failed — nothing proposed for this comment.");
+    // A batch target was never shown as Working, so it is owed no exit note (§2's exit table).
+    await expect(popoverB).not.toContainText("nothing proposed for this comment.");
     await expect(popoverB).not.toContainText(
       "Addressing with AI — you can edit or delete this comment once the run finishes.",
     );
@@ -6530,6 +6531,13 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(page.locator(".cm-commentHighlight-open")).toHaveCount(3);
     await expect(page.locator(".cm-commentHighlight-addressed-pending")).toHaveCount(0);
     await expect(page.locator('[data-card-kind="change-set"]')).toHaveCount(0);
+
+    // Each failed run's card accounts for its three comments, and still does after a reload (#334).
+    const accounts = page.locator(".batch-delivery-status__counts");
+    const nothing = "Delivered: 0 comments · Not delivered: 3 comments";
+    await expect(accounts).toHaveText([nothing, nothing]);
+    await reopenAfterBackendChange(page);
+    await expect(accounts).toHaveText([nothing, nothing]);
   });
 
   test("a comment made on an edited buffer is marked in the document once the save names the buffer's revision (#1121)", async ({

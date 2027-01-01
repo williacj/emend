@@ -49,6 +49,11 @@ export async function loadCommentThreads(root: string, owner: OwnerInput, conten
   return callBackend<CommentThread[]>(call.command, { root, ...call.args });
 }
 
+/** The ids of `path`'s comments that `runId` linked a change to, deleted ones included. */
+export async function loadRunLinkedComments(root: string, path: string, runId: string): Promise<string[]> {
+  return callBackend<string[]>("load_run_linked_comments", { root, path, runId });
+}
+
 /** Creates a new thread — anchored (`anchor` given) or document-level (`anchor` omitted/null),
  * FR-CMT-1. */
 export async function createComment(
