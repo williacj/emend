@@ -1094,6 +1094,7 @@ pub fn start_address_run_on_with_inclusions(
         reference_data,
         batch,
         guidance,
+        None,
         |_, _| {},
     )
 }
@@ -1127,6 +1128,7 @@ pub fn start_address_run_on_watching(
         reference_data,
         batch,
         guidance,
+        None,
         after_append,
     )
 }
@@ -1144,6 +1146,7 @@ pub fn start_address_run_on_watching_with_inclusions(
     reference_data: String,
     batch: bool,
     guidance: Option<String>,
+    requested_run_id: Option<String>,
     mut after_append: impl FnMut(usize, &Path),
 ) -> Result<StartAddressRunOutcome, CommandError> {
     if prompt.trim().is_empty() {
@@ -1172,7 +1175,24 @@ pub fn start_address_run_on_watching_with_inclusions(
     let mut fold = transaction.fold_comments(id)?;
     #[cfg(test)]
     assert_comment_validation_lane();
-    let run_id = new_run_id();
+    // A caller that tracks the run before admission answers names it; the id must be unused.
+    let run_id = match requested_run_id {
+        Some(requested) => {
+            let used = requested.is_empty()
+                || queue.state().known_run_ids().contains(&requested)
+                || fold
+                    .threads
+                    .values()
+                    .any(|thread| thread.targeting_run_ids.contains(&requested));
+            if used {
+                return Err(CommandError::InvalidDocument(
+                    "Invalid Address run id.".into(),
+                ));
+            }
+            requested
+        }
+        None => new_run_id(),
+    };
     // Delivery clears `pending_run` before the run necessarily ends. Retain every Address target
     // in the fold and intersect it with the queue's current live ids while holding the comment
     // transaction, so a stale caller cannot admit a second run for that thread.
@@ -1271,8 +1291,9 @@ pub fn start_address_run(
     reference_data: String,
     batch: bool,
     guidance: Option<String>,
+    run_id: Option<String>,
 ) -> Result<StartAddressRunOutcome, CommandError> {
-    start_address_run_on_with_inclusions(
+    start_address_run_on_watching_with_inclusions(
         &queue,
         root,
         path,
@@ -1284,6 +1305,8 @@ pub fn start_address_run(
         reference_data,
         batch,
         guidance,
+        run_id,
+        |_, _| {},
     )
 }
 
@@ -2757,6 +2780,7 @@ mod tests {
             "".into(),
             true,
             None,
+            None,
             |landed, sidecar| {
                 if landed == 1 {
                     fs::rename(sidecar, sidecar.with_extension("saved.jsonl")).unwrap();
@@ -2774,6 +2798,54 @@ mod tests {
         queue.stop(&second.id);
         queue.stop(&holding.id);
         queue.stop(&first.id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_address_run_takes_the_callers_run_id_and_refuses_a_used_one() {
+        let (_dir, root) = project("Hello world");
+        let id = create_comment(
+            root.clone(),
+            "doc.md".into(),
+            "alice".into(),
+            "one".into(),
+            None,
+            1,
+        )
+        .unwrap()[0]
+            .id
+            .clone();
+        let queue = RunQueue::new(|request: &RunRequest| {
+            AgentSession::spawn("sleep", &["60".into()], &request.project_root)
+        });
+        let admit = |run_id: &str| {
+            start_address_run_on_watching_with_inclusions(
+                &queue,
+                root.clone(),
+                "doc.md".into(),
+                vec![id.clone()],
+                Vec::new(),
+                "alice".into(),
+                2,
+                "request".into(),
+                "".into(),
+                true,
+                None,
+                Some(run_id.to_string()),
+                |_, _| {},
+            )
+        };
+
+        assert!(matches!(admit(""), Err(CommandError::InvalidDocument(_))));
+        let admitted = admit("run-named").unwrap();
+        let run = admitted.run.unwrap();
+        assert_eq!(run.id, "run-named");
+        assert_eq!(admitted.threads[0].targeting_run_ids, vec!["run-named"]);
+        assert!(matches!(
+            admit("run-named"),
+            Err(CommandError::InvalidDocument(_))
+        ));
+        queue.stop(&run.id);
     }
 
     #[test]

@@ -218,6 +218,9 @@ export interface ChangeSetCard extends TimelineCardBase {
   runId?: string;
   /** Every delivery gathered on an `Address all` card, which may hold more than one. */
   changeSetIds?: string[];
+  /** An `Address all` card built while the comment links could not be read: it lists what was
+   * delivered, claims no comment was answered, and offers to read again. */
+  groupingUnavailable?: boolean;
 }
 
 /** Frontend-only acknowledgement phases. Rust `RunPhase` has no queued or cancelled counterpart:
@@ -419,6 +422,7 @@ export interface CreateChangeSetCardOptions {
   commentGroups?: ChangeSetCommentGroup[];
   defenses?: ChangeSetDefense[];
   replyCount?: number;
+  groupingUnavailable?: boolean;
 }
 
 /** Builds a `ChangeSetCard` for a `propose_changes` delivery — what the session/event wiring
@@ -430,9 +434,11 @@ export function createChangeSetCard(
   changeSetId: string,
   summary: string,
   changes: ChangeSetChange[],
-  { id, timestamp, doc, generation, commentGroups, defenses, replyCount }: CreateChangeSetCardOptions = {},
+  { id, timestamp, doc, generation, commentGroups, defenses, replyCount, groupingUnavailable }:
+    CreateChangeSetCardOptions = {},
 ): ChangeSetCard {
   return {
+    ...(groupingUnavailable && { groupingUnavailable }),
     id: id ?? nextId("change-set"),
     kind: "change-set",
     doc: doc ?? "",

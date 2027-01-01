@@ -253,6 +253,8 @@ export async function startAddressRun(
   guidance: string | null,
   context: TurnContext,
   includeHeldThreadIds: string[] = [],
+  /** The id the run must take, for a caller that tracks the run before admission answers. */
+  runId?: string,
 ): Promise<StartAddressRunResult> {
   const result = await callBackend<StartAddressRunResult>("start_address_run", {
     root,
@@ -268,6 +270,7 @@ export async function startAddressRun(
     batch,
     guidance,
     includeHeldThreadIds,
+    ...(runId !== undefined && { runId }),
   });
   if (result.run) wakeActivityPolls();
   return result;

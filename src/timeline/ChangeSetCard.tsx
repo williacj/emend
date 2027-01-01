@@ -136,6 +136,9 @@ export interface ChangeSetCardProps {
    * design question and is not offered here; today a mismatch is an honest, disabled refusal.
    */
   triageTarget?: ChangeSetTriageTarget | null;
+  /** Reads the comment links again for a `card.groupingUnavailable` card. Omitted when nothing can,
+   * and the card then offers no retry. */
+  onRetryGrouping?: () => void;
 }
 
 interface ChangeSetSection {
@@ -222,6 +225,7 @@ export function ChangeSetCard({
   reachedChangeCount = 0,
   decidedElsewhereCount = 0,
   triageTarget,
+  onRetryGrouping,
 }: ChangeSetCardProps) {
   // UXR-Q4 fail-closed gate. `undefined` (prop omitted) means no live-editor context is wired — the
   // card stays ungated, exactly as before this prop existed (this component's own tests, a panel
@@ -523,7 +527,12 @@ export function ChangeSetCard({
       }
     >
       <p className="change-set-card__summary">{card.summary}</p>
-      {groupedByComment ? (
+      {card.groupingUnavailable && onRetryGrouping && (
+        <button type="button" className="change-set-card__retry" onClick={onRetryGrouping}>
+          Try again
+        </button>
+      )}
+      {groupedByComment || card.groupingUnavailable ? (
         <p className="change-set-card__counts">
           {card.changes.length} {card.changes.length === 1 ? "change" : "changes"} ·{" "}
           {card.replyCount ?? 0} {(card.replyCount ?? 0) === 1 ? "reply" : "replies"} ·{" "}

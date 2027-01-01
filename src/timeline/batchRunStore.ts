@@ -28,6 +28,17 @@ export function loadBatchRuns(root: string | undefined): [string, SavedBatchRun]
   return Object.entries(readAll()).filter(([, run]) => run.root === root);
 }
 
+/** Drops a run that was never admitted. */
+export function forgetBatchRun(runId: string): void {
+  try {
+    const runs = readAll();
+    delete runs[runId];
+    globalThis.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(runs));
+  } catch {
+    // As above: nothing was saved to drop.
+  }
+}
+
 export function saveBatchRun(runId: string, { root, path, deliveries, timestamp }: SavedBatchRun): void {
   try {
     const runs = { ...readAll(), [runId]: { root, path, deliveries, timestamp } };

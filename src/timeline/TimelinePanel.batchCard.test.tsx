@@ -21,6 +21,12 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
+// The panel chooses the run's id before admission; this fixes it at the fixtures' one.
+vi.mock("../comments/runId", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../comments/runId")>()),
+  mintRunId: () => "run-1",
+}));
+
 const { TimelinePanel } = await import("./TimelinePanel");
 
 const link = (changeId: string) =>
@@ -131,7 +137,6 @@ describe("timeline/TimelinePanel — an address run's one revision card (J4 Batc
     runBatch();
 
     view.rerender(panel([delivery("cs-1", "c1")]));
-    expect(changeSetCards()).toEqual([]);
     await act(async () => answer(admission));
 
     await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
@@ -224,5 +229,52 @@ describe("timeline/TimelinePanel — an address run's one revision card (J4 Batc
 
     await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
     expect(screen.getByText(/1 change · 0 replies · 0 defenses/)).toBeTruthy();
+  });
+
+  it("keeps one grouped card when the webview reloads before admission answers", async () => {
+    backend(new Promise(() => {}));
+    const first = render(panel());
+    runBatch();
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_address_run",
+      expect.objectContaining({ runId: "run-1" })));
+
+    reload(first);
+    render(panel([delivery("cs-1", "c1"), delivery("cs-2", "c2")]));
+
+    await waitFor(() => expect(screen.getByText("ADDRESSED 2 COMMENTS · Agent")).toBeTruthy());
+    expect(changeSetCards()).toHaveLength(1);
+    expect(screen.getByText(/2 changes · 0 replies · 0 defenses/)).toBeTruthy();
+  });
+
+  it("does not claim zero addressed when the link read fails, and groups on retry", async () => {
+    let readable = false;
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "load_transcript") return Promise.resolve([]);
+      if (command === "start_address_run") return Promise.resolve(admission);
+      if (command === "load_comment_threads")
+        return readable ? Promise.resolve(linked) : Promise.reject(new Error("read failed"));
+      return Promise.resolve(undefined);
+    });
+    const view = render(panel());
+    runBatch();
+    await admittedRun();
+    view.rerender(panel([delivery("cs-1", "c1")]));
+    await waitFor(() => expect(changeSetCards()).toHaveLength(1));
+
+    finish({ phase: "completed", reply: null }, [{ threadId: "b", defense: true }]);
+
+    await waitFor(() => expect(screen.getByText(/1 change · 0 replies · 1 defense/)).toBeTruthy());
+    expect(document.body.textContent).not.toMatch(/addressed \d/i);
+    expect(screen.getByText(/couldn’t read which comments/i)).toBeTruthy();
+    expect(document.querySelector('.change-set-card__defense[data-comment-id="b"]')).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Accept all" })).toBeTruthy();
+    expect(persistedBatchCards().every((card) => card.commentGroups === undefined)).toBe(true);
+
+    readable = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.getByText("ADDRESSED 2 COMMENTS · Agent")).toBeTruthy());
+    expect(screen.queryByText(/couldn’t read which comments/i)).toBeNull();
+    expect(changeSetCards()).toHaveLength(1);
   });
 });

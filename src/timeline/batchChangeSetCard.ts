@@ -40,6 +40,8 @@ export interface BatchRunDelivery {
   replies: PostedReply[];
   /** The document's threads as last read: the one record of which comment a change answers. */
   threads: CommentThread[];
+  /** The latest read failed, so `threads` may lack the links to what was just delivered. */
+  linksUnread?: boolean;
 }
 
 /**
@@ -47,18 +49,45 @@ export interface BatchRunDelivery {
  * comment. A change that answers two comments is listed under both and counted once. A comment the
  * agent only defended is listed apart (⚑). Returns `undefined` until the run has delivered
  * something, so no card says comments were addressed before then.
+ *
+ * With `linksUnread`, the card lists what was delivered without saying which comments it answers.
  */
 export function batchChangeSetCardFor(
-  { runId, deliveries, replies, threads }: BatchRunDelivery,
+  { runId, deliveries, replies, threads, linksUnread }: BatchRunDelivery,
   { timestamp }: { timestamp?: string } = {},
 ): ChangeSetCard | undefined {
-  const changes = deliveries.flatMap((card) => card.changes).map((change) => ({
+  const delivered = deliveries.flatMap((card) => card.changes);
+  if (delivered.length === 0 && replies.length === 0) return undefined;
+
+  // The latest delivery names the parse the live tracked-change field holds now (UXR-Q4).
+  const latest = deliveries[deliveries.length - 1];
+  const changeSetId = latest?.changeSetId ?? runId;
+  const replyCount = replies.filter((reply) => !reply.defense).length;
+  const options = {
+    id: `batch-address-${runId}`,
+    timestamp,
+    doc: latest?.doc,
+    generation: latest?.generation,
+    replyCount,
+  };
+  const identity = { runId, changeSetIds: deliveries.map((delivery) => delivery.changeSetId) };
+
+  if (linksUnread) {
+    const defenses = replies.filter((reply) => reply.defense).map(({ threadId }) => {
+      const thread = threads.find((candidate) => candidate.id === threadId);
+      return { commentId: threadId, label: thread ? commentLabel(thread) : "a comment" };
+    });
+    const card = createChangeSetCard(changeSetId, "Couldn’t read which comments this run answered.",
+      delivered, { ...options, defenses, groupingUnavailable: true });
+    return { ...card, ...identity };
+  }
+
+  const changes = delivered.map((change) => ({
     ...change,
     commentIds: threads
       .filter((thread) => thread.linked_changes.some((link) => link.change_id === change.id))
       .map((thread) => thread.id),
   }));
-  if (changes.length === 0 && replies.length === 0) return undefined;
 
   const repliedIds = new Set(replies.filter((reply) => !reply.defense).map((reply) => reply.threadId));
   const changedIds = new Set(changes.flatMap((change) => change.commentIds));
@@ -75,21 +104,11 @@ export function batchChangeSetCardFor(
     .map(() => ({ commentId: thread.id, label: commentLabel(thread) })));
 
   const count = new Set([...commentGroups, ...defenses].map((entry) => entry.commentId)).size;
-  // The latest delivery names the parse the live tracked-change field holds now (UXR-Q4).
-  const latest = deliveries[deliveries.length - 1];
   const card = createChangeSetCard(
-    latest?.changeSetId ?? runId,
+    changeSetId,
     `Addressed ${count} ${count === 1 ? "comment" : "comments"}.`,
     changes,
-    {
-      id: `batch-address-${runId}`,
-      timestamp,
-      doc: latest?.doc,
-      generation: latest?.generation,
-      commentGroups,
-      defenses,
-      replyCount: replies.filter((reply) => !reply.defense).length,
-    },
+    { ...options, commentGroups, defenses },
   );
-  return { ...card, runId, changeSetIds: deliveries.map((delivery) => delivery.changeSetId) };
+  return { ...card, ...identity };
 }

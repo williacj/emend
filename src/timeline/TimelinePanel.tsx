@@ -35,7 +35,7 @@ import {
 import { AgentWorkingCard } from "./AgentWorkingCard";
 import { reviewTarget, type ReviewTarget } from "./landedWork";
 import { batchChangeSetCardFor } from "./batchChangeSetCard";
-import { loadBatchRuns, saveBatchRun, type SavedBatchRun } from "./batchRunStore";
+import { forgetBatchRun, loadBatchRuns, saveBatchRun, type SavedBatchRun } from "./batchRunStore";
 import { ChangeSetCard } from "./ChangeSetCard";
 import { ChatMessageCard } from "./ChatMessageCard";
 import { isAgentWorkingCollapsedByDefault, itemHeightFor } from "./collapse";
@@ -717,6 +717,7 @@ export interface TimelinePanelProps {
  */
 interface RenderCardOptions {
   batchAccounting?: { outcome: BatchAddressOutcome; batchNumber: number; conclusion?: "cancelled" };
+  onRetryGrouping: (() => void) | undefined;
   onCommentRunLink: TimelinePanelProps["onCommentRunLink"];
   onStopRun: (runId: string) => void;
   onReviewLanded: (landed: LandedWork[]) => void;
@@ -803,6 +804,7 @@ interface RenderCardOptions {
 function renderCard(card: TimelineCard, options: RenderCardOptions) {
   const {
     batchAccounting,
+    onRetryGrouping,
     onStopRun,
     onReviewLanded,
     initialCollapsed,
@@ -912,6 +914,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
           reachedChangeCount={reachedChangeCount}
           decidedElsewhereCount={decidedElsewhereCount}
           triageTarget={triageTarget}
+          onRetryGrouping={onRetryGrouping}
         />
       );
     case "agent-working":
@@ -1796,18 +1799,27 @@ export function TimelinePanel({
     if (!batch) return;
     const sequence = ++batch.sequence;
     void loadCommentThreads(batch.root, batch.path)
-      .then((latest) => {
-        batch.threads = latest;
-      })
-      // The last threads read still hold; a later delivery or the run's end reads again.
-      .catch(() => {})
-      .then(() => {
+      .then(
+        (latest) => {
+          batch.threads = latest;
+          return true;
+        },
+        // The card says so and offers to read again; a later delivery or the run's end reads too.
+        () => false,
+      )
+      .then((read) => {
         if (sequence !== batch.sequence) return;
         const runCard = commentContextRef.current.cards.find(
           (card): card is AgentWorkingCardData => card.kind === "agent-working" && card.runId === runId,
         );
         const card = batchChangeSetCardFor(
-          { runId, deliveries: batch.deliveries, replies: runCard?.replies ?? [], threads: batch.threads },
+          {
+            runId,
+            deliveries: batch.deliveries,
+            replies: runCard?.replies ?? [],
+            threads: batch.threads,
+            linksUnread: !read,
+          },
           { timestamp: batch.timestamp ?? now?.() },
         );
         if (!card) return;
@@ -2100,6 +2112,11 @@ export function TimelinePanel({
               ).length
             : 0,
         triageTarget,
+        // Offered only while this panel still tracks the run, so there is something to read again.
+        onRetryGrouping:
+          card.kind === "change-set" && card.runId !== undefined && batchRunsRef.current.has(card.runId)
+            ? () => refreshBatchCard(card.runId!)
+            : undefined,
         commentThreads: threads,
         onCommentThreadsChange: handleThreadsChange,
         activeCommentDocument: root && (commentOwner || commentPath)
@@ -2122,6 +2139,7 @@ export function TimelinePanel({
         terminalRunIds,
       }),
     [
+      refreshBatchCard,
       handleStopRun,
       handleReviewLanded,
       batchAccountingByRun,
@@ -2195,11 +2213,6 @@ export function TimelinePanel({
       if (appendedCardIds.current.has(card.id)) continue;
       const runId = card.kind === "change-set" ? card.runId : undefined;
       const batch = runId === undefined ? undefined : batchRunsRef.current.get(runId);
-      // A delivery can beat the admission response that says its run is an address batch.
-      if (
-        runId !== undefined && !batch && batchAdmissionPending.current
-        && !batchAdmissionPending.current.knownOtherRunIds.has(runId)
-      ) continue;
       appendedCardIds.current.add(card.id);
       if (runId !== undefined && batch && card.kind === "change-set" && card.doc === batch.path) {
         batch.deliveries.push(card);
@@ -2228,7 +2241,7 @@ export function TimelinePanel({
       if (root && card.kind !== "project-grounding") void appendTranscriptEvent(root, card).catch(() => {});
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `root` changes remount the panel
-  }, [incomingCards, running]);
+  }, [incomingCards]);
 
   // A run's replies and defenses are known once it ends, and a run that only replied delivers no
   // change set, so its card is brought up to date then.
@@ -2240,7 +2253,7 @@ export function TimelinePanel({
       finishedBatchRunIds.current.add(card.runId);
       refreshBatchCard(card.runId);
     }
-  }, [cards, running, refreshBatchCard]);
+  }, [cards, refreshBatchCard]);
 
   useEffect(() => {
     if (!persistedIncomingCards || persistedIncomingCards.length === 0) return;
@@ -2343,9 +2356,9 @@ export function TimelinePanel({
    * admits the run and its Address records together, so J10 correction is refused from queue
    * acceptance rather than after a second IPC call.
    *
-   * An admitted run is registered so that what it delivers lands on J4 Batch's one
-   * grouped-by-comment change-set card (`batchChangeSetCard.ts`). Admission itself raises none:
-   * nothing has been addressed yet.
+   * The run is registered under its id before admission is asked for, so what it delivers lands on
+   * J4 Batch's one grouped-by-comment change-set card (`batchChangeSetCard.ts`) even if the webview
+   * reloads before the answer. Admission itself raises none: nothing has been addressed yet.
    */
   const handleAddressAll = (root: string, path: string) => (threadIds: string[], includeHeldThreadIds: string[] = []) => {
     batchAdmissionPending.current = {
@@ -2356,6 +2369,14 @@ export function TimelinePanel({
     const targets = threads.filter((thread) => threadIds.includes(thread.id));
     const prompt = buildBatchAddressPrompt(targets);
 
+    const runId = mintRunId();
+    batchRunsRef.current.set(runId, trackedBatchRun({ root, path, deliveries: [] }, targets));
+    saveBatchRun(runId, { root, path, deliveries: [] });
+    const forgetRun = () => {
+      batchRunsRef.current.delete(runId);
+      forgetBatchRun(runId);
+    };
+
     const run = async () => {
       try {
         // FR-CHAT-4 captures open documents at submission, beside the operation target. The
@@ -2363,10 +2384,10 @@ export function TimelinePanel({
         const submittedDocuments = openDocuments();
         const result = await startAddressRun(
           root, path, threadIds, author, commentNow?.() ?? Date.now(), prompt, true, null,
-          { openDocuments: submittedDocuments }, includeHeldThreadIds,
+          { openDocuments: submittedDocuments }, includeHeldThreadIds, runId,
         );
         const outcome: BatchAddressOutcome = {
-          run_id: result.run?.id ?? mintRunId(),
+          run_id: result.run?.id ?? runId,
           ...result.progress,
           threads: result.threads,
         };
@@ -2385,10 +2406,9 @@ export function TimelinePanel({
         // A queued run has no activity push until it dequeues; acknowledge it from the admission
         // result so the user can cancel it immediately.
         const admittedRun = result.run;
-        if (admittedRun) {
-          const batch = trackedBatchRun({ root, path, deliveries: [] }, result.threads);
-          batchRunsRef.current.set(admittedRun.id, batch);
-          saveBatchRun(admittedRun.id, batch);
+        if (!admittedRun) {
+          forgetRun();
+        } else {
           const acknowledged = withOutboundContext(admittedRun, submittedDocuments);
           setCards((prev) => acknowledgeAddressRun(prev, acknowledged, now?.()));
           onBatchRunAccepted?.(admittedRun.id);
@@ -2400,7 +2420,8 @@ export function TimelinePanel({
         // A rejected atomic admission has neither a run nor an Address event. The backend returns
         // a partial batch as an accepted run with explicit progress instead of rejecting it.
         const detail = errorDetail(error, String(error));
-        recordBatchOutcome(root, path, unrunBatch(mintRunId(), threadIds, detail), false);
+        forgetRun();
+        recordBatchOutcome(root, path, unrunBatch(runId, threadIds, detail), false);
         onBatchAddressFailed?.(detail);
       } finally {
         // Cleared on every path: a run that failed still ended, and leaving the trigger inert after
