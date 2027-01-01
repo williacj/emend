@@ -36,7 +36,11 @@ export function LogFilesControl() {
           type="button"
           className="log-files__button"
           aria-describedby={sentenceId}
-          onClick={() => void show()}
+          onClick={(event) => {
+            // macOS WebKit leaves a clicked button unfocused, and focus must stay on this one.
+            event.currentTarget.focus();
+            void show();
+          }}
         >
           Show log files
         </button>

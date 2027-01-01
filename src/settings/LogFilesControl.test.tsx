@@ -49,8 +49,8 @@ async function openDialog(platform: "win" | "mac" = "win") {
 const button = () => screen.getByRole("button", { name: "Show log files" });
 const message = () => screen.getByTestId("log-files-message");
 
+// A click that focuses nothing by itself, as a mouse click on a button is in macOS WebKit.
 async function use() {
-  button().focus();
   await act(async () => {
     fireEvent.click(button());
   });
