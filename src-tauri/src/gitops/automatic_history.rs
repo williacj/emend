@@ -4,11 +4,11 @@
 //! The rules are tech-design §3.2c, "When an automatic checkpoint runs". [`Schedule`] holds the
 //! timing alone; [`AutomaticHistory`] owns the one thread that runs checkpoints for a project.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
 
@@ -122,15 +122,24 @@ struct State {
     settled: u64,
 }
 
+/// Says whether the disk holds a change that nothing has reported.
+type UnreportedProbe = Box<dyn FnOnce() -> bool + Send>;
+
 struct Shared {
     state: Mutex<State>,
+    /// Asked once, as the close begins: a watcher delivers a write a little after it lands.
+    unreported: Mutex<Option<UnreportedProbe>>,
     changed: Condvar,
     clock: Arc<dyn HistoryClock>,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// Waits for a signal, or until the clock may have reached `deadline`.
@@ -165,6 +174,7 @@ impl AutomaticHistory {
     pub fn start(project_root: &Path, clock: Arc<dyn HistoryClock>) -> AutomaticHistory {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
+            unreported: Mutex::new(None),
             changed: Condvar::new(),
             clock,
         });
@@ -205,6 +215,10 @@ impl HistoryHandle {
         let now = self.0.clock.now();
         state.schedule.change(now);
         self.0.changed.notify_all();
+    }
+
+    fn probe_at_close(&self, probe: UnreportedProbe) {
+        *lock(&self.0.unreported) = Some(probe);
     }
 
     /// Returns once the worker has run every checkpoint due by now, or has finished.
@@ -267,6 +281,18 @@ fn run(shared: &Shared, project_root: &Path) {
     loop {
         let ticket = state.settle_requested;
         let closing = state.closing;
+        if closing {
+            if let Some(probe) = lock(&shared.unreported).take() {
+                // It walks the project, which must not hold up the close's wait.
+                drop(state);
+                let unreported = probe();
+                state = shared.lock();
+                if unreported {
+                    state.schedule.change(shared.clock.now());
+                }
+                continue;
+            }
+        }
         let due = if closing {
             !state.abandoned
                 && state.schedule.is_pending()
@@ -332,10 +358,10 @@ const SECOND_LOOK: Duration = Duration::from_secs(1);
 
 /// Which events under a project are changes to something a checkpoint records. A path that has gone
 /// says nothing about what it was, so this keeps the names of the recorded files and of the folders
-/// it has seen.
+/// it has seen. Each file's stamp lets a close find a write that no event has reported yet.
 pub struct HistoryScope {
     root: PathBuf,
-    recorded: BTreeSet<String>,
+    recorded: BTreeMap<String, Stamp>,
     /// Paths last known to be folders. One stays after its folder leaves, because a platform may
     /// report a departed path more than once.
     folders: BTreeSet<String>,
@@ -347,7 +373,7 @@ impl HistoryScope {
     pub fn new(root: &Path) -> HistoryScope {
         let mut scope = HistoryScope {
             root: root.to_path_buf(),
-            recorded: BTreeSet::new(),
+            recorded: BTreeMap::new(),
             folders: BTreeSet::new(),
             arrived: BTreeSet::new(),
         };
@@ -383,6 +409,11 @@ impl HistoryScope {
         self.recorded.len() > before
     }
 
+    /// Whether the recorded files on disk differ from those last seen.
+    pub fn differs_from_disk(&self) -> bool {
+        HistoryScope::new(&self.root).recorded != self.recorded
+    }
+
     fn path_changed(&mut self, relative: &str, kind: EventKind, path: &Path) -> bool {
         if relative.is_empty() {
             return false;
@@ -403,9 +434,9 @@ impl HistoryScope {
                 let holds = self.learn(relative);
                 held || holds
             }
-            Ok(_) if is_recorded(relative) => {
+            Ok(found) if is_recorded(relative) => {
                 self.folders.remove(relative);
-                self.recorded.insert(relative.to_string());
+                self.recorded.insert(relative.to_string(), stamp(&found));
                 true
             }
             // Gone, or not a file a checkpoint records. A folder takes its files with it.
@@ -447,8 +478,10 @@ impl HistoryScope {
                 self.folders.insert(relative.clone());
                 found |= is_entered(&relative) && self.learn(&relative);
             } else if is_recorded(&relative) {
-                self.recorded.insert(relative);
-                found = true;
+                if let Ok(metadata) = entry.metadata() {
+                    self.recorded.insert(relative, stamp(&metadata));
+                    found = true;
+                }
             }
         }
         found
@@ -460,15 +493,23 @@ impl HistoryScope {
         let gone: Vec<String> = self
             .recorded
             .range(under.clone()..)
+            .map(|(name, _)| name)
             .take_while(|name| name.starts_with(&under))
             .cloned()
             .collect();
         for name in &gone {
             self.recorded.remove(name);
         }
-        let named = self.recorded.remove(relative);
+        let named = self.recorded.remove(relative).is_some();
         named || !gone.is_empty()
     }
+}
+
+/// What a write to a file changes.
+type Stamp = (Option<SystemTime>, u64);
+
+fn stamp(metadata: &std::fs::Metadata) -> Stamp {
+    (metadata.modified().ok(), metadata.len())
 }
 
 /// Whether a folder can hold anything a checkpoint records.
@@ -501,25 +542,32 @@ fn is_recorded(relative: &str) -> bool {
 
 /// Reports the watcher's events to a project's automatic history.
 pub(crate) struct HistoryReporter {
-    scope: HistoryScope,
+    /// Shared with the close's probe.
+    scope: Arc<Mutex<HistoryScope>>,
     history: HistoryHandle,
     look_at: Option<Instant>,
 }
 
 impl HistoryReporter {
     pub(crate) fn new(root: &Path, history: HistoryHandle) -> HistoryReporter {
+        let scope = Arc::new(Mutex::new(HistoryScope::new(root)));
+        let probed = Arc::clone(&scope);
+        history.probe_at_close(Box::new(move || lock(&probed).differs_from_disk()));
         HistoryReporter {
-            scope: HistoryScope::new(root),
+            scope,
             history,
             look_at: None,
         }
     }
 
     pub(crate) fn observe(&mut self, event: &notify::Event) {
-        if self.scope.is_change(event) {
+        // Reported under the scope's lock, so that the close's probe never finds a write seen here
+        // but not yet counted.
+        let mut scope = lock(&self.scope);
+        if scope.is_change(event) {
             self.history.changed();
         }
-        if self.look_at.is_none() && self.scope.awaits_second_look() {
+        if self.look_at.is_none() && scope.awaits_second_look() {
             self.look_at = Some(Instant::now() + SECOND_LOOK);
         }
     }
@@ -536,10 +584,10 @@ impl HistoryReporter {
         }
     }
 
-    /// Takes the second look now.
-    pub(crate) fn look(&mut self) {
+    fn look(&mut self) {
         self.look_at = None;
-        if self.scope.look_again() {
+        let mut scope = lock(&self.scope);
+        if scope.look_again() {
             self.history.changed();
         }
     }
@@ -728,5 +776,40 @@ mod tests {
 
         assert!(scope.look_again());
         assert!(!scope.awaits_second_look());
+    }
+
+    /// Closes a project whose watcher reports nothing, after `edit`, and counts the commits.
+    fn commits_at_close(edit: impl FnOnce(&Path)) -> usize {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repo = git2::Repository::init_opts(root, &options).unwrap();
+        let author = git2::Signature::now("Author", "author@example.invalid").unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        repo.commit(Some("HEAD"), &author, &author, "first", &tree, &[])
+            .unwrap();
+        write(root, "before.md");
+        let history = AutomaticHistory::start(root, Arc::new(MonotonicClock::default()));
+        let _watcher = HistoryReporter::new(root, history.handle());
+
+        edit(root);
+        history.handle().close();
+
+        let mut walk = repo.revwalk().unwrap();
+        walk.push_head().unwrap();
+        walk.count()
+    }
+
+    #[test]
+    fn a_close_commits_a_write_the_watcher_has_not_reported() {
+        assert_eq!(commits_at_close(|root| write(root, "late.md")), 2);
+        let rewrite = |root: &Path| fs::write(root.join("before.md"), "longer").unwrap();
+        assert_eq!(commits_at_close(rewrite), 2);
+        // With nothing written since the project opened, nothing is pending.
+        assert_eq!(commits_at_close(|_| {}), 1);
+        assert_eq!(commits_at_close(|root| write(root, "build.bin")), 1);
     }
 }

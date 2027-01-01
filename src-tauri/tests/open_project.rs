@@ -142,8 +142,8 @@ fn a_real_rename_inside_an_open_project_is_published_as_a_move() {
     assert_eq!(moved.new_path, "renamed.md");
 }
 
-/// TD-8's close, through nothing but the aggregate: what the watcher has seen is committed by the
-/// time the project has closed.
+/// TD-8's close, through nothing but the aggregate: what is on disk when the close begins is
+/// committed by the time the project has closed, whether or not the watcher has reported it yet.
 #[test]
 fn closing_a_project_commits_the_change_its_watcher_reported() {
     let dir = TempDir::new().unwrap();
@@ -177,13 +177,17 @@ fn closing_a_project_commits_the_change_its_watcher_reported() {
         assert!(Instant::now() < deadline, "the watcher reported nothing");
         std::thread::yield_now();
     }
+    // Written with no time for the watcher to report it.
+    std::fs::write(dir.path().join("last.md"), "# Last\n").unwrap();
     drop(project);
 
     let committed = git(&["ls-tree", "-r", "--name-only", "main"]);
-    assert!(
-        committed.lines().any(|path| path == "draft.md"),
-        "{committed:?}"
-    );
+    for written in ["draft.md", "last.md"] {
+        assert!(
+            committed.lines().any(|path| path == written),
+            "{written} in {committed:?}"
+        );
+    }
 }
 
 /// TD-17 (c): the tool boundary and the watchdog read one union. A doc that enters the protected

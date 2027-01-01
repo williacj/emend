@@ -210,61 +210,53 @@ impl DocWatcher {
         // Here and not in the worker, so that no folder can leave before its files are known.
         let mut history = history.map(|history| HistoryReporter::new(&root, history));
 
-        let worker = std::thread::spawn(move || {
-            loop {
-                if let Some(history) = &mut history {
-                    history.look_if_due();
-                }
-                let received = match history.as_ref().and_then(HistoryReporter::next_look) {
-                    Some(wait) => rx.recv_timeout(wait),
-                    None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                };
-                let result = match received {
-                    Ok(result) => result,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                let event = match result {
-                    Ok(event) => event,
-                    Err(error) => {
-                        eprintln!("Emend document watchdog notification failed: {error}");
-                        continue;
-                    }
-                };
-                if matches!(event.kind, EventKind::Access(_)) {
+        let worker = std::thread::spawn(move || loop {
+            if let Some(history) = &mut history {
+                history.look_if_due();
+            }
+            let received = match history.as_ref().and_then(HistoryReporter::next_look) {
+                Some(wait) => rx.recv_timeout(wait),
+                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            let result = match received {
+                Ok(result) => result,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            let event = match result {
+                Ok(event) => event,
+                Err(error) => {
+                    eprintln!("Emend document watchdog notification failed: {error}");
                     continue;
                 }
-                if let Some(history) = &mut history {
-                    history.observe(&event);
+            };
+            if matches!(event.kind, EventKind::Access(_)) {
+                continue;
+            }
+            if let Some(history) = &mut history {
+                history.observe(&event);
+            }
+            let docs: Vec<String> = event
+                .paths
+                .iter()
+                .filter_map(|path| path.strip_prefix(&root).ok())
+                .map(|relative| {
+                    crate::commands::path_confine::canonical_relative(&relative.to_string_lossy())
+                })
+                .collect();
+            for doc in &docs {
+                let mut watchdog = watchdog
+                    .lock()
+                    .expect("document watchdog mutex is never poisoned");
+                if !watchdog.is_protected(doc) {
+                    continue;
                 }
-                let docs: Vec<String> = event
-                    .paths
-                    .iter()
-                    .filter_map(|path| path.strip_prefix(&root).ok())
-                    .map(|relative| {
-                        crate::commands::path_confine::canonical_relative(
-                            &relative.to_string_lossy(),
-                        )
-                    })
-                    .collect();
-                for doc in &docs {
-                    let mut watchdog = watchdog
-                        .lock()
-                        .expect("document watchdog mutex is never poisoned");
-                    if !watchdog.is_protected(doc) {
-                        continue;
-                    }
-                    if let Err(error) = watchdog.on_native_write(doc) {
-                        eprintln!("Emend document watchdog could not inspect {doc}: {error}");
-                    }
-                }
-                if let Some(normalized) = normalized_event(&event, docs) {
-                    native_events.observe(normalized);
+                if let Err(error) = watchdog.on_native_write(doc) {
+                    eprintln!("Emend document watchdog could not inspect {doc}: {error}");
                 }
             }
-            // A close may be waiting, and counts what this finds.
-            if let Some(history) = &mut history {
-                history.look();
+            if let Some(normalized) = normalized_event(&event, docs) {
+                native_events.observe(normalized);
             }
         });
 
