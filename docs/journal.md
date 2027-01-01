@@ -917,7 +917,11 @@ Vary the lines too, not only the patterns: a comparison over whole generated fil
 
 **Fix.** The fixture opens its files before it removes them and closes them afterwards without waiting (`e2e/support/heldFiles.mjs`). `unlink` then only drops the name. The wait moves to `close`, one at a time so it occupies at most one libuv thread. Run `npm run repro:fixture-removal -- <folder on ext4>` to see it: before the fix 5 of 20 removals passed 5 s, after it none did.
 
-**Not covered.** A directory cannot be held this way. One `rmdir` was seen waiting at `__lock_buffer` under load, for well under a second.
+**Not covered.** A directory cannot be held this way. One `rmdir` was seen waiting at `__lock_buffer` under load, for well under a second. Opening the files can stall too: once, under heavier load, a removal passed its limit with 0 attempts made.
+
+**Comparing with and without the fix.** Load the disk from a process that does not import the fixture. The repro script does, so switching the hold off also slows its writing, and the side without the fix runs under less load.
+
+**Other browser-suite timeouts (#464).** A disk stalled by other work also times out steps that are not folder removal. In one such run the driver's trace showed no POST unanswered or over 2 s, although `close_project` was reported as not responding. Do not read that message as a slow backend without the trace.
 
 ## 2026-12-30 — #361: what to read when a fixture folder removal stalls
 
