@@ -6218,6 +6218,57 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     }
   });
 
+  test("#302 an Address all change in another document is on the run's one card and is decided there", async ({
+    page,
+  }) => {
+    const content = "Hello brave world, and cheerful clouds today.\n";
+    project = createFixtureProject(content);
+    project.addFile("other.md", "Keep it cheerful.\n");
+    const comments = [
+      ["brave", "rewrite as valiant"],
+      ["cheerful", "in other.md rewrite as sunny"],
+    ];
+    for (const [index, [word, body]] of comments.entries()) {
+      await createComment(project.root, project.path, "reviewer", body,
+        { content, utf16Offset: content.indexOf(word), utf16Length: word.length }, index);
+    }
+    const threads = await loadCommentThreads(project.root, project.path);
+    const [braveId, cheerfulId] = comments.map(([, body]) => threads.find((t) => t.body === body).id);
+
+    const driver = await permissionDriver(page, "address-provider");
+    try {
+      await openDoc(page);
+      const clock = commentClock(page);
+      await clock.advance();
+
+      await page.getByRole("button", { name: /Address all/ }).click();
+      await page.getByRole("button", { name: /^Address \d+ comments?$/ }).click();
+
+      const batchCard = page.locator('[data-card-kind="change-set"]');
+      await expect(batchCard).toContainText("2 changes · 0 replies · 0 defenses");
+      await expect(batchCard).toHaveCount(1);
+      await expect(batchCard).toContainText("1 change is in other.md — open it to review it.");
+
+      const resolved = async () => {
+        const latest = await loadCommentThreads(project.root, project.path);
+        return [braveId, cheerfulId].map((id) => latest.find((t) => t.id === id).resolved);
+      };
+      await clock.advance();
+      await batchCard.getByRole("button", { name: "Accept all", exact: true }).click();
+      await expect.poll(resolved).toEqual([true, false]);
+
+      await openDocument(page, project, "other.md");
+      await clock.advance();
+      await batchCard.getByRole("button", { name: "Accept all", exact: true }).click();
+
+      await expect.poll(resolved).toEqual([true, true]);
+      await expect.poll(() => project.readSaved("other.md")).toBe("Keep it sunny.\n");
+    } finally {
+      await waitUntilRunStops(driver);
+      await driver.close();
+    }
+  });
+
   test("#2258 a run absent from the queued set stays on rung 2 in Timeline and popover", async ({ page }) => {
     const content = "Hello brave world, and cheerful clouds today.\n";
     project = createFixtureProject(content);

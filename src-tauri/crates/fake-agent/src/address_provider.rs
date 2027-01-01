@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 
 /// One comment as the prompt states it. Its body scripts the answer: `rewrite as <word>` replaces
-/// the quoted passage, `then reply` posts a reply and `defend` posts a defense.
+/// the quoted passage, in the document named by a leading `in <file>` where there is one;
+/// `then reply` posts a reply and `defend` posts a defense.
 struct Comment<'a> {
     id: &'a str,
     passage: Option<&'a str>,
@@ -61,27 +62,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let doc = listed["documents"][0]["path"]
         .as_str()
         .ok_or("no document to address")?;
-    let state = client.call("get_document_state", &json!({ "doc": doc }))?;
-    let content = state["content"].as_str().ok_or("no document content")?;
 
-    let mut edits = Vec::new();
-    for comment in &comments {
-        let Some((_, rest)) = comment.body.split_once("rewrite as ") else {
-            continue;
-        };
-        let replacement: String = rest.chars().take_while(|c| c.is_alphanumeric()).collect();
-        let passage = comment.passage.ok_or("nothing quoted to rewrite")?;
-        let offset = content.find(passage).ok_or("quoted passage not found")?;
-        edits.push(json!({
-            "range": { "offset": offset, "length": passage.len() },
-            "replacement": replacement,
-            "answers": [comment.id],
-        }));
+    // One delivery for each document a comment's rewrite names.
+    let mut targets: Vec<(&str, Vec<&Comment>)> = Vec::new();
+    for comment in comments.iter().filter(|c| c.body.contains("rewrite as ")) {
+        let target = comment
+            .body
+            .strip_prefix("in ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or(doc);
+        match targets.iter_mut().find(|(path, _)| *path == target) {
+            Some((_, answered)) => answered.push(comment),
+            None => targets.push((target, vec![comment])),
+        }
     }
-    if !edits.is_empty() {
+    for (target, answered) in targets {
+        let state = client.call("get_document_state", &json!({ "doc": target }))?;
+        let content = state["content"].as_str().ok_or("no document content")?;
+        let mut edits = Vec::new();
+        for comment in answered {
+            let (_, rest) = comment.body.split_once("rewrite as ").ok_or("no rewrite")?;
+            let replacement: String = rest.chars().take_while(|c| c.is_alphanumeric()).collect();
+            let passage = comment.passage.ok_or("nothing quoted to rewrite")?;
+            let offset = content.find(passage).ok_or("quoted passage not found")?;
+            edits.push(json!({
+                "range": { "offset": offset, "length": passage.len() },
+                "replacement": replacement,
+                "answers": [comment.id],
+            }));
+        }
         let delivered = client.call(
             "propose_changes",
-            &json!({"doc": doc, "revision": state["revision"], "edits": edits, "summary": "Address the comments"}),
+            &json!({"doc": target, "revision": state["revision"], "edits": edits, "summary": "Address the comments"}),
         )?;
         if delivered["applied"].as_array().map(Vec::len) != Some(edits.len()) {
             return Err(format!("not every edit applied: {delivered}").into());

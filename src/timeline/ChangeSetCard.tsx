@@ -8,7 +8,7 @@
 // ABOUTME: distinctly outside the accept/reject-all sweep, and (P2b-1b) collapses to a single line
 // ABOUTME: by default once every change is decided. Its expanded body also reports UXR-Q5 decision
 // ABOUTME: provenance when this card reaches outside its set or its own changes are decided elsewhere.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AGENT_AUTHOR, RedlinePopover } from "../editor/RedlinePopover";
 import { useDismissOnOutsideOrEscape } from "../useDismissOnOutsideOrEscape";
 import { relativeTimestamp } from "./ChatMessageCard";
@@ -139,6 +139,9 @@ export interface ChangeSetCardProps {
   /** Reads the comment links again for a `card.groupingUnavailable` card. Omitted when nothing can,
    * and the card then offers no retry. */
   onRetryGrouping?: () => void;
+  /** The ordinary comment card of a defended thread, which its ⚑ row opens (J4 Batch). Returns
+   * `null` where the caller holds no such thread. */
+  renderDefenseThread?: (commentId: string) => ReactNode;
 }
 
 interface ChangeSetSection {
@@ -219,6 +222,26 @@ function unlinkedOf(groups: ChangeSetCommentGroup[], changes: ChangeSetChange[])
   return changes.filter((change) => !groups.some((group) => change.commentIds?.includes(group.commentId)));
 }
 
+/** One ⚑ row. Where its thread is at hand, opening the row shows it with its ordinary actions. */
+function DefenseRow({ commentId, label, thread }: { commentId: string; label: string; thread: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const title = (
+    <>
+      <span aria-hidden="true">⚑</span> defended: {label}
+    </>
+  );
+  return (
+    <li className="change-set-card__defense" data-comment-id={commentId}>
+      {thread ? (
+        <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+          <summary>{title}</summary>
+          {open && thread}
+        </details>
+      ) : title}
+    </li>
+  );
+}
+
 /** One `▸` group of a grouped-by-comment card: a comment's, or the changes linked to none. */
 function CommentGroup({
   commentId,
@@ -271,6 +294,7 @@ export function ChangeSetCard({
   decidedElsewhereCount = 0,
   triageTarget,
   onRetryGrouping,
+  renderDefenseThread,
 }: ChangeSetCardProps) {
   // UXR-Q4 fail-closed gate. `undefined` (prop omitted) means no live-editor context is wired — the
   // card stays ungated, exactly as before this prop existed (this component's own tests, a panel
@@ -279,8 +303,16 @@ export function ChangeSetCard({
   // dirty-tab delivery), or no active tab at all (`null`) each read as a mismatch, whereupon every
   // triage control below disables and the card names its document instead of deciding wrong text.
   const gated = triageTarget !== undefined;
-  const mismatch =
-    gated && (triageTarget === null || card.doc !== triageTarget.doc || card.generation !== triageTarget.generation);
+  const docOf = (change: ChangeSetChange) => change.doc ?? card.doc;
+  const parseHeld = (doc: string) =>
+    !gated ||
+    (triageTarget !== null &&
+      doc === triageTarget.doc &&
+      (card.generations ? card.generations[doc] : card.generation) === triageTarget.generation);
+  const reachable = (change: ChangeSetChange) => parseHeld(docOf(change));
+  // A card whose changes span several documents decides those in the one the field holds.
+  const documents = card.generations ? Object.keys(card.generations) : [card.doc];
+  const mismatch = !documents.some(parseHeld);
 
   // Locally tracks which of this card's changes have been decided — which decision is the caller's
   // own concern via `onDecide` — so the header/section counts and entry points reflect what's left
@@ -295,9 +327,15 @@ export function ChangeSetCard({
   // batch cannot un-decide an id; only the explicit reversal event below removes ids.
   useEffect(() => {
     if (mismatch || !externallyDecidedIds || externallyDecidedIds.size === 0) return;
+    // Only a report this card can verify: one for a document whose parse the field holds.
+    const unverified = new Set(card.changes.filter((change) => !reachable(change)).map((change) => change.id));
+    const verified = unverified.size === 0
+      ? externallyDecidedIds
+      : new Set([...externallyDecidedIds].filter((id) => !unverified.has(id)));
     // @anchor:change-set-card-merge-decided-ids
-    setDecided((prev) => mergeDecidedIds(prev, externallyDecidedIds));
-  }, [externallyDecidedIds, mismatch]);
+    setDecided((prev) => mergeDecidedIds(prev, verified));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `reachable` reads only the card and target
+  }, [externallyDecidedIds, mismatch, triageTarget?.doc, triageTarget?.generation, card.changes]);
 
   // A reversal is a one-shot event, while virtualized cards mount and unmount independently of the
   // panel that owns the durable decided-id accumulator. Seed the ref with the mount-time batch so
@@ -327,24 +365,41 @@ export function ChangeSetCard({
   // `editor/TrackChangesBulkMenu.tsx`, shares this same hook).
   useDismissOnOutsideOrEscape(overflowOpen, overflowRef, setOverflowOpen);
 
+  const pending = card.changes.filter((change) => !decided.has(change.id));
+  const actionable = pending.filter(reachable);
+  const actionableIds = new Set(actionable.map((change) => change.id));
+
   // The two kinds of mismatch want opposite instructions. A stale parse of the document already on
   // screen (the UXR-Q3-suppressed dirty-tab delivery) cannot be resolved by "open it" — the user is
   // looking at it. The delivery is on disk, so the FR-ED-7 banner's Reload is the action that takes
   // it; naming the other one would instruct the impossible (FR-X-5: a degraded state must be honest
   // about the way out, not merely about being degraded).
-  const staleSameDocument = mismatch && triageTarget != null && card.doc === triageTarget.doc;
-  const mismatchMessage = staleSameDocument
-    ? `These changes are saved to ${card.doc} — this tab does not match them, so reload the file to review them.`
-    : `These changes apply to ${card.doc || "another document"} — open it to review them.`;
+  const staleMessage = (doc: string) =>
+    `These changes are saved to ${doc} — this tab does not match them, so reload the file to review them.`;
   // A card with no changes at all (a batch run that only replied or defended)
   // has nothing a mismatch could actually block — every triage control is already disabled because
   // there is nothing to decide, not because of the mismatch. Naming a document to "open ... to
   // review them" when there is nothing to review instructs an action the user cannot usefully take
   // (FR-X-5, review finding #537); `decide` still refuses on a mismatch regardless (the belt this
   // banner is only the suspenders for), so suppressing the banner here changes no triage outcome.
-  const showMismatchBanner = mismatch && card.changes.length > 0;
-
-  const pending = card.changes.filter((change) => !decided.has(change.id));
+  const mismatchMessages: string[] = [];
+  if (card.generations) {
+    const elsewhere = pending.filter((change) => !reachable(change));
+    for (const doc of new Set(elsewhere.map(docOf))) {
+      const count = elsewhere.filter((change) => docOf(change) === doc).length;
+      mismatchMessages.push(
+        doc === triageTarget?.doc
+          ? staleMessage(doc)
+          : `${count} ${count === 1 ? "change is" : "changes are"} in ${doc} — open it to review ${count === 1 ? "it" : "them"}.`,
+      );
+    }
+  } else if (mismatch && card.changes.length > 0) {
+    mismatchMessages.push(
+      triageTarget != null && card.doc === triageTarget.doc
+        ? staleMessage(card.doc)
+        : `These changes apply to ${card.doc || "another document"} — open it to review them.`,
+    );
+  }
 
   // P2b-1b: collapses to a single line once every change is decided — the "fully decided, not any
   // decision" boundary (`isChangeSetCollapsedByDefault` — the same predicate `collapse.test.ts`
@@ -376,18 +431,19 @@ export function ChangeSetCard({
   const addressedCount = new Set(
     [...(card.commentGroups ?? []), ...(card.defenses ?? [])].map((entry) => entry.commentId),
   ).size;
-  const pendingIds = pending.map((change) => change.id);
+  const pendingIds = actionable.map((change) => change.id);
 
   const decide = (ids: string[], decision: ChangeSetDecision): string[] => {
     // Fail closed (UXR-Q4): never route a decision whose ids belong to a parse the live field no
     // longer holds. The controls are already disabled on a mismatch; this is the belt to that
     // suspenders, so no programmatic or racing path can slip a wrong decide through either.
     if (mismatch) return [];
-    if (ids.length === 0) return [];
+    const reached = card.generations ? ids.filter((id) => actionableIds.has(id)) : ids;
+    if (reached.length === 0) return [];
     // The caller may report back a wider id set than was passed (a swept-in group co-member), or an
     // explicit empty set when none of these ids resolved in the live field — see the `onDecide` doc
     // comment. Fall back to the passed `ids` only when the caller reports no set at all.
-    const settled = onDecide?.(ids, decision) ?? ids;
+    const settled = onDecide?.(reached, decision) ?? reached;
     if (settled.length === 0) return [];
     setDecided((prev) => new Set([...prev, ...settled]));
     return settled;
@@ -428,7 +484,7 @@ export function ChangeSetCard({
    * subtracted by the reversal event above. This component receives only the resulting count.
    */
   const typeFilterIds = (filter: TypeFilter) =>
-    pending.filter((change) => change.kind === filter).map((change) => change.id);
+    actionable.filter((change) => change.kind === filter).map((change) => change.id);
 
   const decideByType = (filter: TypeFilter, decision: ChangeSetDecision) => {
     decide(typeFilterIds(filter), decision);
@@ -455,7 +511,7 @@ export function ChangeSetCard({
   };
 
   const currentChange = review
-    ? pending.find((change) => change.id === currentReviewChangeId(review))
+    ? actionable.find((change) => change.id === currentReviewChangeId(review))
     : undefined;
   const progress = review ? reviewProgress(review) : null;
 
@@ -523,18 +579,18 @@ export function ChangeSetCard({
               control below is disabled and this names the document the changes belong to — a visible,
               honest degraded state (never a silent no-op), so the user learns where to go rather than
               clicking a button that decides nothing (or, before this gate, the wrong text). */}
-          {showMismatchBanner && (
-            <p className="change-set-card__mismatch" role="status">
-              {mismatchMessage}
+          {mismatchMessages.map((message) => (
+            <p key={message} className="change-set-card__mismatch" role="status">
+              {message}
             </p>
-          )}
-          <button type="button" onClick={enterReview} disabled={mismatch || pending.length === 0}>
+          ))}
+          <button type="button" onClick={enterReview} disabled={actionable.length === 0}>
             Review 1-by-1
           </button>
-          <button type="button" onClick={() => decide(pendingIds, "accept")} disabled={mismatch || pending.length === 0}>
+          <button type="button" onClick={() => decide(pendingIds, "accept")} disabled={actionable.length === 0}>
             Accept all
           </button>
-          <button type="button" onClick={() => decide(pendingIds, "reject")} disabled={mismatch || pending.length === 0}>
+          <button type="button" onClick={() => decide(pendingIds, "reject")} disabled={actionable.length === 0}>
             Reject all
           </button>
           <details
@@ -601,12 +657,17 @@ export function ChangeSetCard({
               severity={group.severity}
               label={group.label}
               changes={group.changes}
-              disabled={mismatch}
+              disabled={!group.changes.some(reachable)}
               onDecide={decide}
             />
           ))}
           {unlinked.length > 0 && (
-            <CommentGroup label="Not linked to a comment" changes={unlinked} disabled={mismatch} onDecide={decide} />
+            <CommentGroup
+              label="Not linked to a comment"
+              changes={unlinked}
+              disabled={!unlinked.some(reachable)}
+              onDecide={decide}
+            />
           )}
         </ul>
       ) : (
@@ -621,14 +682,14 @@ export function ChangeSetCard({
                   <button
                     type="button"
                     onClick={() => decide(section.changes.map((change) => change.id), "accept")}
-                    disabled={mismatch}
+                    disabled={!section.changes.some(reachable)}
                   >
                     Accept section
                   </button>
                   <button
                     type="button"
                     onClick={() => decide(section.changes.map((change) => change.id), "reject")}
-                    disabled={mismatch}
+                    disabled={!section.changes.some(reachable)}
                   >
                     Reject section
                   </button>
@@ -644,9 +705,12 @@ export function ChangeSetCard({
       {card.defenses && card.defenses.length > 0 && (
         <ul className="change-set-card__defenses">
           {card.defenses.map((defense, index) => (
-            <li key={`${defense.commentId}:${index}`} className="change-set-card__defense" data-comment-id={defense.commentId}>
-              <span aria-hidden="true">⚑</span> defended: {defense.label}
-            </li>
+            <DefenseRow
+              key={`${defense.commentId}:${index}`}
+              commentId={defense.commentId}
+              label={defense.label}
+              thread={renderDefenseThread?.(defense.commentId)}
+            />
           ))}
         </ul>
       )}

@@ -799,6 +799,8 @@ interface RenderCardOptions {
   onFocusCommentChange: ((root: string, path: string, changeId: string) => boolean) | undefined;
   onFocusPathlessCommentChange: ((root: string, docId: string, changeId: string) => boolean) | undefined;
   onDecideInDocument: TimelinePanelProps["onDecideInDocument"];
+  /** The panel's own card for a thread, which a batch card's ⚑ row opens. */
+  findCommentCard: (threadId: string) => CommentCardData | undefined;
 }
 
 function renderCard(card: TimelineCard, options: RenderCardOptions) {
@@ -841,6 +843,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
     focusRunRequest,
     focusedRunLanding,
     onFocusRunRequestConsumed,
+    findCommentCard,
   } = options;
   switch (card.kind) {
     case "chat-message":
@@ -915,6 +918,14 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
           decidedElsewhereCount={decidedElsewhereCount}
           triageTarget={triageTarget}
           onRetryGrouping={onRetryGrouping}
+          renderDefenseThread={(commentId) => {
+            const held = findCommentCard(commentId);
+            // The thread's own card, so its actions and their eligibility are every other thread's.
+            return held
+              ? renderCard({ ...held, id: `${card.id}:${held.id}` },
+                { ...options, initialCollapsed: false, onCollapsedChange: () => {} })
+              : null;
+          }}
         />
       );
     case "agent-working":
@@ -2134,6 +2145,10 @@ export function TimelinePanel({
         onFocusCommentChange,
         onFocusPathlessCommentChange,
         onDecideInDocument,
+        findCommentCard: (threadId) => commentContextRef.current.cards.find(
+          (held): held is CommentCardData =>
+            held.kind === "comment" && held.root === root && held.thread.id === threadId,
+        ),
         queuedRunIds,
         liveRunIds,
         terminalRunIds,
@@ -2214,7 +2229,7 @@ export function TimelinePanel({
       const runId = card.kind === "change-set" ? card.runId : undefined;
       const batch = runId === undefined ? undefined : batchRunsRef.current.get(runId);
       appendedCardIds.current.add(card.id);
-      if (runId !== undefined && batch && card.kind === "change-set" && card.doc === batch.path) {
+      if (runId !== undefined && batch && card.kind === "change-set") {
         batch.deliveries.push(card);
         saveBatchRun(runId, batch);
         batchRunIds.add(runId);

@@ -119,6 +119,8 @@ export interface ChangeSetChange {
    * `commentGroups[].commentId`; empty where the change answers none. Omitted on a section-grouped
    * card. */
   commentIds?: string[];
+  /** The document this change is in, set only on a card whose changes span several documents. */
+  doc?: string;
   /** The removed / original side — empty/absent for a pure insertion. */
   oldText?: string;
   /** The added / replacement side — empty/absent for a pure deletion. */
@@ -197,6 +199,8 @@ export interface ChangeSetCard extends TimelineCardBase {
    * triageable — it fails closed).
    */
   generation: string | null;
+  /** Each document's latest parse generation, on a card whose changes span several documents. */
+  generations?: Record<string, string | null>;
   /** The backend's `propose_changes` change_set_id (TD-4 `ChangeRecord.change_set`) — links every
    * change in this card to its attribution record. */
   changeSetId: string;

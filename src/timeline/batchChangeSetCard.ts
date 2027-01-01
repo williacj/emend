@@ -56,7 +56,10 @@ export function batchChangeSetCardFor(
   { runId, deliveries, replies, threads, linksUnread }: BatchRunDelivery,
   { timestamp }: { timestamp?: string } = {},
 ): ChangeSetCard | undefined {
-  const delivered = deliveries.flatMap((card) => card.changes);
+  // A run may write several documents. Each change then names its own, and the parse it came from.
+  const spansDocuments = new Set(deliveries.map((card) => card.doc)).size > 1;
+  const delivered = deliveries.flatMap((card) =>
+    spansDocuments ? card.changes.map((change) => ({ ...change, doc: card.doc })) : card.changes);
   if (delivered.length === 0 && replies.length === 0) return undefined;
 
   // The latest delivery names the parse the live tracked-change field holds now (UXR-Q4).
@@ -70,7 +73,14 @@ export function batchChangeSetCardFor(
     generation: latest?.generation,
     replyCount,
   };
-  const identity = { runId, changeSetIds: deliveries.map((delivery) => delivery.changeSetId) };
+  const identity = {
+    runId,
+    changeSetIds: deliveries.map((delivery) => delivery.changeSetId),
+    // Oldest first, so each document's latest delivery wins (UXR-Q4).
+    ...(spansDocuments
+      ? { generations: Object.fromEntries(deliveries.map((card) => [card.doc, card.generation])) }
+      : {}),
+  };
 
   if (linksUnread) {
     const defenses = replies.filter((reply) => reply.defense).map(({ threadId }) => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // ABOUTME: J4 Batch's one grouped revision card at the panel boundary (FR-CMT-5): what an
 // ABOUTME: `Address all` run delivers, and nothing before it does.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentThread } from "../comments";
 import { thread } from "../comments/threadFixture";
@@ -142,6 +142,62 @@ describe("timeline/TimelinePanel — an address run's one revision card (J4 Batc
     expect(changeSetCards()).toHaveLength(1);
     expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy();
     expect(screen.getByText(/2 changes · 0 replies · 0 defenses/)).toBeTruthy();
+  });
+
+  it("keeps a delivery into another document on the run's one card, and decides it there", async () => {
+    const decide = vi.fn((ids: string[]) => ids);
+    const first = delivery("cs-1", "c1");
+    const elsewhere = { ...delivery("cs-2", "c9"), doc: "other.md", generation: "7" };
+    const on = (doc: string, generation: string, incoming: TimelineCard[]) => (
+      <TimelinePanel root="/project" commentPath="doc.md" commentThreads={open} author="alice"
+        commentNow={() => 42} incomingCards={incoming} onChangeSetDecide={decide}
+        triageTarget={{ doc, generation }} />
+    );
+    const view = render(on("doc.md", "1", []));
+    runBatch();
+    await admittedRun();
+
+    view.rerender(on("doc.md", "1", [first, elsewhere]));
+
+    await waitFor(() => expect(screen.getByText("Not linked to a comment (1)")).toBeTruthy());
+    expect(changeSetCards()).toHaveLength(1);
+    expect(screen.getByText(/2 changes · 0 replies · 0 defenses/)).toBeTruthy();
+    expect(screen.getByText("1 change is in other.md — open it to review it.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+    expect(decide.mock.calls).toEqual([[["c1"], "accept"]]);
+
+    view.rerender(on("other.md", "7", [first, elsewhere]));
+    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+
+    expect(decide.mock.calls[1]).toEqual([["c9"], "accept"]);
+    await waitFor(() => expect(screen.getByText("2 changes decided")).toBeTruthy());
+  });
+
+  it("offers a defended comment's ordinary actions on its row, and no sweep dismisses it", async () => {
+    linked = [thread("a", { linked_changes: [link("c1")] }), thread("b")];
+    const view = render(panel());
+    runBatch();
+    await admittedRun();
+    view.rerender(panel([delivery("cs-1", "c1")]));
+    await waitFor(() => expect(changeSetCards()).toHaveLength(1));
+    finish({ phase: "completed", reply: null }, [{ threadId: "b", defense: true }]);
+    await waitFor(() => expect(screen.getByText(/1 change · 0 replies · 1 defense/)).toBeTruthy());
+    const row = document.querySelector<HTMLElement>('.change-set-card__defense[data-comment-id="b"]')!;
+
+    fireEvent.click(within(row).getByText(/defended:/));
+
+    // The same card every other thread has: reply, resolve and ask again.
+    const resolve = await within(row).findByRole("button", { name: "Resolve" });
+    expect(within(row).getByRole("button", { name: "Reply" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Address with AI" })).toBeTruthy();
+    fireEvent.click(resolve);
+
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("resolve_comment",
+      expect.objectContaining({ path: "doc.md", threadId: "b" })));
+    const closes = () => invokeMock.mock.calls.filter(([command]) => command === "resolve_comment").length;
+    const before = closes();
+    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+    expect(closes()).toBe(before);
   });
 
   it("folds in a delivery that arrives before the run's admission is answered", async () => {
