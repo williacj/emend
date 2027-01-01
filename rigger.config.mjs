@@ -9,8 +9,9 @@
 export default {
   repo: 'williacj/emend',
   board: { project: 13, columns: { ready: 'Ready', coding: 'Coding', review: 'Review', owner: 'Owner', done: 'Done' }, priority: { field: 'Priority', options: ['High', 'Normal', 'Low'] } },
-  // Two cards at once: three overload the engine host's disk, and suites then fail on timeouts.
-  concurrency: 2,
+  // One card at a time: two cards' suites at once stall the engine host's disk, and browser tests
+  // then run out of time.
+  concurrency: 1,
   // The engine's workspaces live apart from the hand worktrees in ../emend-worktrees (the default
   // root), so the engine and a person never share one.
   worktrees: { root: '../emend-engine-worktrees', topic: 'rigger-{number}' },
