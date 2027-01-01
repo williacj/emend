@@ -9,16 +9,19 @@ use emend_lib::agent::project::{OpenProjectRunObserver, ProjectObservers, Shared
 use emend_lib::agent::run_queue::{NoopEmitter, RunPhase, RunQueue, RunRequest};
 use emend_lib::agent::session::AgentSession;
 use emend_lib::commands::agent::claude_invocation;
+#[cfg(unix)]
 use emend_lib::commands::changes::BufferChanges;
 use emend_lib::commands::diagnostics::{
     report_render_failure_logging, RenderFailureDiagnosticInput, RenderFailurePhase,
 };
+#[cfg(unix)]
 use emend_lib::commands::document::save_document_keeping_records_on;
 use emend_lib::commands::external_link::{open_external_link_logging, ALLOWED_ADDRESSES};
 use emend_lib::commands::project::{list_recent_projects_logging, new_session, open_project_on};
 use emend_lib::instances::{route_startup_intent, InstanceRegistry, StartupIntent};
 use emend_lib::store::log::AppLog;
 use emend_lib::store::recent_projects;
+#[cfg(unix)]
 use emend_lib::store::service::SidecarStore;
 use emend_lib::store::settings::{Settings, SettingsObserver, SettingsService};
 use serde_json::{json, Value};
