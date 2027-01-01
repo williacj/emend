@@ -19,22 +19,25 @@ use crate::agent::run_queue::{
 use crate::agent::session::{AgentSession, SessionError};
 use crate::agent::state::McpContext;
 use crate::commands::path_confine::{confine, identity_relative};
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 
 pub const PERMISSION_EVENT: &str = "emend://agent/permission";
 
 pub struct TauriPermissionEmitter(pub AppHandle);
 impl crate::agent::permission::PermissionObserver for TauriPermissionEmitter {
-    fn requested(&self) {
+    fn requested(&self, log: &ProjectLog) {
         use tauri_plugin_notification::NotificationExt;
-        if let Err(error) = self
+        let shown = self
             .0
             .notification()
             .builder()
             .title("Emend")
             .body("The agent is waiting for your permission.")
-            .show()
-        {
-            eprintln!("Emend could not send the permission notification: {error}");
+            .show();
+        if shown.is_err() {
+            log.record(ProjectEvent::PermissionNotificationFailed(
+                ErrorValue::OTHER,
+            ));
         }
     }
 

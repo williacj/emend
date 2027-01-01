@@ -149,6 +149,9 @@ pub trait DeliveryOutcomeObserver: Send + Sync {
     /// for a call that names no run.
     fn record(&self, _run_id: Option<&str>, _work: LandedWork) {}
 
+    /// A landed delivery could not be linked to the comment it answers.
+    fn link_failed(&self, _run_id: &str, _error: crate::store::log::ErrorValue) {}
+
     /// A lock a delivery call holds shared from before it writes until it has recorded what it
     /// wrote, so that the end of a run can wait for calls still in flight.
     fn in_flight(&self) -> Option<Arc<RwLock<()>>> {

@@ -6,13 +6,22 @@ ABOUTME: Companion to docs/functional-spec.md (decisions cited as D#/FR-#). Buil
 **Status:** Complete (2026-07-05). All 8 journeys interviewed with CJ; fresh-eyes review findings incorporated. **UXR-Q5** (§5) ratified by CJ 2026-07-22 (DH-7). **J2 project rail** (#698) ratified by CJ 2026-07-30 (DH-7) — the entire document is ratified.
 **Fidelity:** deliberately lo-fi — ASCII wireframes, annotated. Pixel design now exists and lives in `docs/design/` (see below); this document does not duplicate it.
 
-**Amendment — when the agent asks permission, how a run is retried, and what a quiet run shows, 2027-01-01 (williacj/emend#356; the owner's acceptance of 2026-12-26 on williacj/emend#321, questions 10 and 16, and on williacj/emend#322, decision 3; D14 as amended, FR-AGENT-3):** J7 drew `[Retry from here]` without saying what it sends, and nothing said what the user sees when a run sends no output. This entry amends each of these passages:
+**Amendment — how a user renames and deletes a document, 2026-12-31 (williacj/emend#353; the owner's acceptance of 2026-12-26 on williacj/emend#321, questions 3 and 4; the owner's choice of 2026-12-26 on williacj/emend#365, recorded as TD-33; [the owner's answers of 2026-12-31](https://github.com/williacj/emend/issues/353#issuecomment-8256297207) to design questions 20-3, on names, and 20-4, on unsaved text):** until now this document said what a successful or failed rename looks like, and never where a user starts one. It said almost nothing about deleting. Both now start from the document's row in the project rail. This entry amends each of these passages:
+
+- **J2.** It gains *Rename and delete a document from the rail*, which holds the behaviour: the row menu, F2, the name typed in place, the names Emend refuses, the delete question and its words, the move to the system's bin, and what Emend says when it refuses or fails. J2's sentence on a failed rename stands. A refused name is stated at the field, because nothing was attempted.
+- **§2's *Project rail states*.** It points to that passage for the row's menu and F2.
+- **§2's *Conversation states*.** The *Document missing* row includes a document deleted in Emend.
+- **§3's *Delete a doc with history*.** Its prompt, `Delete the document and its history?`, is replaced. TD-33 makes it untrue: deleting a document does not delete its comments, change records or conversation.
+
+**UXR-Q36** lists what still needs a drawing and what this leaves for the owner. `docs/test-matrix.md`, *Rename and delete a document from the rail*, names the tests planned for each outcome. Generated `docs/design/` is unchanged. Traces D21, FR-AGENT-2, FR-CONV-7, FR-ED-3, FR-ED-7, FR-ED-8, FR-ED-9, FR-X-5, TD-33, Principles 2 and 7, J2 and J9.
+
+**Amendment — when the agent asks permission, how a run is retried, and what a quiet run shows, 2027-01-01 (williacj/emend#356; the owner's acceptance of 2026-12-26 on williacj/emend#321, questions 10 and 16, and on williacj/emend#322, decision 3; [the owner's answers of 2027-01-01](https://github.com/williacj/emend/issues/356#issuecomment-8282251699); D14 as amended, FR-AGENT-3):** J7 drew `[Retry from here]` without saying what it sends, and nothing said what the user sees when a run sends no output. This entry amends each of these passages:
 
 - **J7's *Permission request*.** It cites FR-AGENT-3 for what the agent asks about. `Always allow` stays for commands and scripts only.
-- **J7 gains *What `[Retry from here]` does*.** A comment run's retry posts a reply that names `@agent`. A chat run's retry sends the same message and quoted passage again, with the document as it is at that moment.
+- **J7 gains *What `[Retry from here]` does*.** A comment run's retry posts a reply that names `@agent`. A chat run's retry sends the same message and quoted passage again, with the document as it is at that moment. A batch run's retry starts a new batch run over the comments the first one did not reach, and posts nothing.
 - **J7 gains *A quiet run*, and §2's *Agent states* gains its row.** After five minutes without output the run card says so, and Emend does not end the run. A run that waits for permission is not quiet. The time and the words are those of `docs/design/` `22c`, which the owner accepted on 2026-12-26.
 
-It answers **UXR-Q27** item 5. **UXR-Q36** carries what this leaves for the owner. Generated `docs/design/` is unchanged. Traces FR-AGENT-3, FR-AGENT-6, FR-CHAT-3, FR-CHAT-4, FR-CMT-23, FR-CMT-24, FR-X-5, Principles 2 and 7, J4, J7 and J13.
+It answers **UXR-Q27** item 5, and raises no new question. Generated `docs/design/` is unchanged. Traces FR-AGENT-3, FR-AGENT-6, FR-CHAT-3, FR-CHAT-4, FR-CMT-23, FR-CMT-24, FR-X-5, Principles 2 and 7, J4, J7 and J13.
 
 **Amendment — when Timeline opens for a batch run, and changes linked to no comment, 2026-12-31 (williacj/emend#446; the owner's two answers of 2026-12-31 on that card):** the owner answered two questions about `Address all…`:
 
@@ -798,6 +807,8 @@ The sections are mutually exclusive by canonical project-relative path. Ownershi
 
 The two headings label groups inside **one ARIA tree**, not two widgets. The tree keeps one roving tab stop across all visible rows. Up/Down cross the section boundary; Home/End address the whole rail; Right expands and Left collapses or returns to the parent for folders and skill disclosures; Enter/Space activates a document/workflow or toggles the focused disclosure. Section labels and inline status messages add no second tab sequence. Collapsing the rail hides the whole tree, closes no tab, preserves both sections' expansion and the active document, and leaves one labelled keyboard-reachable restore control.
 
+A row that opens a document also carries a menu, and F2 renames its document. J2's *Rename and delete a document from the rail* holds both.
+
 Documents enumeration and Skills discovery transition independently. A completed section renders immediately while the other is loading, updating, empty, or failed; one failure never erases or relabels the other section's trustworthy result. Automatic refresh and the header's `[Refresh]` request both sources, but each section retains and annotates only its own last trustworthy rows until its new result completes. `Project unavailable` is rail-wide only when the root itself cannot be read.
 
 | State | Meaning | User-facing behavior |
@@ -893,7 +904,7 @@ A Send under *Next message starts fresh* starts a fresh provider session from a 
 | Matched | The conversation belongs to the document by its portable identity | Ordinary; it follows Save As, close and reopen, and a correlated rename or move (J2) |
 | New | The document is a duplicate, an unrelated file at an old path, or a document with no earlier conversation | Starts empty; never inherits another document's conversation |
 | No conversation found — relink offered | The document has no matched conversation, and a conversation whose document is missing exists | The timeline starts empty, is never shown as continued, and offers the relink route (J2); connecting sends nothing to an agent |
-| Document missing | The conversation's document is missing, recovered or unsupported | The conversation stays discoverable; where it is found is open (UXR-Q26.2) |
+| Document missing | The conversation's document is missing, deleted in Emend (TD-33), recovered or unsupported | The conversation stays discoverable; where it is found is open (UXR-Q26.2) |
 
 **Earlier project-wide history (FR-CONV-10; once per project).**
 
@@ -913,7 +924,7 @@ Order chosen so later journeys reuse earlier vocabulary.
 | # | Journey | Status |
 |---|---|---|
 | J1 | Revision review (agent delivers tracked changes → triage) | **Strawman below — under review** |
-| J2 | Find/open a document or brainstorm → draft materializes (Workshop and document conversations) | **Ratified; project-rail amendment #698 ratified by CJ 2026-07-30; conversation amendment ruled by the owner 2026-10-15 (williacj/emend#22)** |
+| J2 | Find/open a document or brainstorm → draft materializes (Workshop and document conversations) | **Ratified; project-rail amendment #698 ratified by CJ 2026-07-30; conversation amendment ruled by the owner 2026-10-15 (williacj/emend#22)**; rename and delete from the rail added 2026-12-31 (williacj/emend#353) |
 | J3 | Skill/workflow review → findings triage | **Strawman below — under review** |
 | J4 | Address comment with AI (single + batch) | **Strawman below — under review** |
 | J5 | Start a review (author side) | **Strawman below — under review** |
@@ -1073,6 +1084,78 @@ These guarantees are for one window's close request. Quitting the application as
 When Emend cannot establish that identity, it never labels the transition a rename: the old path becomes **Missing on disk** and the new path is an unrelated addition. While the active document's path is absent from a completed result, no row is marked active. Once that path appears, its ancestors expand and its row becomes active when the path change came from a user-requested open, document birth, scratch adoption, or inline rename/move. This reveal changes no keyboard focus and causes no center/timeline scroll (Principle 2). Background additions do not expand ancestors or change the active document.
 
 For J2 Phase B, the new draft path appears only after creation succeeds; because the created document then opens, its ancestor chain expands and its row becomes active. Saving a scratch document into the project follows the same rule after Save As succeeds. A successful inline rename/path move updates the existing row in place, preserves its active-row marker when that document is active, and expands a newly required ancestor chain; until success, the old path and marker remain. Any failed create, adoption, or rename leaves the rail and active document unchanged and reports through the shared status region (Principle 7).
+
+**Rename and delete a document from the rail (2026-12-31, williacj/emend#353; the owner's acceptance of 2026-12-26 on williacj/emend#321, questions 3 and 4; FR-ED-3, FR-ED-8, TD-33).** The user starts both from the document's row in the project rail, whether or not the document is open. Every row that opens a document has them, in Documents and in Skills. A folder row and a skill's disclosure row do not.
+
+**The row menu.** The user right-clicks the row, or presses the menu key or Shift+F10 while it has focus. The menu holds `Open`, `Rename` and `Delete…`. Opening the menu opens no document and changes no tab. F2 on a focused row starts the rename without the menu, on Windows and macOS alike. No key deletes a document directly.
+
+**Renaming.** The user types the new name in place, in the project rail row itself. The row becomes a text field that holds the present name, selected up to the file ending.
+
+- **Enter confirms.** Clicking elsewhere or pressing Tab confirms too. If the name is unchanged, the field closes and nothing else happens.
+- **Esc cancels.** The row shows the old name again, and nothing was renamed.
+- **After either key,** focus returns to the row.
+- **Spaces at the start or end** of the typed name are left out.
+- **After a successful rename** the document keeps its place as J2's rail lifecycle says. Its comments, changes and conversation follow it (FR-ED-8, FR-CONV-7). An open tab takes the new name and keeps its unsaved text, caret, selection and undo history.
+- **A rename changes the name only.** It never moves the document to another folder, and never replaces another file or folder.
+
+**A name Emend refuses.** Emend checks the name when the user confirms it. If the name is refused, nothing is renamed, the field stays open with what the user typed, and a message under it says why. The message is announced politely. Enter does nothing while it shows, and typing clears it. One set of naming rules holds on macOS and Windows ([the owner's answer of 2026-12-31, question 20-3](https://github.com/williacj/emend/issues/353#issuecomment-8256297207)), so a shared project never holds a name that one of them cannot use:
+
+| The name | Message |
+|---|---|
+| Is taken by another file or folder in the same folder. Names that differ only in letter case count as one, but the user can change the letter case of the document's own name | `partner-faq.md is already in this folder. Choose another name.` |
+| Is empty, or has nothing before the file ending | `Type a name for the document.` |
+| Holds a character that Windows or macOS does not allow | `A name can’t contain \ / : * ? " < > or \|. Those characters don’t work on every computer that shares this project.` |
+| Is one Windows reserves: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9` or `LPT1` to `LPT9`, in any letter case and with any file ending | `CON is a name Windows keeps for itself. Choose another name.` |
+| Does not end in a file ending Emend opens (FR-ED-9) | `Keep .md at the end of the name, so Emend can open it.` The message gives the document's present ending |
+| Starts with a dot | `A name can’t start with a dot. Choose another name.` |
+| Is one Emend still keeps another document's comments or history under, although that file is gone | `Emend still keeps another document’s comments and history under partner-faq.md. Choose another name.` |
+
+**Leaving the field with a refused name**, by clicking away or with Tab, renames nothing. The field stays open (the same answer, question 20-3), focus returns to it, and the message ends with `Fix it and press Enter, or press Esc to keep outline.md.`
+
+**A rename that fails for any other reason**, such as a name the system finds too long or a file another program is using, closes the field and keeps the old name. The status region says `Emend couldn’t rename outline.md. <reason>`, and the line ends at its first sentence where no reason is known (FR-X-5).
+
+**Deleting always asks first.** `Delete…` opens a dialog titled `Delete outline.md?`. It asks every time, including when the document has no comments or tracked changes. `Cancel` is the default and has focus, and Esc cancels. The other button names what happens: `Move to Recycle Bin` on Windows, `Move to Trash` on macOS. Cancelling changes nothing and returns focus to the row. The strings below use the Windows name, and macOS says `Trash` in its place.
+
+**What happens to the document.** The file goes to the operating system's trash: the Recycle Bin on Windows, the Trash on macOS. Emend never deletes it permanently. TD-33 decides what happens to the rest:
+
+- **Its comments, its change records and its conversation stay in the project**, unchanged. While the document is gone, Emend shows its comments and changes nowhere, and its conversation stays discoverable (FR-CONV-7).
+- **Its pending changes are in its text**, so they go to the trash with the file.
+- **When the user restores the file from the trash**, to its old folder or to another one in the project, its row returns with its comments, changes and conversation. Emend opens no tab for it. A file that comes back another way, such as a copy made of the file in the trash, is a new document (`docs/tech-design.md` §3.2d (4)).
+- **Emptying the trash** erases the file. It does not erase the comments, change records or conversation.
+
+**What the dialog says.** It names only what exists, and it leaves out each part that has nothing to name (FR-ED-8):
+
+| The document has | Body |
+|---|---|
+| No comments, changes or conversation | `It moves to the Recycle Bin. You can restore it from there.` |
+| Any of them | `It moves to the Recycle Bin with its 2 pending changes. Its 3 comments and its conversation stay in the project. Restoring it from the Recycle Bin brings all of them back.` |
+| Unsaved text | `Emend saves its latest changes first.` comes before the body above, which then starts `Then it moves` |
+
+- **Comments** counts every thread, resolved and dismissed ones included. A document with decided changes also names `the record of its decided changes` among what stays.
+- **Where the body names only one of these**, its last sentence names it again, as in `Restoring it from the Recycle Bin brings its conversation back.`
+
+**Once the user confirms**, Emend saves any unsaved text first, then moves the file to the trash and closes the document's open tab. It warns about losing changes only where that save fails ([the owner's answer of 2026-12-31, question 20-4](https://github.com/williacj/emend/issues/353#issuecomment-8256297207)). The tab closes with no second question, because the user has already answered. The row goes, and focus moves to the next row in the rail, or to the one before it where there is none. If the closed tab was the active one, Emend shows what it shows after any tab closes.
+
+**Where the unsaved text cannot be saved**, nothing is deleted yet, and a second dialog asks. Its title is `Emend couldn’t save outline.md first`. Its body gives the reason where it is known, then `Nothing has been deleted yet. If you delete it now, the changes made since it was last saved are lost.` Its buttons are `Delete Anyway` and `Cancel`, and `Cancel` is the default. `Delete Anyway` still moves the file to the trash.
+
+**Where the file cannot be moved to the trash** (FR-X-5), nothing is deleted. The document, its row, its open tab and its unsaved text stay as they were, except that text Emend saved first stays saved. The status region says `Emend couldn’t move outline.md to the Recycle Bin. <reason> The document is still in the project.` The reason is left out where it is not known, and the last sentence is left out where the file is no longer there. The line offers only `Dismiss`. Two reasons have fixed words:
+
+- **The drive has no trash:** `This drive doesn’t have one.`
+- **Emend could not bring the document's comments, changes and conversation back after a restore** (`docs/tech-design.md` §3.2d (7)): `Emend couldn’t bring its comments, changes and conversation back if you restored it. You can delete it in File Explorer.` macOS says `Finder`.
+
+**While an agent run is active in the project**, the test is whether the document is protected (D21, TD-33 (8)):
+
+- **A protected document can be neither renamed nor deleted** until no run is active. This covers a document the run is working on as its target, every document open in a tab, and every document in an active review. It holds whether or not the run has touched the document. The user can wait for the run to end, or stop it with its own `[Stop]`.
+- **An unprotected document can be renamed and deleted** during a run, even where the agent is writing to that file, because nothing the agent writes there is held for the user's review (D3). An agent that writes to the old path afterwards makes a new file there.
+
+**What the user sees when Emend refuses.** Nothing is renamed, moved or closed, and Emend never queues the act for later:
+
+- **In the row menu**, `Rename` and `Delete…` stay present and inert, with one reason under them: `An agent run is in progress. You can rename or delete this document once it ends.`
+- **On F2**, no field opens, and the status region says `Emend can’t rename outline.md while an agent run is in progress. [Show the run]`.
+- **Where the run starts while the field or the dialog is open**, Emend refuses when the user confirms. The field or dialog closes, and the status region says the line above, or `Emend can’t delete outline.md while an agent run is in progress. [Show the run]`.
+- **The status line** can be dismissed, and clears once no run is active. `[Show the run]` does what J9 gives it.
+
+**While the document waits for the user's answer about a change made outside Emend** (FR-ED-7), Emend refuses both acts in the same places. The menu's reason is `This file changed outside the editor. Choose which version to keep first.` The status line is `Emend can’t delete outline.md until you choose which version to keep.`, or `rename` in place of `delete`. It has no action, and clears once the user has chosen. Where a run is active too, the run's reason shows.
 
 **Phase A — workshop mode.** In the Workshop, chat isn't a sidebar — it's the main event. Center stage is the selected named Workshop conversation; the left rail still shows Documents and discovery-shaped Skills; a slim project-home strip sits above (recent docs, active reviews). With no document open, the Workshop is where Emend starts.
 
@@ -1478,7 +1561,7 @@ Same rendering for crash/CLI-death ("Agent stopped unexpectedly — …"), with 
 
 - **A comment run**, which a post on a thread started. `[Retry from here]` posts a reply that names `@agent` on that thread, exactly as §2's `[Try again]` does, so the new run has its own post (FR-CMT-23, FR-CMT-24). It names `@agent` even where the first post named a skill. Like `[Try again]`, it is not offered while a live or queued run targets the thread.
 - **A chat run**, which the composer or `Ask agent` started. `[Retry from here]` sends the same message again, with the same quoted passage where the message had one. The quoted passage is the text the user quoted, even where the document has changed since. The document goes as it is when the user presses the control, not as it was when the message was first sent (FR-CHAT-4). The message appears again as a new turn in the same conversation, with its own record of what it carried (J13 Phase B). Once pressed, the control goes from the interrupted run's card, so one press starts one run.
-- **A batch run.** UXR-Q36 holds what it does there. A batch run posts nothing (FR-CMT-24), so the comment-run rule does not reach it.
+- **A batch run**, which `Address all…` started ([the owner, 2027-01-01](https://github.com/williacj/emend/issues/356#issuecomment-8282251699)). `[Retry from here]` starts a new batch run over the comments the interrupted run did not reach, and posts nothing (FR-CMT-24). A comment was not reached where the run delivered no change, reply or defense for it, whether or not Emend could see progress on each thread (§2). The new run leaves out a comment that is no longer open, and a thread that a live or queued run already targets, as J4's default set does. Where that leaves no comment, the control is not offered. The document and the threads go as they are when the user presses the control. Once pressed, the control goes from the interrupted run's card, so one press starts one run.
 
 **A quiet run** (the owner, 2026-12-26, williacj/emend#321 question 16; `docs/design/` `22c`, which the owner accepted the same day). A run is quiet once five minutes have passed with no output from the agent. Output is anything the provider sends for the run, whether or not the card shows it.
 
@@ -1487,7 +1570,7 @@ Same rendering for crash/CLI-death ("Agent stopped unexpectedly — …"), with 
 - **When the line goes.** It goes when the agent next sends output, when the run asks for permission, or when the run ends. Nothing is announced when it goes. Five more minutes without output bring it back.
 - **Waiting for permission is not quiet.** A run that waits for the user's permission shows `⏸ waiting 4m` and never the quiet line. The five minutes start again when the user has answered the last waiting request.
 - **A queued run is not quiet**, because it has not started.
-- **It does not interrupt.** The line moves no focus, scrolls nothing and raises no OS notification. A screen reader hears it once each time it appears, politely, and not each minute. A comment's thread shows nothing new: the line is on the run card alone.
+- **It does not interrupt.** The line moves no focus, scrolls nothing and raises no OS notification. A screen reader hears it once each time it appears, politely, and not each minute. A comment's thread shows nothing new: the line is on the run card alone. While Timeline is collapsed, nothing shows that a run is quiet ([the owner, 2027-01-01](https://github.com/williacj/emend/issues/356#issuecomment-8282251699)): the collapsed host's badge is for permission only.
 
 When the run was addressing a comment, the thread leaves *Working* by §2's exit table. Its outcome is stated on the thread; the run-level accounting stays here. The same event therefore has one run account and one thread outcome, never two copies of either.
 
@@ -2178,7 +2261,7 @@ All use one vocabulary: a **non-modal banner** in the **document-notice slot** �
   - If the original path reappears automatically, identical content restores its row (active only when its tab is active) and clears the missing state; differing content transitions to the ordinary changed-contents banner above, preserving both sides.
   - These are UX guarantees; the Architect owns rename correlation, confinement capability, and conditional-write mechanics.
 - **CRLF on open** (FR-ED-2): one-time banner, `"Line endings will be normalized to LF on save — [OK] [Don't convert this file]"`.
-- **Delete a doc with history** (FR-ED-8): prompt names what exists — `"kenosis-daily.md has 3 comments and 2 pending changes. Delete the document and its history?"`
+- **Delete a doc with history** (FR-ED-8, TD-33): the question names the comments, pending changes and conversation that exist, and says that restoring the file brings them back. Emend deletes none of them. The question is a dialog and not a banner, because the user has just asked for the deletion. J2's *Rename and delete a document from the rail* holds its words.
 - **Scratch-doc adoption** (FR-ED-8, D12): Save-As into the project → sidecars materialize silently; a quiet timeline card confirms ("Untitled-2 saved as …/kenosis-daily.md — 2 comments moved with it").
 
 ### Save-as latching, session-write finalization, and focus (cross-journey)
@@ -2417,7 +2500,7 @@ This paragraph scopes **submit** only. Whether the document→timeline deep-link
   2. **The save line's wording after Save As.** §2 changes it to `@agent started no run — it was posted before this document was saved.` once the document has a path, so the line never asks for a save that has happened. The owner confirms or corrects the wording. The auto-save card M8-U162 names replaces the prompt once it is ratified. Non-blocking. **Narrowed 2026-12-25 (D40):** the prompt is replaced. A post asks the user to save only where its auto-save failed or was cancelled, and this wording follows once the document is then saved, by Save As or by a later ask that saves it (§2). The owner's confirmation of the wording was still wanted. **Answered 2026-12-26 (williacj/emend#385 question 6): the owner confirmed these words.** §2 keeps them.
   3. **Whether a post's run lines travel with the project.** §2 makes them hold after a restart. Whether another computer that opens the project shows them depends on whether the record lives in the published sidecar (FR-X-8, `docs/formats/`). That is the owner's to rule, and the Architect's to place. Non-blocking. **Answered 2026-12-26 (williacj/emend#385 question 7): yes, in author mode.** §2 records it, and reviewer mode gains no run line (J6). Where the lines are stored is the Architect's (williacj/emend#390).
   4. **FR-CMT-23 cites "`ux-design.md`'s open UXR-Q25.2", which this queue never carried.** J4's *One post, one run* answers the question it names. Conforming FR-CMT-23's citation is the owner's. Non-blocking. **Answered 2026-12-26 (williacj/emend#387):** the citation stood in `docs/functional-spec.md` §5 Q27, which now cites J4's *One post, one run*.
-  5. **What J7's `[Retry from here]` does on an address run's card.** §2's exit table makes the thread's `[Try again]` post `@agent`, so the new run has its own post (FR-CMT-23). J7's run-card retry is not a thread-local affordance, and whether it posts a reply, or reuses the post that started the failed run, is the owner's to rule. Until then this document records nothing for it. Non-blocking. **Answered 2026-12-26 (williacj/emend#321 question 10): it posts a reply that names `@agent`, as `[Try again]` does.** J7, *What `[Retry from here]` does*, records it. UXR-Q36 carries the batch run.
+  5. **What J7's `[Retry from here]` does on an address run's card.** §2's exit table makes the thread's `[Try again]` post `@agent`, so the new run has its own post (FR-CMT-23). J7's run-card retry is not a thread-local affordance, and whether it posts a reply, or reuses the post that started the failed run, is the owner's to rule. Until then this document records nothing for it. Non-blocking. **Answered 2026-12-26 (williacj/emend#321 question 10): it posts a reply that names `@agent`, as `[Try again]` does.** J7, *What `[Retry from here]` does*, records it, and the owner's answer of 2027-01-01 for a batch run.
 - [x] **UXR-Q28 — where a failed `Ask agent` save is stated, and in what words (raised 2026-12-25 by williacj/emend#225; answered by the owner 2026-12-25).** **The number is proposed, not claimed** (§5's numbering preamble). A post that started no run says so beneath its body (§2). `Ask agent` leaves no post, so a save that failed, or that the user's cancelled Save As stopped, has no recorded place to be stated. FR-ED-12 requires that Emend does not let the ask pass in silence. Also open is whether a failure, on a post or from `Ask agent`, gives its reason. Blocking for the card that implements `Ask agent`'s auto-save, and for nothing else here. **Answered 2026-12-25 (D40): the document pane states it, where Save As failures appear.** After a failure it says that the agent was not started, gives the reason where it is known, and offers `[Save As…]`. After a cancelled Save As it says only that the agent was not started. J12 Phase G holds the words, when the line clears and how it is announced. The ruling covers `Ask agent`. Whether a post's failure line gives its reason was left to UXR-Q29, answered 2026-12-26.
 - [x] **UXR-Q29 — whether a post's failure line gives the reason its save failed (raised 2026-12-25 by williacj/emend#225; answered by the owner 2026-12-26).** **The number is proposed, not claimed** (§5's numbering preamble). The pane's line after a failed `Ask agent` gives the reason where it is known (UXR-Q28). A post's line says only that Emend couldn't save the document (§2). No recorded decision asks a post's line for a reason, and that line repeats on every surface that shows the post and holds after a restart. Until the owner rules, the post's line gives none. Non-blocking. **Answered 2026-12-26 (williacj/emend#385 question 8): it gives no reason.** §2 records it and why.
 - [ ] **UXR-Q30 — automatic history: what §2's *Automatic history states* leaves for the owner (raised 2026-12-26 by williacj/emend#283, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble).
@@ -2445,8 +2528,16 @@ This paragraph scopes **submit** only. Whether the document→timeline deep-link
   2. **The column while Timeline waits**: a reply being typed, with the batch's threads on §2's ladder around it, on macOS and on Windows.
   3. **Timeline once the user has left**: the run's card revealed without focus, in its running, queued and ended states. `4g` draws the card with focus. Two passages also need correcting in the refresh, because they say that the run always expands Timeline and that its card takes focus: `specs/comments.md`, *Address all chooser*, and `specs/timeline-rail.md`, *Run landing and outbound direction*.
   4. **The batch run's card with the heading `Not linked to a comment`**: its number, its actions, and its place between the comments' groups and the defenses.
-- [ ] **UXR-Q36 — retry and quiet runs: what J7 leaves for the owner (raised 2027-01-01 by williacj/emend#356, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble).
-  1. **What `[Retry from here]` does on a batch run's card.** The owner's answer on williacj/emend#321 covers a comment run and a chat run. J7 offers the control where a batch left threads unstarted, and a batch run posts nothing (FR-CMT-24). Whether it submits a new batch run for the comments the interrupted run did not reach, and which comments those are where per-thread progress was not observable (§2), is the owner's to rule. Blocking for the batch part of the card that builds the control, and for nothing else here.
-  2. **A quiet run while Timeline is collapsed.** The line is on the run card, so a user with Timeline collapsed does not see it until they open Timeline. The collapsed host's badge is for permission only (J7, #2429). Whether a quiet run also shows there is the owner's to rule. Until then it does not. Non-blocking.
+- [ ] **UXR-Q36 — rename and delete: what still needs a drawing, and what J2 leaves for the owner (raised 2026-12-31 by williacj/emend#353, open for the owner).** **The number is proposed, not claimed** (§5's numbering preamble). `docs/design/` turn 20 (`20a`–`20f`, `specs/document-rename-delete.md`) draws the row menu, the field, five refused names, the plain question, the unsaved-text questions and the failed move.
+  1. **Each part that still needs a drawing** from the owner's design project:
+     - the delete question for a document with comments, changes or a conversation, with J2's words. `20d` draws two wordings, and neither is true as drawn (`docs/tech-design.md` §3.2d (8));
+     - the unsaved-text question (`20e`) for a document that also has comments, changes or a conversation;
+     - the row menu with `Rename` and `Delete…` inert, and each of its two reasons;
+     - the status region's refusal lines for an active run, with `[Show the run]`, and for an unanswered outside change;
+     - the status region's line for a rename that failed;
+     - the field's messages for a name that starts with a dot, and for a name Emend still keeps another document's history under;
+     - the failed move's two fixed reasons, the longer of which may not fit the line `20f` draws.
+  2. **A restored file Emend does not recognize, whose document had comments or changes but no conversation.** The relink route needs a conversation, so this user has no way to get the comments back (`docs/tech-design.md` §3.2d (4)). Whether they get one is the owner's to rule. Non-blocking.
+  3. **Renaming a document in a live review.** J2 allows it while no run is active, and says nothing about what its reviewers see. Non-blocking.
 - [x] **Visual design layer (`docs/design/`) ratified by CJ 2026-08-04 (DH-7):** the pixel layer becomes a fifth peer constitution document, binding on appearance as this one is binding on behavior; conflicts and ambiguities between any two constitution documents escalate to the owner rather than being resolved by the reader. See the header note for the split of authority, the no-hand-edit rule, and the treatment of `specs/state.md` "Known gaps."
 - [x] **FR-ED-1 editor-view control:** replace the one-label pressed/unpressed `Source` toggle with an always-readable `Rich text | Markdown` segmented control; the adjacent `Display:` selector remains a separate axis. A dropdown was rejected because a binary switch should take one click and placing two dropdowns together would blur their distinct meanings. (CJ sign-off, 2026-07-31 — #1020; amends §4 Author mode.) **Placement superseded 2026-08-05 (UXR-Q7.2):** `Display:` moves to the status bar under §4 "Toolbar row budget." The two remain separate axes — that was this amendment's substance and it stands — but they are no longer adjacent, so the "two dropdowns together" reasoning no longer applies to their arrangement.

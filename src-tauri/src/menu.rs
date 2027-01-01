@@ -3,6 +3,8 @@
 use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+use crate::store::log::{AppEvent, AppLog, ErrorValue};
+
 const FILE_MENU_ID: &str = "file";
 const SAVE_DOCUMENT_AS_LABEL: &str = "Save As…";
 const SAVE_DOCUMENT_AS_ACCELERATOR: &str = "CmdOrCtrl+Shift+S";
@@ -119,8 +121,11 @@ fn request_quit<R: Runtime>(app: &AppHandle<R>) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
-    if let Err(error) = window.close() {
-        eprintln!("Emend could not ask its window to close: {error}");
+    // A Tauri error carries no kind or code the log could state.
+    if window.close().is_err() {
+        if let Some(log) = app.try_state::<AppLog>() {
+            log.record(AppEvent::WindowCloseFailed(ErrorValue::OTHER));
+        }
     }
 }
 

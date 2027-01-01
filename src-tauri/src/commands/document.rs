@@ -15,6 +15,7 @@ use crate::store::atomic;
 use crate::{
     agent::{project::SharedOpenProject, watchdog::Watchdog},
     project_files::{ProjectFiles, RecreateCapability, RecreateCapabilityStatus, RecreateOutcome},
+    store::log::ProjectLog,
 };
 
 use super::changes::{keep_change_records, BufferChanges};
@@ -318,6 +319,15 @@ pub(crate) fn save_held_document_on(
     Ok(Revision::of(&written).as_str().to_string())
 }
 
+/// The log of the open project at `root`; one that records nothing when it is not open.
+fn open_log(session: &SharedOpenProject, root: &str) -> ProjectLog {
+    super::project::lock(session)
+        .as_ref()
+        .filter(|project| project.is_root(root))
+        .map(|project| project.log().clone())
+        .unwrap_or_default()
+}
+
 /// [`save_document_over_on`] for the editor, which also says where its changes are so that their
 /// records stay with them ([`keep_change_records`]).
 pub fn save_document_keeping_records_on(
@@ -338,7 +348,8 @@ pub fn save_document_keeping_records_on(
         base_revision,
     )?;
     if let Some(changes) = changes {
-        keep_change_records(&root, &path, &content, &revision, &changes);
+        let log = open_log(session, &root);
+        keep_change_records(&root, &path, &content, &revision, &changes, &log);
     }
     Ok(revision)
 }
@@ -362,7 +373,8 @@ pub fn save_document_as_keeping_records_on(
         normalize_line_endings,
     )?;
     if let Some(changes) = changes {
-        keep_change_records(&root, &to_path, &content, &revision, &changes);
+        let log = open_log(session, &root);
+        keep_change_records(&root, &to_path, &content, &revision, &changes, &log);
     }
     Ok(revision)
 }

@@ -789,7 +789,9 @@ impl McpContext {
         if let Some(run_id) = serving_run_id {
             let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
             if let Err(error) = self.store.link_run_delivery(run_id, &ids) {
-                eprintln!("Emend could not link a delivery to its comment: {error}");
+                if let Some(observer) = &self.outcome_observer {
+                    observer.link_failed(run_id, error.value());
+                }
             }
         }
 
