@@ -39,11 +39,13 @@ use uuid::Uuid;
 
 use super::delivery::{DeliveredChange, DeliveryNotice};
 use crate::commands::path_confine::{confine, identity_relative, ConfineError};
+use crate::gitops::automatic_history::{HistoryHandle, HistoryReporter};
 use crate::project_files::{
     is_event_path_visible, NativeEventSink, NativeRenameMode, NormalizedEvent, NormalizedEventKind,
 };
 use crate::store::atomic;
 use crate::store::changes::{self, ChangeRecord, ChangeType};
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 use crate::store::service::{SidecarError, SidecarStore};
 
 /// Identifies one in-flight agent run (a provider session). Its target docs stay protected for the
@@ -187,6 +189,17 @@ impl DocWatcher {
         watchdog: Arc<Mutex<Watchdog>>,
         native_events: Arc<dyn NativeEventSink>,
     ) -> notify::Result<DocWatcher> {
+        DocWatcher::watch_with_history(root, watchdog, native_events, None)
+    }
+
+    /// [`watch`](Self::watch), also reporting to TD-8's automatic history, which needs the `.emend/`
+    /// events that the project tree never sees.
+    pub fn watch_with_history(
+        root: impl AsRef<Path>,
+        watchdog: Arc<Mutex<Watchdog>>,
+        native_events: Arc<dyn NativeEventSink>,
+        history: Option<HistoryHandle>,
+    ) -> notify::Result<DocWatcher> {
         let root = root
             .as_ref()
             .canonicalize()
@@ -195,42 +208,62 @@ impl DocWatcher {
         let mut watcher = notify::recommended_watcher(tx)?;
         watcher.watch(&root, RecursiveMode::Recursive)?;
 
-        let worker = std::thread::spawn(move || {
-            for result in rx {
-                let event = match result {
-                    Ok(event) => event,
-                    Err(error) => {
-                        eprintln!("Emend document watchdog notification failed: {error}");
-                        continue;
-                    }
-                };
-                if matches!(event.kind, EventKind::Access(_)) {
+        // Here and not in the worker, so that no folder can leave before its files are known.
+        let mut history = history.map(|history| HistoryReporter::new(&root, history));
+
+        let worker = std::thread::spawn(move || loop {
+            if let Some(history) = &mut history {
+                history.look_if_due();
+            }
+            let received = match history.as_ref().and_then(HistoryReporter::next_look) {
+                Some(wait) => rx.recv_timeout(wait),
+                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            let result = match received {
+                Ok(result) => result,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            let event = match result {
+                Ok(event) => event,
+                Err(error) => {
+                    watchdog
+                        .lock()
+                        .expect("document watchdog mutex is never poisoned")
+                        .log
+                        .record(ProjectEvent::WatchdogNotificationFailed(
+                            ErrorValue::notify(&error),
+                        ));
                     continue;
                 }
-                let docs: Vec<String> = event
-                    .paths
-                    .iter()
-                    .filter_map(|path| path.strip_prefix(&root).ok())
-                    .map(|relative| {
-                        crate::commands::path_confine::canonical_relative(
-                            &relative.to_string_lossy(),
-                        )
-                    })
-                    .collect();
-                for doc in &docs {
-                    let mut watchdog = watchdog
-                        .lock()
-                        .expect("document watchdog mutex is never poisoned");
-                    if !watchdog.is_protected(doc) {
-                        continue;
-                    }
-                    if let Err(error) = watchdog.on_native_write(doc) {
-                        eprintln!("Emend document watchdog could not inspect {doc}: {error}");
-                    }
+            };
+            if matches!(event.kind, EventKind::Access(_)) {
+                continue;
+            }
+            if let Some(history) = &mut history {
+                history.observe(&event);
+            }
+            let docs: Vec<String> = event
+                .paths
+                .iter()
+                .filter_map(|path| path.strip_prefix(&root).ok())
+                .map(|relative| {
+                    crate::commands::path_confine::canonical_relative(&relative.to_string_lossy())
+                })
+                .collect();
+            for doc in &docs {
+                let mut watchdog = watchdog
+                    .lock()
+                    .expect("document watchdog mutex is never poisoned");
+                if !watchdog.is_protected(doc) {
+                    continue;
                 }
-                if let Some(normalized) = normalized_event(&event, docs) {
-                    native_events.observe(normalized);
+                if let Err(error) = watchdog.on_native_write(doc) {
+                    watchdog.record_uninspected(doc, &error);
                 }
+            }
+            if let Some(normalized) = normalized_event(&event, docs) {
+                native_events.observe(normalized);
             }
         });
 
@@ -447,6 +480,13 @@ impl std::fmt::Display for WatchdogError {
 
 impl std::error::Error for WatchdogError {}
 
+impl WatchdogError {
+    /// What the log records of this error. The variants keep only text, which it never holds.
+    pub fn value(&self) -> ErrorValue {
+        ErrorValue::OTHER
+    }
+}
+
 impl From<ConfineError> for WatchdogError {
     fn from(e: ConfineError) -> WatchdogError {
         WatchdogError::Confinement(e)
@@ -474,9 +514,24 @@ pub struct Watchdog {
     protected: SharedProtectedSet,
     baselines: HashMap<String, String>,
     ledger: AttributionLedger,
+    log: ProjectLog,
 }
 
 impl Watchdog {
+    /// Records this watchdog's failures in `log`.
+    pub fn logging(mut self, log: ProjectLog) -> Watchdog {
+        self.log = log;
+        self
+    }
+
+    /// Records that `doc` could not be inspected. The log names it by its UUID, never its path.
+    pub(crate) fn record_uninspected(&self, doc: &str, error: &WatchdogError) {
+        self.log.record(ProjectEvent::WatchdogInspectionFailed {
+            document: self.store.doc_id_for_path(doc).ok().flatten(),
+            error: error.value(),
+        });
+    }
+
     /// A watchdog with its own private, freshly empty protected set. Use
     /// [`with_protected_set`](Self::with_protected_set) instead when another consumer (e.g. an
     /// `McpContext`) needs to observe the exact same live membership.
@@ -498,6 +553,7 @@ impl Watchdog {
             protected,
             baselines: HashMap::new(),
             ledger: AttributionLedger::new(),
+            log: ProjectLog::default(),
         }
     }
 
@@ -792,6 +848,7 @@ impl Watchdog {
                 group: None,
                 change_set: Some(change_set_id.clone()),
                 note: None,
+                outcome: None,
             });
             delivered.push(DeliveredChange {
                 change_id: id.clone(),
@@ -808,6 +865,14 @@ impl Watchdog {
         self.store.append_change_records(doc_id, &records)?;
         atomic::write(confined, rendered.text.as_bytes())
             .map_err(|e| WatchdogError::Io(e.to_string()))?;
+        // Best effort, as for a `propose_changes` delivery.
+        if let Err(error) = self
+            .store
+            .carry_change_anchors(doc_id, base, &rendered.text, &records)
+        {
+            self.log
+                .record(ProjectEvent::ChangeRecordsWriteFailed(error.value()));
+        }
 
         // The delivered markup is now the known-good baseline; a later write diffs against it.
         self.baselines
@@ -1370,6 +1435,34 @@ mod watchdog_tests {
         let change = fold.changes.values().next().unwrap();
         assert_eq!(change.author, changes::AGENT_AUTHOR);
         assert_eq!(change.kind, ChangeType::Insertion);
+    }
+
+    #[test]
+    fn a_converted_write_moves_the_earlier_changes_anchors_with_their_markers() {
+        let (_dir, root) = project("draft.md", "hello world\n");
+        let mut wd = Watchdog::new(root.clone());
+        wd.open_tab("draft.md");
+        wd.begin_run("run-1", &["draft.md".to_string()]);
+        let store = SidecarStore::new(&root);
+        let mut convert = |raw: &str| {
+            wd.observe("run-1", &write_event("draft.md"));
+            fs::write(root.join("draft.md"), raw).unwrap();
+            let WriteOutcome::Converted { change_ids, .. } = wd.on_write("draft.md").unwrap()
+            else {
+                panic!("expected a conversion");
+            };
+            change_ids
+        };
+
+        let earlier = convert("hello brave world\n");
+        convert("Oh, hello {++brave ++}world\n");
+
+        let id = store.doc_id_for_path("draft.md").unwrap().unwrap();
+        let anchor = &store.fold_changes(id).unwrap().changes[&earlier[0]].anchor;
+        assert_eq!(
+            anchor.offset,
+            read(&root, "draft.md").find("{++brave ++}").unwrap()
+        );
     }
 
     #[test]

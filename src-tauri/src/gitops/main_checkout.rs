@@ -15,7 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Tree};
@@ -25,11 +25,13 @@ use attributes::Attributes;
 #[doc(hidden)]
 pub use locks::Reflog;
 use locks::{Branch, Checkout, Journal, ReflogLength, BRANCH};
+pub(super) use scope::is_portable_sidecar;
 #[doc(hidden)]
 pub use scope::NameRules;
 use scope::Scope;
 
 use crate::store::atomic;
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 
 const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
@@ -88,6 +90,31 @@ pub enum Deferral {
     /// Git's attributes put an external filter, such as git-crypt's, on a file in scope. libgit2
     /// would not run it, so a commit would hold the file's plain text.
     ExternalFilter,
+    /// The caller gave up waiting before the checkpoint wrote its journal.
+    Abandoned,
+}
+
+/// Lets a caller give up on a checkpoint that has not yet written its journal. Once
+/// [`abandon`](Self::abandon) returns, the journal either exists, and the checkpoint finishes, or
+/// is never written, and the checkpoint moves no ref.
+#[derive(Debug, Default)]
+pub struct Abandonment(Mutex<bool>);
+
+impl Abandonment {
+    pub fn abandon(&self) {
+        *self.lock() = true;
+    }
+
+    /// Runs `publish` unless the checkpoint is abandoned, holding off [`abandon`](Self::abandon)
+    /// until it returns.
+    fn unless_abandoned<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let abandoned = self.lock();
+        (!*abandoned).then(publish)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[derive(Debug)]
@@ -106,6 +133,16 @@ impl fmt::Display for CheckpointError {
 }
 
 impl std::error::Error for CheckpointError {}
+
+impl CheckpointError {
+    /// What the log records of this error.
+    pub fn value(&self) -> ErrorValue {
+        match self {
+            Self::Io(error) => ErrorValue::io(error),
+            Self::Git(error) => ErrorValue::git(error),
+        }
+    }
+}
 
 impl From<io::Error> for CheckpointError {
     fn from(error: io::Error) -> Self {
@@ -129,6 +166,8 @@ pub enum Step {
     Snapshotted(usize),
     CommitWritten,
     PinsWritten,
+    /// The journal is on disk under its temporary name, and does not yet count as written.
+    JournalStaged,
     JournalWritten,
     IndexLocked,
     HeadLocked,
@@ -174,6 +213,7 @@ pub struct MainCheckout {
     project_root: PathBuf,
     /// Overrides the checkout's own rules, so a test can run one platform's rules on another.
     name_rules: Option<NameRules>,
+    log: ProjectLog,
 }
 
 impl MainCheckout {
@@ -181,7 +221,14 @@ impl MainCheckout {
         MainCheckout {
             project_root: project_root.to_path_buf(),
             name_rules: None,
+            log: ProjectLog::default(),
         }
+    }
+
+    /// Records what a checkpoint could not do in `log`.
+    pub fn logging(mut self, log: ProjectLog) -> MainCheckout {
+        self.log = log;
+        self
     }
 
     #[doc(hidden)]
@@ -197,7 +244,7 @@ impl MainCheckout {
         let Some(repo) = self.repository()? else {
             return Ok(());
         };
-        let checkout = checkout_of(&repo);
+        let checkout = checkout_of(&repo, &self.log);
         let _lane = checkout.lane()?;
         locks::recover(&repo, &checkout)?;
         Ok(())
@@ -214,6 +261,40 @@ impl MainCheckout {
         when: git2::Time,
     ) -> Result<Checkpoint, CheckpointError> {
         self.checkpoint_observed(identity, when, &mut |_| ControlFlow::Continue(()))
+    }
+
+    /// [`checkpoint`](Self::checkpoint), which `abandonment` can stop short of its journal.
+    pub fn checkpoint_abandonable(
+        &self,
+        identity: &CommitIdentity,
+        when: git2::Time,
+        abandonment: &Abandonment,
+    ) -> Result<Checkpoint, CheckpointError> {
+        self.run(identity, when, abandonment, &mut |_| {
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// [`checkpoint_abandonable`](Self::checkpoint_abandonable), reporting each step it reaches.
+    #[doc(hidden)]
+    pub fn checkpoint_abandonable_observed(
+        &self,
+        identity: &CommitIdentity,
+        when: git2::Time,
+        abandonment: &Abandonment,
+        observer: &mut dyn FnMut(Step) -> ControlFlow<()>,
+    ) -> Result<Checkpoint, CheckpointError> {
+        self.run(identity, when, abandonment, observer)
+    }
+
+    /// Whether the project lies in a Git repository (D12).
+    pub fn is_versioned(&self) -> Result<bool, CheckpointError> {
+        match self.repository() {
+            Ok(repo) => Ok(repo.is_some()),
+            // One libgit2 cannot open is still a repository; the checkpoint defers on it.
+            Err(CheckpointError::Git(error)) if error.message().contains("refstorage") => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     fn repository(&self) -> Result<Option<Repository>, CheckpointError> {
@@ -233,6 +314,16 @@ impl MainCheckout {
         when: git2::Time,
         observer: &mut dyn FnMut(Step) -> ControlFlow<()>,
     ) -> Result<Checkpoint, CheckpointError> {
+        self.run(identity, when, &Abandonment::default(), observer)
+    }
+
+    fn run(
+        &self,
+        identity: &CommitIdentity,
+        when: git2::Time,
+        abandonment: &Abandonment,
+        observer: &mut dyn FnMut(Step) -> ControlFlow<()>,
+    ) -> Result<Checkpoint, CheckpointError> {
         let mut observer = Observer(observer);
         let repo = match self.repository() {
             Ok(Some(repo)) => repo,
@@ -243,7 +334,7 @@ impl MainCheckout {
             }
             Err(error) => return Err(error),
         };
-        let checkout = checkout_of(&repo);
+        let checkout = checkout_of(&repo, &self.log);
         let _lane = checkout.lane()?;
         locks::recover(&repo, &checkout)?;
 
@@ -254,12 +345,15 @@ impl MainCheckout {
             Some(name_rules) => name_rules,
             None => name_rules_of(&repo)?,
         };
+        let mut scope = Scope::new(workdir, &self.project_root, name_rules)?;
+        scope.log = self.log.clone();
         let transaction = Transaction {
-            scope: Scope::new(workdir, &self.project_root, name_rules)?,
+            scope,
             repo: &repo,
             checkout,
             signature: Signature::new(&identity.name, &identity.email, &when)?,
             nonce: uuid::Uuid::new_v4().simple().to_string(),
+            abandonment,
         };
         match transaction.run(&mut observer) {
             Ok(outcome) => Ok(outcome),
@@ -280,8 +374,9 @@ fn name_rules_of(repo: &Repository) -> Result<NameRules, git2::Error> {
     })
 }
 
-fn checkout_of(repo: &Repository) -> Checkout {
+fn checkout_of(repo: &Repository, log: &ProjectLog) -> Checkout {
     Checkout {
+        log: log.clone(),
         git_dir: repo.path().to_path_buf(),
         common_dir: repo.commondir().to_path_buf(),
     }
@@ -293,6 +388,7 @@ struct Transaction<'repo> {
     scope: Scope,
     signature: Signature<'static>,
     nonce: String,
+    abandonment: &'repo Abandonment,
 }
 
 /// One path's content in a tree or an index.
@@ -586,9 +682,9 @@ impl Transaction<'_> {
         }
         let directory = self.checkout.ignore_probe(&self.nonce);
         // In the Git directory, so no watcher sees it.
-        Ok(Some(crate::store::gitignore::IgnoreProbe::load(
-            directory, &sources,
-        )?))
+        let log = self.checkout.log.clone();
+        let probe = crate::store::gitignore::IgnoreProbe::load(directory, &sources, log)?;
+        Ok(Some(probe))
     }
 
     fn write_tree(
@@ -655,12 +751,17 @@ impl Transaction<'_> {
             ref_pin: locks::identity(&ref_pin)?,
             reflogs: Vec::new(),
         };
-        locks::create_journal(checkout, &journal)?;
+        // Written out first: this can stall, and an abandonment meanwhile must still hold.
+        locks::stage_journal(checkout, &journal)?;
+        observer.reached(Step::JournalStaged)?;
+        self.abandonment
+            .unless_abandoned(|| locks::publish_journal(checkout, &self.nonce))
+            .ok_or(Stop::Defer(Deferral::Abandoned))??;
         observer.reached(Step::JournalWritten)?;
 
-        take_lock(&index_pin, &checkout.index_lock())?;
+        take_lock(&index_pin, &checkout.index_lock(), &checkout.log)?;
         observer.reached(Step::IndexLocked)?;
-        take_lock(&head_pin, &checkout.head_lock())?;
+        take_lock(&head_pin, &checkout.head_lock(), &checkout.log)?;
         observer.reached(Step::HeadLocked)?;
 
         let index_now = read_if_present(&checkout.index())?;
@@ -669,7 +770,7 @@ impl Transaction<'_> {
         }
         observer.reached(Step::Validated)?;
 
-        take_lock(&ref_pin, &checkout.branch_lock())?;
+        take_lock(&ref_pin, &checkout.branch_lock(), &checkout.log)?;
         observer.reached(Step::BranchLocked)?;
         if locks::branch(self.repo)? != Branch::At(parent) {
             return Err(Stop::Defer(Deferral::CheckoutChanged));
@@ -765,14 +866,14 @@ fn enable_object_fsync() -> Result<(), git2::Error> {
 }
 
 /// Takes a Git lock as a hard link to its pin, which is Git's own exclusive create.
-fn take_lock(pin: &Path, lock: &Path) -> Result<(), Stop> {
+fn take_lock(pin: &Path, lock: &Path, log: &ProjectLog) -> Result<(), Stop> {
     match fs::hard_link(pin, lock) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             Err(Stop::Defer(Deferral::Locked))
         }
         Err(error) => {
-            eprintln!("Emend's checkpoint could not link a Git lock: {error}");
+            log.record(ProjectEvent::CheckpointLinksRefused(ErrorValue::io(&error)));
             Err(Stop::Defer(Deferral::LinksUnsupported))
         }
     }

@@ -11,6 +11,11 @@
 #[path = "../src/menu.rs"]
 mod menu;
 
+// The log the menu source records in, at the path it names it by.
+mod store {
+    pub use emend_lib::store::log;
+}
+
 use tauri::menu::MenuItemKind;
 
 #[test]

@@ -44,6 +44,7 @@ use crate::store::atomic;
 use crate::store::changes::{self, ChangeRecord};
 use crate::store::comments::{self, CommentEvent, EventKind, LinkedChangeDecision};
 use crate::store::docs_map;
+use crate::store::log::ProjectLog;
 use crate::store::watch::SidecarWatcher;
 
 /// Every `docs.json` mutation is a read-modify-write of the whole map. `SidecarStore` instances
@@ -224,6 +225,16 @@ impl fmt::Display for SidecarError {
 }
 
 impl std::error::Error for SidecarError {}
+
+impl SidecarError {
+    /// What the log records of this error.
+    pub fn value(&self) -> crate::store::log::ErrorValue {
+        match self {
+            SidecarError::Io(error) => crate::store::log::ErrorValue::io(error),
+            _ => crate::store::log::ErrorValue::OTHER,
+        }
+    }
+}
 
 /// What sidecar data exists for a doc, for the caller to prompt the user about on delete
 /// (FR-ED-8: "deleting a document prompts about its sidecar data" — this service surfaces the
@@ -951,6 +962,7 @@ impl SidecarStore {
         if records.is_empty() {
             return Ok(());
         }
+        let _write = lock_change_writes();
         let mut fold = self.fold_changes(id)?;
         fold.apply(records.iter().cloned());
         self.write_changes(id, &fold)
@@ -974,6 +986,75 @@ impl SidecarStore {
         Ok(changes::fold(records))
     }
 
+    /// Sets the stored `outcome` of each named record, moving its `updated_at` forward (TD-4's
+    /// last-write-wins tie-break). An id with no record is skipped.
+    pub fn write_change_outcomes(
+        &self,
+        id: Uuid,
+        outcomes: &std::collections::BTreeMap<String, Option<Option<changes::Outcome>>>,
+    ) -> Result<(), SidecarError> {
+        let _write = lock_change_writes();
+        let mut fold = self.fold_changes(id)?;
+        for (change_id, outcome) in outcomes {
+            if let Some(record) = fold.changes.get_mut(change_id) {
+                record.outcome = *outcome;
+                record.updated_at = changes::now_millis().max(record.updated_at + 1);
+            }
+        }
+        self.write_changes(id, &fold)
+    }
+
+    /// Replaces the anchor of each named record, moving its `updated_at` forward. An id with no
+    /// record is skipped.
+    pub fn write_change_anchors(
+        &self,
+        id: Uuid,
+        anchors: &std::collections::BTreeMap<String, textops::Anchor>,
+    ) -> Result<(), SidecarError> {
+        if anchors.is_empty() {
+            return Ok(());
+        }
+        let _write = lock_change_writes();
+        let mut fold = self.fold_changes(id)?;
+        for (change_id, anchor) in anchors {
+            if let Some(record) = fold.changes.get_mut(change_id) {
+                record.anchor = anchor.clone();
+                record.updated_at = changes::now_millis().max(record.updated_at + 1);
+            }
+        }
+        self.write_changes(id, &fold)
+    }
+
+    /// Moves the anchors of the records that were already there when a delivery rewrote `old` as
+    /// `new`, adding the `delivered` ones.
+    pub fn carry_change_anchors(
+        &self,
+        id: Uuid,
+        old: &str,
+        new: &str,
+        delivered: &[ChangeRecord],
+    ) -> Result<(), SidecarError> {
+        let fold = self.fold_changes(id)?;
+        let earlier: Vec<&ChangeRecord> = fold
+            .changes
+            .values()
+            .filter(|record| delivered.iter().all(|new| new.id != record.id))
+            .collect();
+        let taken: Vec<usize> = delivered
+            .iter()
+            .map(|record| record.anchor.offset)
+            .collect();
+        let anchors = changes::carried_anchors(
+            old,
+            new,
+            &earlier,
+            &changes::BufferChanges::default(),
+            &Default::default(),
+            &taken,
+        );
+        self.write_change_anchors(id, &anchors)
+    }
+
     fn write_changes(&self, id: Uuid, fold: &changes::Fold) -> Result<(), SidecarError> {
         atomic::write_json(&self.changes_file(id), &fold.changes)?;
         Ok(())
@@ -985,9 +1066,19 @@ impl SidecarStore {
     /// (a sync worker pulling a reviewer's edits, another process writing alongside this one) —
     /// `notify`'s recommended watcher uses native OS notification APIs (FSEvents/inotify/
     /// ReadDirectoryChangesW), never polling.
-    pub fn watch(&self) -> notify::Result<SidecarWatcher> {
-        SidecarWatcher::watch(&self.emend_dir())
+    /// A folder that cannot be watched is recorded in `log`, the project's.
+    pub fn watch(&self, log: ProjectLog) -> notify::Result<SidecarWatcher> {
+        SidecarWatcher::watch(&self.emend_dir(), log)
     }
+}
+
+/// Serializes each read-modify-write of a changes file: a delivery appending records and a save
+/// recording outcomes would otherwise drop one another's. Taken last, and held over no other lock.
+fn lock_change_writes() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGE_WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(windows)]
@@ -1434,6 +1525,7 @@ mod identity_tests {
             group: None,
             change_set: None,
             note: None,
+            outcome: None,
         }
     }
 }
@@ -1716,6 +1808,7 @@ mod change_append_fold_tests {
             group: None,
             change_set: None,
             note: note.map(str::to_string),
+            outcome: None,
         }
     }
 
@@ -1832,7 +1925,7 @@ mod watch_tests {
         let id = store.mint_doc_id();
         // The watch target directory must exist before an OS watcher can be installed on it.
         std::fs::create_dir_all(dir.path().join(".emend")).unwrap();
-        let watcher = store.watch().unwrap();
+        let watcher = store.watch(ProjectLog::default()).unwrap();
 
         store
             .append_comment_event(

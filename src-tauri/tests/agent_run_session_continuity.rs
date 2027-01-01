@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tempfile::TempDir;
 
+use emend_lib::agent::failure::RunFailure;
 use emend_lib::agent::project::{OpenProjectRunObserver, ProjectObservers, SharedOpenProject};
 use emend_lib::agent::run_queue::{NoopEmitter, RunObserver, RunPhase, RunQueue, RunRequest};
 use emend_lib::agent::session::{AgentSession, SessionError};
@@ -109,11 +110,11 @@ impl RunObserver for CountingRecoveryObserver {
         self.inner.delivery_landed(run_id)
     }
 
-    fn session_established(&self, run_id: &str, session_id: &str) -> Result<(), String> {
+    fn session_established(&self, run_id: &str, session_id: &str) -> Result<(), RunFailure> {
         self.inner.session_established(run_id, session_id)
     }
 
-    fn clear_provider_session(&self, run_id: &str) -> Result<(), String> {
+    fn clear_provider_session(&self, run_id: &str) -> Result<(), RunFailure> {
         self.inner.clear_provider_session(run_id)
     }
 }
