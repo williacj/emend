@@ -1,11 +1,11 @@
 // ABOUTME: Remembers which runs are `Address all` runs, and what each has delivered, across a webview
 // ABOUTME: reload or panel remount, so a run's later deliveries join the same J4 Batch card.
-import type { ChangeSetCard } from "./types";
+import type { BatchRunContext, ChangeSetCard } from "./types";
 
 /** `sessionStorage` lasts as long as the window, which no run outlives. */
 const STORAGE_KEY = "emend.addressRuns.v1";
 
-export interface SavedBatchRun {
+export interface SavedBatchRun extends Pick<BatchRunContext, "admission" | "targets"> {
   root: string;
   /** The document the run addresses. */
   path: string;
@@ -13,8 +13,6 @@ export interface SavedBatchRun {
   deliveries: ChangeSetCard[];
   /** When its revision card was first raised. */
   timestamp?: string;
-  /** Targeted comments that admission was interrupted before reaching. */
-  untouched?: string[];
 }
 
 function readAll(): Record<string, SavedBatchRun> {
@@ -43,10 +41,10 @@ export function forgetBatchRun(runId: string): void {
 
 export function saveBatchRun(
   runId: string,
-  { root, path, deliveries, timestamp, untouched }: SavedBatchRun,
+  { root, path, deliveries, timestamp, admission, targets }: SavedBatchRun,
 ): void {
   try {
-    const runs = { ...readAll(), [runId]: { root, path, deliveries, timestamp, untouched } };
+    const runs = { ...readAll(), [runId]: { root, path, deliveries, timestamp, admission, targets } };
     globalThis.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(runs));
   } catch {
     // Without storage the run is still tracked until the panel remounts.

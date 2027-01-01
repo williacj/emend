@@ -6,6 +6,7 @@ import type { PostedReply } from "./agentActivity";
 import {
   createChangeSetCard,
   type BatchDelivery,
+  type BatchTarget,
   type ChangeSetCard,
   type ChangeSetCommentGroup,
   type ChangeSetSeverity,
@@ -33,17 +34,32 @@ function commentLabel(thread: CommentThread): string {
   return thread.anchor?.text_snapshot || thread.body;
 }
 
+/** The quote alone would not tell two comments on one passage apart. */
+function deliveryLabel(thread: CommentThread): string {
+  return thread.anchor ? `${thread.anchor.text_snapshot} — ${thread.body}` : thread.body;
+}
+
+/** `ids` as targets, each labelled by its last entry in `threads`. */
+export function batchTargets(ids: string[], threads: CommentThread[]): BatchTarget[] {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  return ids.map((commentId) => {
+    const thread = byId.get(commentId);
+    return { commentId, label: thread ? deliveryLabel(thread) : "a comment" };
+  });
+}
+
 /** Which of an interrupted run's targeted comments had something delivered for them. A comment is
- * targeted if the run holds it, or if admission was interrupted before reaching it (`untouched`);
- * one skipped at admission is neither. */
+ * targeted if the run holds it, or if it is among the admission's `targets`, which include those
+ * admission was interrupted before reaching; one skipped at admission is neither. */
 export function batchDeliveryFor(
-  { runId, threads, replies, untouched = [] }:
-    { runId: string; threads: CommentThread[]; replies: PostedReply[]; untouched?: string[] },
+  { runId, threads, replies, targets = [] }:
+    { runId: string; threads: CommentThread[]; replies: PostedReply[]; targets?: BatchTarget[] },
 ): BatchDelivery {
   const targeted = new Set([
     ...threads.filter((thread) => thread.targeting_run_ids.includes(runId)).map((thread) => thread.id),
-    ...untouched,
+    ...targets.map((target) => target.commentId),
   ]);
+  const saved = new Map(targets.map((target) => [target.commentId, target.label]));
   const replied = new Set(replies.map((reply) => reply.threadId));
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const undelivered = [...targeted]
@@ -51,9 +67,8 @@ export function batchDeliveryFor(
       && !byId.get(id)?.linked_changes.some((change) => change.run_id === runId))
     .map((commentId) => {
       const thread = byId.get(commentId);
-      // The quote alone would not tell two comments on one passage apart.
-      const label = !thread ? "a comment"
-        : thread.anchor ? `${thread.anchor.text_snapshot} — ${thread.body}` : thread.body;
+      const label = thread && thread.withdrawn_at == null
+        ? deliveryLabel(thread) : saved.get(commentId) ?? "a comment";
       return { commentId, label };
     });
   return { delivered: targeted.size - undelivered.length, undelivered };

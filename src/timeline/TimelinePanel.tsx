@@ -34,7 +34,7 @@ import {
 } from "./agentActivity";
 import { AgentWorkingCard } from "./AgentWorkingCard";
 import { reviewTarget, type ReviewTarget } from "./landedWork";
-import { batchChangeSetCardFor, batchDeliveryFor } from "./batchChangeSetCard";
+import { batchChangeSetCardFor, batchDeliveryFor, batchTargets } from "./batchChangeSetCard";
 import { forgetBatchRun, loadBatchRuns, saveBatchRun, type SavedBatchRun } from "./batchRunStore";
 import { ChangeSetCard } from "./ChangeSetCard";
 import { ChatMessageCard } from "./ChatMessageCard";
@@ -237,11 +237,11 @@ function isInterrupted({ phase }: AgentWorkingCardData): boolean {
   return phase.phase === "stopped" || phase.phase === "failed" || phase.phase === "cancelled";
 }
 
-/** What `card`'s delivery is counted from: the tracked run, or else what the card was saved with.
- * `undefined` for a run that is no batch, and while admission is unsettled. */
+/** `card`'s batch context: what it was saved with, or else the tracked run's. `undefined` for a run
+ * that is no batch, and while admission is unsettled. */
 function batchContextOf(card: AgentWorkingCardData, tracked?: BatchRun): BatchRunContext | undefined {
-  if (!tracked) return card.batchRun;
-  return tracked.admitting ? undefined : { path: tracked.path, untouched: tracked.untouched };
+  if (card.batchRun || !tracked || tracked.admitting) return card.batchRun;
+  return { path: tracked.path, admission: tracked.admission, targets: tracked.targets };
 }
 
 function trackedBatchRun(saved: SavedBatchRun, threads: CommentThread[] = []): BatchRun {
@@ -1769,9 +1769,7 @@ export function TimelinePanel({
       unpersistedLineRunIds.current.delete(card.runId);
       if (card.batchDelivery) unpersistedDeliveryRunIds.current.delete(card.runId);
       // Saved with the card before its account is read, which the app may close during.
-      const batchRun = isInterrupted(card)
-        ? batchContextOf(card, batchRunsRef.current.get(card.runId))
-        : undefined;
+      const batchRun = batchContextOf(card, batchRunsRef.current.get(card.runId));
       void appendTranscriptEvent(root, { ...card, batchRun, batchDeliveryUnread: undefined }).catch(() => {});
     }
     // `root` changes remount this panel; the ref is therefore scoped to exactly one project open.
@@ -1886,7 +1884,7 @@ export function TimelinePanel({
         unpersistedDeliveryRunIds.current.add(runId);
         update({
           batchDelivery: batchDeliveryFor({
-            runId, threads: latest, replies: runCard.replies ?? [], untouched: batchRun.untouched,
+            runId, threads: latest, replies: runCard.replies ?? [], targets: batchRun.targets,
           }),
           batchDeliveryUnread: undefined,
         });
@@ -2493,7 +2491,10 @@ export function TimelinePanel({
           const batch = batchRunsRef.current.get(runId);
           if (batch) {
             batch.admitting = false;
-            batch.untouched = result.progress.untouched;
+            batch.admission = result.progress;
+            batch.targets = batchTargets(
+              [...result.progress.addressed, ...result.progress.untouched], [...targets, ...result.threads],
+            );
             saveBatchRun(runId, batch);
           }
           const acknowledged = withOutboundContext(admittedRun, submittedDocuments);

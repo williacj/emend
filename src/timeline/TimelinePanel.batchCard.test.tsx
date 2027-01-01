@@ -431,8 +431,10 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
   });
 
   it("keeps the skipped report, and counts a comment left out of a partial admission", async () => {
-    linked = [targeted("a", { linked_changes: [link("c1")] }), thread("b"), thread("c")];
-    await start(admitted({ addressed: ["a"], skipped: ["b"], untouched: ["c"], interrupted: "disk full" }));
+    linked = [targeted("a", { linked_changes: [link("c1")] }), thread("b")];
+    // `c` is deleted after admission: nothing reserves a comment the run never reached.
+    await start({ ...admitted({ addressed: ["a"], skipped: ["b"], untouched: ["c"], interrupted: "disk full" }),
+      threads: [...linked, thread("c")] });
 
     finish({ phase: "failed", message: "the CLI exited" });
 
@@ -451,9 +453,10 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
   });
 
   it("shows the same counts after the app is closed and reopened", async () => {
-    const first = await start();
+    const first = await start(admitted({ addressed: ids, skipped: ["d"] }));
     finish({ phase: "stopped", delivered: true }, [{ threadId: "b", defense: true }]);
     await waitFor(() => expect(accounting()).toBeTruthy());
+    expect(runCard().textContent).toContain("1 skipped");
     const written = () => invokeMock.mock.calls
       .filter(([command]) => command === "append_transcript_event").map(([, args]) => args.event);
     await waitFor(() => expect(written().some((event) => event.batchDelivery)).toBe(true));
@@ -469,6 +472,7 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
 
     await waitFor(() => expect(accounting()).toBe("Delivered: 2 comments · Not delivered: 1 comment"));
     expect(undelivered()).toEqual(["finding c"]);
+    expect(runCard().textContent).toContain("1 skipped");
     expect(document.querySelectorAll('[data-card-kind="agent-working"]')).toHaveLength(1);
   });
 
@@ -476,7 +480,10 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
     invokeMock.mockImplementation((command: string) => {
       if (command === "load_transcript") return Promise.resolve([]);
       if (command === "start_address_run")
-        return Promise.resolve(admitted({ addressed: ["a", "b"], untouched: ["d"] }));
+        return Promise.resolve({
+          ...admitted({ addressed: ["a", "b"], untouched: ["d"] }),
+          threads: [targeted("a"), targeted("b"), targeted("c"), thread("d")],
+        });
       if (command === "load_comment_threads") return read();
       return Promise.resolve(undefined);
     });
@@ -499,9 +506,10 @@ describe("timeline/TimelinePanel — what an interrupted Address all delivered f
 
     render(threePanel());
 
-    // `d` was left out of the partial admission, which only the saved run card can still say.
+    // `d` was left out of the partial admission and is gone since, which only the saved run card
+    // can still say.
     await waitFor(() => expect(accounting()).toBe("Delivered: 2 comments · Not delivered: 2 comments"));
-    expect(undelivered()).toEqual(["finding c", "a comment"]);
+    expect(undelivered()).toEqual(["finding c", "finding d"]);
     await waitFor(() => expect(written().some((event) => event.batchDelivery)).toBe(true));
   }
 
