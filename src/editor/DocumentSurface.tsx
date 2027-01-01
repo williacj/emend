@@ -56,6 +56,7 @@ import {
   restoreUnsavedChanges,
   unsavedAttribution,
   attributionFor,
+  forgetDecisions,
 } from "./trackedChanges";
 import type { UnsavedAttribution } from "./sessionPersistence";
 import {
@@ -140,6 +141,8 @@ export interface DocumentSurfaceHandle {
   view(): EditorView | null;
   /** Reconciles a controlled owner value without replacing the CM6 instance. */
   replaceContent(content: string): void;
+  /** Forgets decisions made over text the buffer has thrown away unsaved. */
+  discardDecisions(): void;
   projectComments(projection: DocumentSurfaceMountOptions["commentProjection"]): void;
   /** Rebinds the tracked-change join from pathless/unrecorded to a checkpointed document owner. */
   setParseDocument(document: DocRef | DocIdRef | null, generation: string | null): void;
@@ -434,6 +437,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
               changes: restored ? restoreUnsavedChanges(changes, restored) : changes,
               generation: policy.generation,
               decided: restored?.decided,
+              rejected: restored?.rejected,
             }),
           });
         })
@@ -697,6 +701,9 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
             reconcilingRef.current = false;
           }
           parseAndSeed(view, editorOffsetText(view.state), parsePolicy);
+        },
+        discardDecisions() {
+          viewRef.current?.dispatch({ effects: forgetDecisions.of() });
         },
         projectComments(projection) {
           const view = viewRef.current;

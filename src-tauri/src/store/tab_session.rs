@@ -93,6 +93,9 @@ pub struct UnsavedAttribution {
     pub changes: Vec<UnsavedChange>,
     /// The ids of the changes the buffer has accepted or rejected.
     pub decided: Vec<String>,
+    /// Those of `decided` that were rejected; the rest were accepted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<String>,
 }
 
 /// One open tab's restorable state.

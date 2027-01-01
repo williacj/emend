@@ -436,7 +436,7 @@ impl McpContext {
         let normalized = self.relative_to_root(&identity)?;
         let (pending_changes, comments) = match self.store.doc_id_for_path(&normalized)? {
             Some(id) => (
-                pending_changes_view(&self.store.fold_changes(id)?),
+                pending_changes_view(document.text(), &self.store.fold_changes(id)?),
                 comments_view(&self.store.fold_comments(id)?),
             ),
             None => (Vec::new(), Vec::new()),
@@ -745,6 +745,7 @@ impl McpContext {
                 group: group.clone(),
                 change_set: Some(change_set_id.clone()),
                 note: note.clone(),
+                outcome: None,
             });
             applied_response.push((
                 proposal_index,
@@ -777,6 +778,15 @@ impl McpContext {
             between();
         }
         atomic::write(&identity, new_text.as_bytes()).map_err(|e| ToolError::Io(e.to_string()))?;
+        // Best effort: the delivery is on disk, and a stale anchor only costs a change its identity.
+        if let Err(error) = self
+            .store
+            .carry_change_anchors(doc_id, &live, &new_text, &records)
+        {
+            if let Some(observer) = &self.outcome_observer {
+                observer.anchors_not_moved(error.value());
+            }
+        }
         // From here a save based on older bytes is refused rather than replacing this revision.
         hold.insert(new_rev.clone());
         // Released before the observers run: an announcement must not make a save wait.
@@ -1488,9 +1498,13 @@ impl AnchorView {
     }
 }
 
-fn pending_changes_view(fold: &changes::Fold) -> Vec<PendingChangeView> {
-    fold.changes
-        .values()
+/// The records still pending in `content`: the sidecar keeps decided ones too.
+fn pending_changes_view(content: &str, fold: &changes::Fold) -> Vec<PendingChangeView> {
+    let records: Vec<_> = fold.changes.values().collect();
+    let pending = changes::pending_ids(content, &records);
+    records
+        .into_iter()
+        .filter(|c| pending.contains(&c.id))
         .map(|c| PendingChangeView {
             id: c.id.clone(),
             kind: c.kind,
@@ -1710,6 +1724,7 @@ mod tests {
             group: None,
             change_set: Some("cs-1".to_string()),
             note: Some("added intro".to_string()),
+            outcome: None,
         }
     }
 
@@ -1881,7 +1896,8 @@ mod tests {
 
     #[test]
     fn get_document_state_folds_pending_changes_and_comments_from_the_sidecars() {
-        let (_dir, root) = project("draft.md", "The quick fox.\n");
+        // A change is pending only while the file holds its marker (TD-2).
+        let (_dir, root) = project("draft.md", "The quick fox.{++ Ran.++}\n");
         let store = SidecarStore::new(&root);
         let id = store.get_or_mint_for_path("draft.md").unwrap();
         store

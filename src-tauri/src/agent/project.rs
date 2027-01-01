@@ -202,6 +202,11 @@ impl DeliveryOutcomeObserver for RunDeliveryOutcomes {
         });
     }
 
+    fn anchors_not_moved(&self, error: ErrorValue) {
+        self.log
+            .record(ProjectEvent::ChangeRecordsWriteFailed(error));
+    }
+
     fn in_flight(&self) -> Option<Arc<RwLock<()>>> {
         Some(Arc::clone(&self.gate))
     }

@@ -3591,6 +3591,16 @@ test.describe("P2a-6 tabs, session restore, dirty-close guard", () => {
     // The dirty edit was never saved — the file on disk is still exactly what it started as.
     expect(project.readSaved(secondPath)).toBe("# Second doc\n");
 
+    // Session saves queue behind one another, and a reload drops any not yet sent: wait for the
+    // one the last tab switch made, which carries the whole edit.
+    await expect.poll(() => {
+      const session = JSON.parse(readFileSync(join(project.root, ".emend", "tab-session.json"), "utf8"));
+      return {
+        active: session.active_path,
+        unsaved: session.tabs.find((tab) => tab.path === secondPath)?.unsaved_content,
+      };
+    }).toEqual({ active: secondPath, unsaved: expect.stringContaining(unsavedAddition) });
+
     // "Closing the project and reopening it" — a full reload discards every in-memory React
     // state, so restoring the tab set here can only come from the persisted `store::tab_session`
     // snapshot on disk, never leftover app state.
@@ -3937,6 +3947,206 @@ test.describe("P2a-5 redline decorations + accept/reject triage", () => {
     expect(saveResponse.ok()).toBe(true);
     expect(project.readSaved()).toBe(expectedSaved);
   });
+
+  test("a save records which of two identical changes the author accepted, and an undo clears it (FR-AGENT-9)", async ({
+    page,
+  }) => {
+    // Narrower, the review stepper this test reads can move into the toolbar's overflow menu.
+    await page.setViewportSize({ width: 1600, height: 720 });
+    project = createFixtureProject("cat and cat\n");
+    const twice = [0, 8].map((offset) => ({ range: { offset, length: 3 }, replacement: "dog" }));
+    await proposeChanges(project.root, project.path, "cat and cat\n", twice, "twice");
+    const recordedOutcomes = () => {
+      const changes = join(project.root, ".emend", "changes");
+      const records = Object.values(JSON.parse(readFileSync(join(changes, readdirSync(changes)[0]), "utf8")));
+      return records.sort((a, b) => a.anchor.offset - b.anchor.offset).map((record) => record.outcome);
+    };
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDoc(page, project.root, project.path);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("1 of 2");
+    const editor = page.locator(".cm-content");
+    const save = async () => {
+      const saved = page.waitForResponse("**/save_document");
+      await page.keyboard.press(`${mod}+s`);
+      expect((await saved).ok()).toBe(true);
+    };
+
+    await editor.click();
+    await page.keyboard.press(`${mod}+Home`);
+    await page.keyboard.press(`${mod}+Enter`);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("1 of 1");
+    await save();
+    expect(recordedOutcomes()).toEqual(["accepted", null]);
+
+    await page.keyboard.press(`${mod}+z`);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("of 2");
+    await save();
+    expect(recordedOutcomes()).toEqual([null, null]);
+  });
+
+  /** Selects `length` characters from `from` characters into the first line, in Markdown view. */
+  const selectFromStart = async (page, from, length) => {
+    await page.keyboard.press(`${mod}+Home`);
+    for (let i = 0; i < from; i++) await page.keyboard.press("ArrowRight");
+    for (let i = 0; i < length; i++) await page.keyboard.press("Shift+ArrowRight");
+  };
+
+  /** Cuts the whole text, puts it back with `insert`, then retypes each change into new text. */
+  const cutInsertAndRetype = (insert) => async (page, editor) => {
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await editor.click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.press(`${mod}+x`);
+    await expect(editor).not.toContainText("red");
+    await insert(page);
+    await expect(editor).toContainText("{++red++}one {++blue++}two");
+    await selectFromStart(page, "{++red++}one {++".length, "blue".length);
+    await page.keyboard.type("green");
+    await selectFromStart(page, "{++".length, "red".length);
+    await page.keyboard.type("blue");
+  };
+
+  /** Opens another tab and back, and waits for the session to hold the unsaved `text`. */
+  async function checkpoint(page, text) {
+    writeFileSync(join(project.root, "other.md"), "Other.\n");
+    await openDoc(page, project.root, "other.md");
+    await page.getByRole("tab", { name: project.path, exact: false }).click();
+    const sessionPath = join(project.root, ".emend", "tab-session.json");
+    await expect.poll(() => {
+      const session = JSON.parse(readFileSync(sessionPath, "utf8"));
+      return session.tabs.find((tab) => tab.path === project.path)?.unsaved_content ?? null;
+    }).toBe(text);
+  }
+
+  /** Restarts with the retypes unsaved, so they come back from the session. */
+  const restart = async (page, text) => {
+    await checkpoint(page, text);
+    await page.reload();
+    return project.path;
+  };
+
+  /** Renames the file with the retypes unsaved, so the tab carries them to the new path. */
+  const rename = async (page) => {
+    renameSync(join(project.root, project.path), join(project.root, "renamed.md"));
+    await expect(page.getByRole("tab", { name: /renamed\.md/ })).toHaveAttribute("aria-selected", "true");
+    return "renamed.md";
+  };
+
+  /** A document with two recorded insertions, and what a journey needs to open, save and check it. */
+  async function twoInsertions(page) {
+      await page.setViewportSize({ width: 1600, height: 720 });
+      project = createFixtureProject("one two\n");
+      const insertions = [[0, "red"], [4, "blue"]].map(([offset, replacement]) => (
+        { range: { offset, length: 0 }, replacement }
+      ));
+      await proposeChanges(project.root, project.path, "one two\n", insertions, "two insertions");
+      const records = () => {
+        const changes = join(project.root, ".emend", "changes");
+        return Object.values(JSON.parse(readFileSync(join(changes, readdirSync(changes)[0]), "utf8")));
+      };
+      const [first, second] = records().sort((a, b) => a.anchor.offset - b.anchor.offset).map((record) => record.id);
+      // A restart brings the other tab back too, so only the visible editor is this document's.
+      const editor = page.locator(".cm-content:visible");
+      const review = page.getByRole("group", { name: "Review changes" });
+      const open = async (path = project.path) => {
+        await page.goto("/");
+        await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+        await openDoc(page, project.root, path);
+        await expect(review).toContainText("1 of 2");
+      };
+      const save = async () => {
+        const saved = page.waitForResponse("**/save_document");
+        await page.keyboard.press(`${mod}+s`);
+        expect((await saved).ok()).toBe(true);
+      };
+      const outcomes = () => Object.fromEntries(records().map((record) => [record.id, record.outcome]));
+      return { first, second, editor, review, open, save, outcomes };
+  }
+
+  /**
+   * Retypes two insertions with `retype`, saves, reopens, decides the first with `key` and saves.
+   * That change's record must hold `outcome`, and the other's none. `carry`, where given, moves the
+   * unsaved retypes before the save and returns the document's path.
+   */
+  const keepsOwnRecords = (retype, key, outcome, carry) => async ({ page }) => {
+    const { first, second, editor, review, open, save, outcomes } = await twoInsertions(page);
+    let path = project.path;
+
+    await open();
+    await retype(page, editor);
+    if (carry) {
+      path = await carry(page, "{++blue++}one {++green++}two\n");
+      await expect(editor.getByText("green", { exact: true })).toBeVisible();
+      await editor.focus();
+    }
+    await save();
+    expect(readFileSync(join(project.root, path), "utf8")).toBe("{++blue++}one {++green++}two\n");
+
+    await open(path);
+    await editor.click();
+    await page.keyboard.press(`${mod}+Home`);
+    await page.keyboard.press(`${mod}+${key}`);
+    await expect(review).toContainText("1 of 1");
+    await save();
+
+    expect(outcomes()).toEqual({ [first]: outcome, [second]: null });
+  };
+
+  test("a rejection not yet saved is still recorded as one after a restart (FR-AGENT-9)", async ({ page }) => {
+    const { first, second, editor, review, open, save, outcomes } = await twoInsertions(page);
+    await open();
+    await editor.click();
+    await page.keyboard.press(`${mod}+Home`);
+    await page.keyboard.press(`${mod}+Backspace`);
+    await expect(review).toContainText("1 of 1");
+    await restart(page, "one {++blue++}two\n");
+    await expect(review).toContainText("1 of 1");
+    await editor.focus();
+    await save();
+
+    expect(project.readSaved()).toBe("one {++blue++}two\n");
+    expect(outcomes()).toEqual({ [first]: "rejected", [second]: null });
+  });
+
+  const retypeIntoEachOther = async (page, editor) => {
+    await editor.getByText("blue", { exact: true }).dblclick();
+    await page.keyboard.type("green");
+    await editor.getByText("red", { exact: true }).dblclick();
+    await page.keyboard.type("blue");
+  };
+
+  test("changes retyped into each other's text keep their own records after a reopen (FR-AGENT-9)", keepsOwnRecords(
+    retypeIntoEachOther,
+    "Enter",
+    "accepted",
+  ));
+
+  test("changes retyped and not saved keep their own records across a restart (FR-AGENT-9)", keepsOwnRecords(
+    retypeIntoEachOther,
+    "Enter",
+    "accepted",
+    restart,
+  ));
+
+  test("changes retyped and not saved keep their own records when the file is renamed (FR-AGENT-9)", keepsOwnRecords(
+    retypeIntoEachOther,
+    "Backspace",
+    "rejected",
+    rename,
+  ));
+
+  test("changes cut and pasted back, then retyped, keep their own records when one is accepted (FR-AGENT-9)", keepsOwnRecords(
+    cutInsertAndRetype((page) => page.keyboard.press(`${mod}+v`)),
+    "Enter",
+    "accepted",
+  ));
+
+  test("changes cut and inserted again, then retyped, keep their own records when one is rejected (FR-AGENT-9)", keepsOwnRecords(
+    cutInsertAndRetype((page) => page.keyboard.insertText("{++red++}one {++blue++}two\n")),
+    "Backspace",
+    "rejected",
+  ));
 });
 
 test.describe("P2a-22 J8 zero-provider editor-only mode", () => {

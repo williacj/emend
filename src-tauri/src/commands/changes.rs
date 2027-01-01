@@ -21,17 +21,17 @@
 //! converted to UTF-16 units before it crosses the boundary. This command also joins
 //! the parse to the document's attribution records; it never serializes text.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use textops::critic::{parse, Markup, MarkupKind};
-use textops::{Anchor, Document, Revision, Utf16Offsets};
+use textops::{Revision, Utf16Offsets};
 use uuid::Uuid;
 
-use crate::store::changes::{now_millis, ChangeRecord};
-use crate::store::log::{ProjectEvent, ProjectLog};
+use crate::store::changes::{join_preferring, ChangeRecord};
+pub use crate::store::changes::{BufferChanges, ChangePosition};
 use crate::store::service::SidecarStore;
 
 use super::document::CommandError;
@@ -311,7 +311,8 @@ fn identities(
     if markups.is_empty() {
         return Vec::new();
     }
-    let joined = join(content, markups, records);
+    let held: Vec<&ChangeRecord> = records.iter().collect();
+    let joined = join_preferring(content, markups, &held, |record| record.decided().is_none());
     let generation = Revision::of(content);
     // No document named means nothing to scope the synthetic *to* beyond the content itself —
     // an empty segment, never an invented document name.
@@ -341,144 +342,6 @@ fn identities(
         .collect()
 }
 
-/// Where one of the editor's changes sits in its buffer: the UTF-16 span, in the buffer's
-/// LF-joined text, of the marker's first inner segment. The inner span, because text typed against
-/// the outside of a marker leaves it exact.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ChangePosition {
-    pub id: String,
-    pub from: usize,
-    pub to: usize,
-}
-
-/// What the editor knows about the changes in the buffer it is saving. It follows every change
-/// through every edit, which the saved text alone cannot: a marker typed by hand can read exactly
-/// like one that was decided.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct BufferChanges {
-    /// The changes still pending in the buffer.
-    #[serde(default)]
-    pub live: Vec<ChangePosition>,
-    /// The changes the buffer has accepted or rejected.
-    #[serde(default)]
-    pub decided: Vec<String>,
-}
-
-/// After a save of `content` that wrote `revision`, moves each live change's record to where its
-/// marker now is, so [`join`] still finds it after a reopen (J1: "change remains attributed"). A
-/// decided change's record is left naming no text, so a marker typed later never takes it; undoing
-/// the decision brings the change back to `live` and re-anchors it.
-///
-/// A failure is logged, never returned: the document's bytes have already landed.
-pub fn keep_change_records(
-    root: &str,
-    path: &str,
-    content: &str,
-    revision: &str,
-    changes: &BufferChanges,
-    log: &ProjectLog,
-) {
-    let root_path = Path::new(root);
-    let Ok(confined) = confine(root_path, path) else {
-        return;
-    };
-    let Ok(saved) = std::fs::read_to_string(&confined) else {
-        return;
-    };
-    // A later write (an agent's delivery) is not the text these positions describe.
-    if Revision::of(&saved).as_str() != revision {
-        return;
-    }
-    let Ok(key) = identity_relative(root_path, &confined) else {
-        return;
-    };
-    let store = SidecarStore::new(root);
-    let Ok(Some(doc_id)) = store.doc_id_for_path(&key) else {
-        return;
-    };
-    let records: Vec<ChangeRecord> = match store.fold_changes(doc_id) {
-        Ok(fold) => fold.changes.into_values().collect(),
-        Err(error) => {
-            log.record(ProjectEvent::ChangeRecordsReadFailed(error.value()));
-            return;
-        }
-    };
-    let moved = moved_records(&records, content, &saved, changes);
-    if let Err(error) = store.append_change_records(doc_id, &moved) {
-        log.record(ProjectEvent::ChangeRecordsWriteFailed(error.value()));
-    }
-}
-
-/// The records [`keep_change_records`] has to rewrite.
-fn moved_records(
-    records: &[ChangeRecord],
-    content: &str,
-    saved: &str,
-    changes: &BufferChanges,
-) -> Vec<ChangeRecord> {
-    // The editor measured its positions with every line joined by LF.
-    let buffer = content.replace("\r\n", "\n");
-    let inner: Vec<Range<usize>> = parse(&buffer)
-        .iter()
-        .map(|markup| segments(&markup.kind).swap_remove(0))
-        .collect();
-    let convert = Utf16Offsets::new(
-        &buffer,
-        inner
-            .iter()
-            .flat_map(|span| [span.start, span.end])
-            .collect(),
-    );
-    let ordinal_at: HashMap<(usize, usize), usize> = inner
-        .iter()
-        .enumerate()
-        .map(|(ordinal, span)| ((convert.at(span.start), convert.at(span.end)), ordinal))
-        .collect();
-    let saved_markups = parse(saved);
-
-    let by_id: HashMap<&str, &ChangeRecord> = records
-        .iter()
-        .map(|record| (record.id.as_str(), record))
-        .collect();
-    let document = Document::new(saved.to_string());
-    let now = now_millis();
-    let rewrite = |record: &ChangeRecord, anchor: Anchor| ChangeRecord {
-        anchor,
-        updated_at: now,
-        ..record.clone()
-    };
-    let mut moved = Vec::new();
-    // Ordinals only correspond while both texts hold the same markers.
-    if inner.len() == saved_markups.len() {
-        for position in &changes.live {
-            let (Some(record), Some(&ordinal)) = (
-                by_id.get(position.id.as_str()),
-                ordinal_at.get(&(position.from, position.to)),
-            ) else {
-                continue;
-            };
-            let span = &saved_markups[ordinal].full;
-            if record.anchor.offset != span.start
-                || record.anchor.text_snapshot != saved[span.clone()]
-            {
-                let anchor = Anchor::new(&document, span.start, span.len());
-                moved.push(rewrite(record, anchor));
-            }
-        }
-    }
-    for id in &changes.decided {
-        let Some(record) = by_id.get(id.as_str()) else {
-            continue;
-        };
-        if !record.anchor.text_snapshot.is_empty()
-            && !changes.live.iter().any(|position| position.id == *id)
-        {
-            moved.push(rewrite(record, Anchor::new(&document, 0, 0)));
-        }
-    }
-    moved
-}
-
 /// `doc`'s TD-4 record set, through the existing `docs.json` → `fold_changes` path.
 ///
 /// Every failure degrades to *no records* rather than failing the parse: an unconfinable path, a
@@ -505,101 +368,6 @@ fn records_for(doc: &DocRef) -> Vec<ChangeRecord> {
         return Vec::new();
     };
     fold.changes.into_values().collect()
-}
-
-/// Join `markups` to `records` marker-by-marker, returning the record index each marker matched
-/// (`None` = unmatched, therefore unrecorded). Two conservative stages, and only two (TD-16
-/// ruling 3):
-///
-/// 1. **Exact** — the record's anchor offset *and* its captured snapshot both name this marker.
-///    The undrifted case: free, and total for a document nobody has edited since delivery.
-/// 2. **Unique snapshot** — the record's snapshot occurs exactly once in the live text, and that
-///    occurrence is exactly a marker's span (D17's exact-hit stage). This is what survives the
-///    user typing elsewhere in the document.
-///
-/// Anything else is left unmatched. The join never fuzzy-guesses and never resolves a contest:
-/// two records naming one marker, or one snapshot occurring twice, leaves the marker unrecorded.
-/// That refusal removes ambiguous candidate selection as a mis-join mechanism. It does not make an
-/// absolute claim across coordinate spaces: CRLF disk anchors currently fail to join against CM6's
-/// LF-only reopen text and deliberately degrade to unrecorded until #447 reconciles those spaces.
-// @anchor:change-record-exact-match-stage
-fn join(content: &str, markups: &[Markup], records: &[ChangeRecord]) -> Vec<Option<usize>> {
-    let mut matched: Vec<Option<usize>> = vec![None; markups.len()];
-    let mut consumed = vec![false; records.len()];
-
-    // Stage 1: exact. Records indexed by anchor offset so this stays linear in the common case.
-    let mut by_offset: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (index, record) in records.iter().enumerate() {
-        by_offset
-            .entry(record.anchor.offset)
-            .or_default()
-            .push(index);
-    }
-    for (i, markup) in markups.iter().enumerate() {
-        let text = &content[markup.full.clone()];
-        let mut hits = by_offset
-            .get(&markup.full.start)
-            .into_iter()
-            .flatten()
-            .filter(|&&index| records[index].anchor.text_snapshot == text);
-        let (Some(&index), None) = (hits.next(), hits.next()) else {
-            continue;
-        };
-        matched[i] = Some(index);
-        consumed[index] = true;
-    }
-
-    // Stage 2: unique snapshot. Claims are collected before any is honored, so a marker two
-    // records both resolve to is dropped rather than awarded to whichever was seen first.
-    let marker_at: HashMap<usize, usize> = markups
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.full.start, i))
-        .collect();
-    let mut claims: Vec<Claim> = vec![Claim::Free; markups.len()];
-    for (index, record) in records.iter().enumerate() {
-        if consumed[index] {
-            continue;
-        }
-        let snapshot = record.anchor.text_snapshot.as_str();
-        if snapshot.is_empty() {
-            continue;
-        }
-        let mut occurrences = content.match_indices(snapshot);
-        let (Some((at, _)), None) = (occurrences.next(), occurrences.next()) else {
-            continue;
-        };
-        // The single occurrence must *be* a marker, span for span — a snapshot that merely sits
-        // inside one, or straddles it, names no change.
-        let Some(&i) = marker_at.get(&at) else {
-            continue;
-        };
-        if markups[i].full.end != at + snapshot.len() || matched[i].is_some() {
-            continue;
-        }
-        claims[i] = match claims[i] {
-            Claim::Free => Claim::One(index),
-            _ => Claim::Contested,
-        };
-    }
-    // Only a settled single claim is honored — writing every element back here would erase the
-    // matches stage 1 already made.
-    for (i, claim) in claims.into_iter().enumerate() {
-        if let Claim::One(index) = claim {
-            matched[i] = Some(index);
-        }
-    }
-
-    matched
-}
-
-/// How many unconsumed records resolved to one marker in the join's second stage. `Contested` is
-/// terminal — a marker two records both name stays unrecorded, never awarded to either.
-#[derive(Clone, Copy)]
-enum Claim {
-    Free,
-    One(usize),
-    Contested,
 }
 
 /// The inner text-segment byte ranges of a change kind (one for ins/del, two for sub).
@@ -730,6 +498,7 @@ mod join_tests {
             group: None,
             change_set: Some("cs-1".to_string()),
             note: None,
+            outcome: None,
         }
     }
 

@@ -2170,7 +2170,13 @@ export const TabbedEditor = forwardRef<TabbedEditorHandle, TabbedEditorProps>(fu
     try {
       // This buffer has never passed through the ordinary document-open line-ending policy. CJ's
       // #1379 ruling therefore keeps its bytes exactly as authored during adoption, including CRLF.
-      const receipt = await landAdoption(root, adoptionId, content);
+      const changes = editorHandles.current.get(path)?.getBufferChanges(content);
+      const receipt = await landAdoption(
+        root,
+        adoptionId,
+        content,
+        ...(changes ? [changes] as const : []),
+      );
       landedRevision = receipt.revision;
       destination = receipt.destination;
       landedPersistencePending = receipt.pending;

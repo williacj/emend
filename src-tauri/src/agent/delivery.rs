@@ -152,6 +152,9 @@ pub trait DeliveryOutcomeObserver: Send + Sync {
     /// A landed delivery could not be linked to the comment it answers.
     fn link_failed(&self, _run_id: &str, _error: crate::store::log::ErrorValue) {}
 
+    /// A landed delivery could not move the earlier changes' records with their markers.
+    fn anchors_not_moved(&self, _error: crate::store::log::ErrorValue) {}
+
     /// A lock a delivery call holds shared from before it writes until it has recorded what it
     /// wrote, so that the end of a run can wait for calls still in flight.
     fn in_flight(&self) -> Option<Arc<RwLock<()>>> {

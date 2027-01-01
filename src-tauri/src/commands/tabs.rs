@@ -996,6 +996,7 @@ mod tests {
                 note: Some("why".into()),
             }],
             decided: vec!["chg-2".into()],
+            rejected: vec!["chg-2".into()],
         });
 
         save_tab_session_on(

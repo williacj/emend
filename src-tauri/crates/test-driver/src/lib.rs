@@ -19,8 +19,8 @@ use emend_lib::agent::run_queue::{NoopEmitter, RunQueue, RunQueueState, RunReque
 use emend_lib::agent::session::{AgentSession, SessionError};
 use emend_lib::agent::state::McpContext;
 use emend_lib::commands::adoption::{
-    cancel_adoption_on, commit_adoption_on, land_adoption_on, mint_untitled_doc_id_on,
-    prepare_adoption_on, reconcile_adoptions_on, AdoptionCoordinator,
+    cancel_adoption_on, commit_adoption_on, land_adoption_keeping_records_on,
+    mint_untitled_doc_id_on, prepare_adoption_on, reconcile_adoptions_on, AdoptionCoordinator,
 };
 use emend_lib::commands::agent::{
     create_document_direct_observing, propose_changes_direct_observing, spawn_claude_run,
@@ -217,6 +217,7 @@ struct LandAdoptionArgs {
     root: String,
     adoption_id: String,
     content: String,
+    changes: Option<BufferChanges>,
 }
 
 #[derive(Deserialize)]
@@ -2261,7 +2262,14 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
             )
         }),
         "/land_adoption" => run(body, |a: LandAdoptionArgs| {
-            land_adoption_on(adoptions, session, a.root, a.adoption_id, a.content)
+            land_adoption_keeping_records_on(
+                adoptions,
+                session,
+                a.root,
+                a.adoption_id,
+                a.content,
+                a.changes,
+            )
         }),
         "/commit_adoption" => run(body, |a: CommitAdoptionArgs| {
             commit_adoption_on(adoptions, a.root, a.adoption_id, a.landed_revision)

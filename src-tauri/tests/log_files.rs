@@ -9,8 +9,6 @@ use emend_lib::agent::project::{OpenProjectRunObserver, ProjectObservers, Shared
 use emend_lib::agent::run_queue::{NoopEmitter, RunPhase, RunQueue, RunRequest};
 use emend_lib::agent::session::AgentSession;
 use emend_lib::commands::agent::claude_invocation;
-#[cfg(unix)]
-use emend_lib::commands::changes::BufferChanges;
 use emend_lib::commands::diagnostics::{
     report_render_failure_logging, RenderFailureDiagnosticInput, RenderFailurePhase,
 };
@@ -416,7 +414,7 @@ fn change_records_a_save_cannot_read_or_keep_are_recorded() {
     use std::os::unix::fs::PermissionsExt;
 
     let data = TempDir::new().unwrap();
-    let root = workdir("log-change-records");
+    let root = workdir("log-change-record-failures");
     let content = "# Draft\n";
     std::fs::write(root.join("secret-name.md"), content).unwrap();
     let log = AppLog::open(data.path());
@@ -442,37 +440,31 @@ fn change_records_a_save_cannot_read_or_keep_are_recorded() {
     let delivered = std::fs::read_to_string(root.join("secret-name.md")).unwrap();
     let store = SidecarStore::new(&root);
     let doc_id = store.doc_id_for_path("secret-name.md").unwrap().unwrap();
-    let id = store
-        .fold_changes(doc_id)
-        .unwrap()
-        .changes
-        .into_keys()
-        .next()
-        .unwrap();
     let folder = root.join(".emend/changes");
-    // Deciding the change makes the save rewrite its record.
-    let save = || {
+    let save = |content: &str| {
         save_document_keeping_records_on(
             &session,
             root.to_str().unwrap().to_string(),
             "secret-name.md".into(),
-            delivered.clone(),
+            content.to_string(),
             false,
             None,
-            Some(BufferChanges {
-                live: Vec::new(),
-                decided: vec![id.clone()],
-            }),
+            None,
         )
         .unwrap();
     };
+    // Text typed above the marker makes the save rewrite its record.
+    let moved = format!("Typed above.\n{delivered}");
 
     let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+    // A first save stores the record's `outcome`, which TD-1 amendment #92 (4) does not let a save
+    // skip. What the next one cannot rewrite is then only the anchor, which never fails a save.
+    save(&delivered);
     mode(0o500).unwrap();
-    save();
+    save(&moved);
     mode(0o700).unwrap();
     std::fs::write(folder.join(format!("{doc_id}.json")), "not records").unwrap();
-    save();
+    save(&delivered);
     log.flush(WAIT);
 
     let written = named(data.path(), "change_records.write_failed");
