@@ -25,7 +25,7 @@ use emend_lib::gitops::automatic_history::{
 use emend_lib::gitops::main_checkout::{
     Abandonment, Checkpoint, CommitIdentity, Deferral, MainCheckout, Step,
 };
-use notify::event::{EventKind, ModifyKind, RenameMode};
+use notify::event::{EventKind, ModifyKind, RemoveKind, RenameMode};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const SECOND: Duration = Duration::from_secs(1);
@@ -275,6 +275,28 @@ fn a_commit_is_made_one_minute_after_the_last_change() {
 
     assert_eq!(repo.commits(), 2);
     assert_eq!(repo.committed("a.md"), "third\n");
+}
+
+#[test]
+fn removing_a_folder_whose_name_ends_in_tmp_commits_its_documents_deletion() {
+    let repo = Repo::new();
+    let worker = Worker::start(repo.path());
+    worker.change(&repo, "notes.tmp/b.md", "draft\n");
+    worker.pass(MINUTE);
+    assert_eq!(repo.committed("notes.tmp/b.md"), "draft\n");
+    let commits = repo.commits();
+
+    let folder = repo.path().join("notes.tmp");
+    let mut scope = HistoryScope::new(repo.path());
+    fs::remove_dir_all(&folder).unwrap();
+    let removed = notify::Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(folder);
+    if scope.is_change(&removed) {
+        worker.history.handle().changed();
+    }
+    worker.pass(MINUTE);
+
+    assert_eq!(repo.commits(), commits + 1);
+    assert!(!repo.tracked().contains(&"notes.tmp/b.md".to_string()));
 }
 
 #[test]

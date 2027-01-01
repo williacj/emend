@@ -379,8 +379,7 @@ impl HistoryScope {
     }
 
     fn path_changed(&mut self, relative: &str, kind: EventKind, path: &Path) -> bool {
-        // An atomic write's temporary file; the rename onto its target is the change.
-        if relative.is_empty() || relative.to_ascii_lowercase().ends_with(".tmp") {
+        if relative.is_empty() {
             return false;
         }
         match path.symlink_metadata() {
@@ -462,6 +461,7 @@ fn is_entered(relative: &str) -> bool {
 
 /// Whether a checkpoint records a file of this name.
 fn is_recorded(relative: &str) -> bool {
+    // An atomic write's temporary file; the rename onto its target is the change.
     if relative.to_ascii_lowercase().ends_with(".tmp") {
         return false;
     }
@@ -637,6 +637,15 @@ mod tests {
 
         write(root, "arrived/e.md");
         assert!(is_change(&mut scope, "arrived", ARRIVED));
+
+        // A folder's name does not make the documents in it temporary files.
+        write(root, "notes.tmp/f.md");
+        assert!(is_change(&mut scope, "notes.tmp", ARRIVED));
+        fs::rename(root.join("notes.tmp"), root.join("kept.TMP")).unwrap();
+        assert!(is_change(&mut scope, "notes.tmp", RENAMED));
+        assert!(is_change(&mut scope, "kept.TMP", RENAMED));
+        fs::remove_dir_all(root.join("kept.TMP")).unwrap();
+        assert!(is_change(&mut scope, "kept.TMP", removed));
     }
 
     /// inotify watches a new folder only after reporting it, so a file written in between says
