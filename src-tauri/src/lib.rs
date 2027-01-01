@@ -202,6 +202,7 @@ pub fn run() {
             commands::tabs::save_tab_session,
             commands::tabs::prove_tab_session,
             commands::tabs::end_tab_session,
+            commands::tabs::supersede_session_draft,
             commands::tabs::load_tab_session,
             commands::tabs::set_open_tabs,
         ])

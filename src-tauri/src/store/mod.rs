@@ -15,6 +15,7 @@ pub mod recent_projects;
 pub mod schema;
 pub mod service;
 pub mod settings;
+pub mod superseded_drafts;
 pub mod tab_session;
 pub mod transcript;
 pub mod watch;

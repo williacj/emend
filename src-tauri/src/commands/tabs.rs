@@ -13,6 +13,7 @@ use tauri::{AppHandle, State};
 use crate::agent::project::SharedOpenProject;
 use crate::store::comments::LinkedChangeDecision;
 use crate::store::project_identity;
+use crate::store::superseded_drafts;
 use crate::store::tab_session::{
     Session, TabSnapshot, UnsavedAttribution, UnsavedDecision, UNSAVED_CONTENT_CAP_BYTES,
 };
@@ -263,6 +264,75 @@ pub(crate) fn lease_path(app_local_data_dir: &Path, canonical_root: &Path) -> Pa
         .join(LEASE_FILE_NAME)
 }
 
+/// This project's superseded-draft records, beside its writer lease.
+fn superseded_path(app_local_data_dir: &Path, canonical_root: &Path) -> PathBuf {
+    project_identity::project_dir(app_local_data_dir, LEASE_DIR_NAME, canonical_root)
+        .join("superseded-drafts.json")
+}
+
+/// Records that a save of `written` supersedes the draft the session file holds for `path`, for a
+/// caller that could not replace that draft first. A session holding no draft needs no record. It
+/// takes no writer attachment, because a lost lane is one reason the session write fails.
+pub fn supersede_session_draft_on(
+    coordinator: &TabSessionCoordinator,
+    root: String,
+    path: String,
+    written: String,
+) -> Result<(), CommandError> {
+    let canonical = canonical_project_root(&root)?;
+    let (session, write_id) = crate::store::tab_session::load_with_write_id(&canonical)?;
+    let holds_draft = session
+        .tabs
+        .iter()
+        .any(|tab| tab.path == path && tab.unsaved_content.is_some());
+    if holds_draft {
+        superseded_drafts::record(
+            &superseded_path(&coordinator.app_local_data_dir, &canonical),
+            write_id.as_deref(),
+            &path,
+            &written,
+        )?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn supersede_session_draft(
+    coordinator: State<'_, TabSessionCoordinator>,
+    root: String,
+    path: String,
+    written: String,
+) -> Result<(), CommandError> {
+    supersede_session_draft_on(&coordinator, root, path, written)
+}
+
+/// Turns each project tab whose draft a save superseded into a tab restored from its file. The
+/// snapshot's revision still names the durable session, so the next save replaces it.
+fn drop_superseded_drafts(
+    coordinator: &TabSessionCoordinator,
+    canonical_root: &Path,
+    mut snapshot: TabSessionSnapshotPayload,
+) -> Result<TabSessionSnapshotPayload, CommandError> {
+    let records = superseded_path(&coordinator.app_local_data_dir, canonical_root);
+    let (_, write_id) = crate::store::tab_session::load_with_write_id(canonical_root)?;
+    for tab in &mut snapshot.session.tabs {
+        if tab.recovered_from.is_some() || tab.unsaved_content.is_none() {
+            continue;
+        }
+        let on_disk = confine(canonical_root, &tab.path)
+            .ok()
+            .and_then(|file| fs::read_to_string(file).ok());
+        if on_disk.is_some_and(|on_disk| {
+            superseded_drafts::is_superseded(&records, write_id.as_deref(), &tab.path, &on_disk)
+        }) {
+            tab.unsaved_content = None;
+            tab.unsaved_decisions = Vec::new();
+            tab.unsaved_attribution = None;
+        }
+    }
+    Ok(snapshot)
+}
+
 fn acquire_writer_lease(
     app_local_data_dir: &Path,
     canonical_root: &Path,
@@ -344,10 +414,11 @@ pub fn begin_tab_session_on(
                 .expect("the writer remains present while its coordinator lock is held")
                 .attachment_id = attachment_id;
         }
-        return Ok(snapshot);
+        return drop_superseded_drafts(coordinator, &canonical, snapshot);
     }
     let lease = acquire_writer_lease(&coordinator.app_local_data_dir, &canonical)?;
     let snapshot = load_snapshot(&canonical, &attachment_id)?;
+    let snapshot = drop_superseded_drafts(coordinator, &canonical, snapshot)?;
     writers.insert(
         canonical,
         ActiveWriter {
@@ -715,6 +786,165 @@ mod tests {
             }],
             active_path: Some(path.into()),
         }
+    }
+
+    /// A project whose session holds the draft `old draft` for `a.md`, ready for a save whose
+    /// session write fails.
+    struct DraftedProject {
+        project: TempDir,
+        _app_data: TempDir,
+        coordinator: TabSessionCoordinator,
+    }
+
+    impl DraftedProject {
+        fn new() -> DraftedProject {
+            let project = TempDir::new().unwrap();
+            let app_data = TempDir::new().unwrap();
+            let coordinator = TabSessionCoordinator::new(app_data.path().to_path_buf());
+            let drafted = DraftedProject {
+                project,
+                _app_data: app_data,
+                coordinator,
+            };
+            drafted.records(Some("old draft"));
+            drafted
+        }
+
+        fn begin(&self) -> TabSessionSnapshotPayload {
+            begin_tab_session_on(
+                &self.coordinator,
+                root_of(&self.project),
+                "writer".into(),
+                TEST_ATTACHMENT.into(),
+            )
+            .unwrap()
+        }
+
+        fn records(&self, draft: Option<&str>) {
+            let revision = self.begin().revision;
+            // The revision of the durable session, which `begin` reports even where it restores
+            // a tab from its file instead.
+            save_tab_session_on(
+                &self.coordinator,
+                root_of(&self.project),
+                "writer".into(),
+                TEST_ATTACHMENT.into(),
+                revision,
+                one_tab("a.md", draft.map(str::to_string), None),
+                SessionSavePolicy::Background,
+            )
+            .unwrap();
+        }
+
+        fn supersede(&self, written: &str) {
+            supersede_session_draft_on(
+                &self.coordinator,
+                root_of(&self.project),
+                "a.md".into(),
+                written.into(),
+            )
+            .unwrap();
+        }
+
+        fn file_holds(&self, content: &str) {
+            fs::write(self.project.path().join("a.md"), content).unwrap();
+        }
+
+        fn restored(&self) -> Option<String> {
+            self.begin().session.tabs[0].unsaved_content.clone()
+        }
+    }
+
+    #[test]
+    fn a_restart_restores_the_file_over_a_draft_a_save_superseded() {
+        let drafted = DraftedProject::new();
+        drafted.supersede("first save\n");
+        drafted.supersede("second save\n");
+
+        // Either save may be the last one that reached the file, with either line ending.
+        for on_disk in ["first save\n", "first save\r\n", "second save\n"] {
+            drafted.file_holds(on_disk);
+            assert_eq!(drafted.restored(), None, "{on_disk:?}");
+        }
+    }
+
+    #[test]
+    fn a_restart_keeps_the_draft_when_the_file_is_not_what_a_save_wrote() {
+        let drafted = DraftedProject::new();
+        drafted.file_holds("first save\n");
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+
+        drafted.supersede("first save\n");
+        drafted.file_holds("another program's text\n");
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+        fs::remove_file(drafted.project.path().join("a.md")).unwrap();
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+    }
+
+    #[test]
+    fn a_draft_recorded_after_a_superseding_save_is_restored() {
+        let drafted = DraftedProject::new();
+        drafted.supersede("saved\n");
+        drafted.file_holds("saved\n");
+        drafted.records(Some("saved\nand typed since\n"));
+        assert_eq!(
+            drafted.restored().as_deref(),
+            Some("saved\nand typed since\n")
+        );
+    }
+
+    #[test]
+    fn a_draft_recorded_again_after_a_superseding_save_is_restored() {
+        let drafted = DraftedProject::new();
+        drafted.supersede("saved\n");
+        drafted.file_holds("saved\n");
+
+        // The same text as the superseded draft, typed again after the save.
+        drafted.records(Some("old draft"));
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+    }
+
+    #[test]
+    fn a_fresh_draft_survives_the_file_returning_to_an_earlier_save() {
+        let drafted = DraftedProject::new();
+        drafted.supersede("first save\n");
+        drafted.supersede("second save\n");
+        drafted.file_holds("second save\n");
+        drafted.records(Some("old draft"));
+
+        drafted.file_holds("first save\n");
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+    }
+
+    #[test]
+    fn a_record_left_behind_suppresses_no_draft_committed_after_the_save() {
+        let drafted = DraftedProject::new();
+        drafted.supersede("first save\n");
+        drafted.supersede("second save\n");
+        drafted.file_holds("second save\n");
+        let records = superseded_path(
+            &drafted.coordinator.app_local_data_dir,
+            &fs::canonicalize(drafted.project.path()).unwrap(),
+        );
+        let record = fs::read(&records).unwrap();
+
+        drafted.records(Some("old draft"));
+        // The record as it stands where nothing could remove it.
+        fs::write(&records, record).unwrap();
+
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+        drafted.file_holds("first save\n");
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
+    }
+
+    #[test]
+    fn a_save_over_a_session_holding_no_draft_records_nothing() {
+        let drafted = DraftedProject::new();
+        drafted.records(None);
+        drafted.supersede("saved\n");
+        drafted.records(Some("old draft"));
+        drafted.file_holds("saved\n");
+        assert_eq!(drafted.restored().as_deref(), Some("old draft"));
     }
 
     #[test]
