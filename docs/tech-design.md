@@ -717,6 +717,7 @@ These events replace no message:
 | `checkpoint.recovery_failed` | project | error | error value | could not recover an interrupted checkpoint (`agent/project.rs`) |
 | `checkpoint.links_refused` | project | warning | error value | hard links refused, or a Git lock not linked (`gitops/main_checkout/locks.rs`, `gitops/main_checkout.rs`) |
 | `checkpoint.folder_skipped` | project | warning | error value | skipped an unreadable folder (`gitops/main_checkout/scope.rs`) |
+| `checkpoint.failed` | project | error | error value | could not save automatic history (`gitops/automatic_history.rs`) |
 | `ignore_probe.removal_failed` | project | warning | error value | could not remove its ignore-rule probe (`store/gitignore.rs`) |
 | `recent_list.read_failed` | app | warning | error value | could not read the recent list (`commands/project.rs`) |
 | `recent_list.write_failed` | app | warning | error value | could not add the project to the recent list (`store/recent_projects.rs`) |

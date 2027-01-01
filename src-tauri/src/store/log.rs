@@ -260,6 +260,8 @@ pub enum ProjectEvent {
     CheckpointRecoveryFailed(ErrorValue),
     CheckpointLinksRefused(ErrorValue),
     CheckpointFolderSkipped(ErrorValue),
+    /// An automatic checkpoint, or the ignore-rule restore before it, ended in an error.
+    CheckpointFailed(ErrorValue),
     IgnoreProbeRemovalFailed(ErrorValue),
     ChangeRecordsReadFailed(ErrorValue),
     ChangeRecordsWriteFailed(ErrorValue),
@@ -440,6 +442,7 @@ impl ProjectEvent {
             ProjectEvent::CheckpointFolderSkipped(error) => {
                 ("checkpoint.folder_skipped", Warning, of_error(error))
             }
+            ProjectEvent::CheckpointFailed(error) => ("checkpoint.failed", Error, of_error(error)),
             ProjectEvent::IgnoreProbeRemovalFailed(error) => {
                 ("ignore_probe.removal_failed", Warning, of_error(error))
             }
@@ -1071,6 +1074,7 @@ mod tests {
             ProjectEvent::CheckpointRecoveryFailed(error),
             ProjectEvent::CheckpointLinksRefused(error),
             ProjectEvent::CheckpointFolderSkipped(error),
+            ProjectEvent::CheckpointFailed(error),
             ProjectEvent::IgnoreProbeRemovalFailed(error),
             ProjectEvent::ChangeRecordsReadFailed(error),
             ProjectEvent::ChangeRecordsWriteFailed(error),
@@ -1146,6 +1150,7 @@ mod tests {
                 "checkpoint.recovery_failed error error",
                 "checkpoint.links_refused warning error",
                 "checkpoint.folder_skipped warning error",
+                "checkpoint.failed error error",
                 "ignore_probe.removal_failed warning error",
                 "change_records.read_failed warning error",
                 "change_records.write_failed warning error",

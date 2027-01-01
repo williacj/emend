@@ -11,6 +11,7 @@
 //! place. The direct open seam remains for startup/test-driver construction. Closing still shares
 //! the run queue's idle lock, so its D21 server/watchdog boundary cannot end mid-turn.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
@@ -341,14 +342,57 @@ pub fn close_project_on(session: &SharedOpenProject, queue: &RunQueue) -> Result
         return Ok(());
     }
 
+    let mut previous = None;
     queue
         .run_if_idle(|| {
-            let previous = lock(session).take();
-            drop(previous);
+            previous = lock(session).take();
             Ok::<_, CommandError>(ProjectTransition::Closed(()))
         })
         .ok_or_else(run_active)??;
+    // Outside both locks: the drop waits for the closing checkpoint (TD-8).
+    drop(previous);
     Ok(())
+}
+
+/// Whether an exit request has already started the open project's closing checkpoint.
+#[derive(Default)]
+pub struct ClosingHistory(AtomicBool);
+
+/// Runs the open project's closing checkpoint (TD-8) before the app ends, which drops nothing.
+/// Returns whether the exit must be held back. The first such request gets `exit` called once the
+/// checkpoint is over, from a thread of its own, so the UI thread never waits.
+pub fn close_history_before_exit_on(
+    session: &SharedOpenProject,
+    closing: &ClosingHistory,
+    exit: impl FnOnce() + Send + 'static,
+) -> bool {
+    let spawn = |close| {
+        std::thread::spawn(close);
+    };
+    close_history_before_exit_spawning(session, closing, spawn, exit)
+}
+
+/// [`close_history_before_exit_on`], where a test decides when the waiting thread runs.
+#[doc(hidden)]
+pub fn close_history_before_exit_spawning(
+    session: &SharedOpenProject,
+    closing: &ClosingHistory,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>),
+    exit: impl FnOnce() + Send + 'static,
+) -> bool {
+    let Some(history) = lock(session).as_ref().map(OpenProject::history) else {
+        return false;
+    };
+    if closing.0.swap(true, Ordering::SeqCst) {
+        return history.is_close_waiting();
+    }
+    // Before the waiting thread runs, so that a request made meanwhile is held too.
+    history.begin_close();
+    spawn(Box::new(move || {
+        history.close();
+        exit();
+    }));
+    true
 }
 
 /// TD-18's extractor-free first-load/explicit-refresh seam. Both UI triggers call this same
@@ -375,7 +419,9 @@ pub fn project_path_is_enumerable_on(path: &str) -> bool {
 
 /// Opens `root` as *the* project: binds its TD-1 MCP server, stands up its D21 watchdog over the
 /// one protected set they share, and replaces whatever project was open before while idle (M7).
-#[tauri::command]
+///
+/// Off the UI thread, as replacing a project waits for its closing checkpoint (§3.2c).
+#[tauri::command(async)]
 pub fn open_project(
     app: AppHandle,
     session: State<SharedOpenProject>,
@@ -413,7 +459,9 @@ pub async fn route_project_open(
 
 /// Closes the open project: the bound MCP server is unbound (accept loop stopped, socket closed) and
 /// its per-session bearer token stops being honored before this returns (FR-X-2).
-#[tauri::command]
+///
+/// Off the UI thread, as the close waits for the closing checkpoint (§3.2c).
+#[tauri::command(async)]
 pub fn close_project(
     session: State<SharedOpenProject>,
     queue: State<RunQueue>,

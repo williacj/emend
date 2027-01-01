@@ -303,7 +303,7 @@ pub fn restore_ignore_rule(root: &Path) -> io::Result<()> {
     restore_ignore_rule_logging(root, &ProjectLog::default())
 }
 
-fn restore_ignore_rule_logging(root: &Path, log: &ProjectLog) -> io::Result<()> {
+pub(crate) fn restore_ignore_rule_logging(root: &Path, log: &ProjectLog) -> io::Result<()> {
     gitignore::ensure_pattern(
         &emend_dir(root),
         GITIGNORE_PATTERN,

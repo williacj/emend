@@ -230,11 +230,16 @@ pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Writes the journal under its temporary name, for [`publish_journal`] to make it the journal.
+pub(super) fn stage_journal(checkout: &Checkout, journal: &Journal) -> io::Result<()> {
+    let temporary = checkout.journal_temporary(&journal.nonce);
+    write_synced(&temporary, &serde_json::to_vec(journal)?)
+}
+
 /// Creates the journal, refusing to replace one that exists. A hard link is the no-replace rename
 /// both platforms offer.
-pub(super) fn create_journal(checkout: &Checkout, journal: &Journal) -> io::Result<()> {
-    let temporary = checkout.journal_temporary(&journal.nonce);
-    write_synced(&temporary, &serde_json::to_vec(journal)?)?;
+pub(super) fn publish_journal(checkout: &Checkout, nonce: &str) -> io::Result<()> {
+    let temporary = checkout.journal_temporary(nonce);
     fs::hard_link(&temporary, checkout.journal())?;
     fs::remove_file(temporary)
 }
