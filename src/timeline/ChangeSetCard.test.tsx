@@ -4,7 +4,7 @@
 // ABOUTME: correct decision set — plus that this card claims no *document-level* triage shortcuts
 // ABOUTME: (P2a-5 owns those); its only key handling is Escape dismissing an open overflow menu.
 // ABOUTME: Also covers P2b-3b's grouped-by-comment batch variant (J4) of the same card.
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeSetCard } from "./ChangeSetCard";
 import {
@@ -552,49 +552,74 @@ describe("timeline/ChangeSetCard grouped by comment (J4 batch, P2b-3b)", () => {
     expect(screen.getByLabelText("Added text").textContent).toBe("ESV");
   });
 
-  it("a change whose commentId names no declared group is never swept by Accept all/Reject all — but is still reachable via Review 1-by-1", () => {
-    const onDecide = vi.fn();
-    const orphan: ChangeSetChange = {
-      id: "4",
-      kind: "insertion",
-      section: "§4 Closing",
-      commentIds: ["t-unknown"],
-      newText: "Amen.",
-    };
-    render(<ChangeSetCard card={batchCard([...COMMENT_CHANGES, orphan])} onDecide={onDecide} />);
+  const unlinked: ChangeSetChange = {
+    id: "4",
+    kind: "insertion",
+    section: "§4 Closing",
+    commentIds: [],
+    newText: "Amen.",
+  };
+  const withUnlinked = () => batchCard([...COMMENT_CHANGES, unlinked]);
+  const unlinkedGroup = () =>
+    screen.getByText("Not linked to a comment (1)").closest("details") as HTMLElement;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
+  it("lists changes linked to no comment under their own heading, after the comments' groups and before the defenses (#302)", () => {
+    const { container } = render(<ChangeSetCard card={withUnlinked()} />);
 
-    // Only the changes actually listed under a `▸` group are swept — the orphaned change 4 is
-    // left pending, matching that it was never rendered under any group to sweep from.
-    expect(onDecide).toHaveBeenCalledTimes(1);
-    expect(onDecide).toHaveBeenCalledWith(["1", "2", "3"], "accept");
-
-    // It's still reachable: Review 1-by-1 walks every pending change regardless of grouping.
-    fireEvent.click(screen.getByRole("button", { name: "Review 1-by-1" }));
-    expect(screen.getByLabelText("Added text").textContent).toBe("Amen.");
+    const group = unlinkedGroup();
+    expect(group.className).toBe("change-set-card__comment-group");
+    expect(within(group).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(within(group).getByRole("button", { name: "Reject" })).toBeTruthy();
+    const order = [...container.querySelectorAll(".change-set-card__comment-group summary, .change-set-card__defense")]
+      .map((element) => element.textContent?.trim());
+    expect(order.slice(-2)).toEqual(["Not linked to a comment (1)", '⚑ defended: "daily" wording']);
+    expect(screen.getByText("ADDRESSED 3 COMMENTS · Agent")).toBeTruthy();
+    expect(screen.getByText("4 changes · 5 replies · 1 defense")).toBeTruthy();
   });
 
-  it("a type-filtered bulk op (P2b-2) honors the same ungrouped-change exclusion as Accept all", () => {
-    // The type filter narrows the *sweep* set, not `pending` — so the orphaned insertion stays out
-    // of every bulk op, not merely the untyped ones. A bulk op the user can't see acting on a
-    // change must not decide it (P2b-3b's rule, applied to P2b-2's entry points).
-    const onDecide = vi.fn();
-    const orphan: ChangeSetChange = {
-      id: "4",
-      kind: "insertion",
-      section: "§4 Closing",
-      commentIds: ["t-unknown"],
-      newText: "Amen.",
-    };
-    render(<ChangeSetCard card={batchCard([...COMMENT_CHANGES, orphan])} onDecide={onDecide} />);
+  it("shows no unlinked heading where every change is linked to a comment (#302)", () => {
+    render(<ChangeSetCard card={batchCard()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept all insertions" }));
+    expect(screen.queryByText(/Not linked to a comment/)).toBeNull();
+  });
 
-    // Change 2 is the only insertion listed under a declared group; the orphan (also an insertion)
-    // is excluded.
-    expect(onDecide).toHaveBeenCalledTimes(1);
-    expect(onDecide).toHaveBeenCalledWith(["2"], "accept");
+  it("the unlinked group's Accept and Reject decide only its changes (#302)", () => {
+    for (const [button, decision] of [["Accept", "accept"], ["Reject", "reject"]]) {
+      const onDecide = vi.fn();
+      const view = render(<ChangeSetCard card={withUnlinked()} onDecide={onDecide} />);
+
+      fireEvent.click(within(unlinkedGroup()).getByRole("button", { name: button }));
+
+      expect(onDecide.mock.calls).toEqual([[["4"], decision]]);
+      expect(screen.queryByText(/Not linked to a comment/)).toBeNull();
+      expect(screen.getByText("Eph 4:22 quote (2)")).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("the card's sweeps include the changes linked to no comment (#302)", () => {
+    const sweeps: [string, string[], string][] = [
+      ["Accept all", ["1", "2", "3", "4"], "accept"],
+      ["Reject all", ["1", "2", "3", "4"], "reject"],
+      ["Accept all insertions", ["2", "4"], "accept"],
+    ];
+    for (const [button, ids, decision] of sweeps) {
+      const onDecide = vi.fn();
+      const view = render(<ChangeSetCard card={withUnlinked()} onDecide={onDecide} />);
+
+      fireEvent.click(screen.getByRole("button", { name: button }));
+
+      expect(onDecide.mock.calls).toEqual([[ids, decision]]);
+      view.unmount();
+    }
+  });
+
+  it("Review 1-by-1 reaches a change linked to no comment (#302)", () => {
+    render(<ChangeSetCard card={batchCard([unlinked])} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Review 1-by-1" }));
+
+    expect(screen.getByLabelText("Added text").textContent).toBe("Amen.");
   });
 
   it("the header/counts line stays fixed at the delivery total after a group is decided — unlike a section-grouped card's pending-tracking counts", () => {

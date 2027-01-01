@@ -677,9 +677,13 @@ impl RunObserver for OpenProjectRunObserver {
                     for doc in watchdog.watched_paths() {
                         match watchdog.on_write(&doc) {
                             Ok(WriteOutcome::Converted {
-                                change_ids, notice, ..
+                                change_ids,
+                                mut notice,
+                                ..
                             }) => {
                                 converted.extend(change_ids);
+                                // The run's delivery whether or not it links to a comment.
+                                notice.run_id = Some(run_id.to_string());
                                 hold.insert(notice.revision.clone());
                                 notices.push(notice);
                             }
@@ -687,16 +691,8 @@ impl RunObserver for OpenProjectRunObserver {
                             Err(error) => watchdog.record_uninspected(&doc, &error),
                         }
                     }
-                    match watchdog.link_run_delivery(run_id, &converted) {
-                        // Names the run on what answers its comment, as a tool delivery does.
-                        Ok(linked) => {
-                            for notice in &mut notices {
-                                if notice.changes.iter().any(|c| linked.contains(&c.change_id)) {
-                                    notice.run_id = Some(run_id.to_string());
-                                }
-                            }
-                        }
-                        Err(error) => delivery_outcomes.link_failed(run_id, error.value()),
+                    if let Err(error) = watchdog.link_run_delivery(run_id, &converted) {
+                        delivery_outcomes.link_failed(run_id, error.value());
                     }
                     watchdog.end_run(run_id);
                 }
@@ -1399,6 +1395,68 @@ mod tests {
                 .collect();
         assert!(!converted.is_empty());
         assert_eq!(linked, converted);
+    }
+
+    /// #302: a converted write of a run given several comments answers none of them by name, and
+    /// is still that run's delivery, so the app puts it on the run's one revision card.
+    #[test]
+    fn a_converted_raw_write_of_a_run_given_two_comments_names_the_run_and_links_neither() {
+        use crate::agent::delivery::DeliveryNotice;
+        struct Notices(Mutex<Vec<DeliveryNotice>>);
+        impl DeliveryObserver for Notices {
+            fn delivered(&self, notice: &DeliveryNotice) {
+                self.0.lock().unwrap().push(notice.clone());
+            }
+        }
+        let root = tempfile::TempDir::new().unwrap();
+        let project_root = root.path().to_str().unwrap().to_string();
+        let doc = root.path().join(DRAFT);
+        std::fs::write(&doc, "The original notes.\n").unwrap();
+        for body in ["Reword this.", "Shorten this."] {
+            let threads = crate::commands::comments::create_comment(
+                project_root.clone(),
+                DRAFT.into(),
+                "cj".into(),
+                body.into(),
+                None,
+                1,
+            )
+            .unwrap();
+            let thread = threads.iter().find(|thread| thread.body == body).unwrap();
+            crate::commands::comments::address_with_ai(
+                project_root.clone(),
+                DRAFT.into(),
+                thread.id.clone(),
+                "cj".into(),
+                2,
+                "run-raw".into(),
+                None,
+            )
+            .unwrap();
+        }
+        let notices = Arc::new(Notices(Mutex::new(Vec::new())));
+        let mut project = project_without_a_native_watch_on_root(root.path());
+        project.delivery = Some(notices.clone());
+        project.watchdog_mut().open_tab(DRAFT);
+        let session = Arc::new(Mutex::new(Some(project)));
+        let observer = OpenProjectRunObserver::new(Arc::clone(&session));
+
+        observer.begin_run("run-raw", &request(root.path()));
+        observer.observe("run-raw", &write_event(DRAFT));
+        std::fs::write(&doc, "Rewritten notes.\n").unwrap();
+        observer.end_run("run-raw");
+
+        let notices = notices.0.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(!notices[0].changes.is_empty());
+        assert_eq!(notices[0].run_id.as_deref(), Some("run-raw"));
+        let store = crate::store::service::SidecarStore::new(root.path());
+        let doc_id = store.doc_id_for_path(DRAFT).unwrap().unwrap();
+        let threads = store.fold_comments(doc_id).unwrap().threads;
+        assert_eq!(threads.len(), 2);
+        assert!(threads
+            .values()
+            .all(|thread| thread.linked_changes.is_empty()));
     }
 
     fn request(root: &Path) -> RunRequest {

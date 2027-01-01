@@ -739,19 +739,18 @@ impl SidecarStore {
     /// Links a run's delivered tracked changes to the comments they answer (FR-CMT-2, TD-1
     /// amended #301). Each change comes with the comment ids its edit named. One that names none
     /// belongs to the run's only comment; where the run has several it stays unlinked, because
-    /// choosing would be a guess. Returns the ids of the changes that were linked.
+    /// choosing would be a guess.
     pub fn link_run_delivery(
         &self,
         run_id: &str,
         delivered: &[(String, Vec<String>)],
-    ) -> Result<Vec<String>, SidecarError> {
+    ) -> Result<(), SidecarError> {
         if delivered.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let transaction = self.comment_transaction();
         let given = self.comments_given_to_run(run_id)?;
         let mut events: BTreeMap<Uuid, Vec<CommentEvent>> = BTreeMap::new();
-        let mut linked = BTreeSet::new();
         for comment in &given {
             let change_ids: Vec<String> = delivered
                 .iter()
@@ -763,7 +762,6 @@ impl SidecarStore {
             if change_ids.is_empty() {
                 continue;
             }
-            linked.extend(change_ids.iter().cloned());
             events
                 .entry(comment.doc_id)
                 .or_default()
@@ -783,7 +781,7 @@ impl SidecarStore {
                 &events,
             )?;
         }
-        Ok(linked.into_iter().collect())
+        Ok(())
     }
 
     /// Clears the pending mark of every thread a normally completed run still holds (FR-CMT-2).

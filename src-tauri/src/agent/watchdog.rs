@@ -693,12 +693,7 @@ impl Watchdog {
 
     /// Links converted writes to the comment `run` was asked to address (FR-CMT-2). A converted
     /// write names no comment, so only a run with one comment links it (TD-1 amended #301).
-    /// Returns the ids linked.
-    pub fn link_run_delivery(
-        &self,
-        run: &str,
-        change_ids: &[String],
-    ) -> Result<Vec<String>, WatchdogError> {
+    pub fn link_run_delivery(&self, run: &str, change_ids: &[String]) -> Result<(), WatchdogError> {
         let delivered: Vec<(String, Vec<String>)> = change_ids
             .iter()
             .map(|id| (id.clone(), Vec::new()))

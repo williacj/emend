@@ -130,6 +130,20 @@ describe("timeline/TimelinePanel — an address run's one revision card (J4 Batc
     expect(new Set(persistedBatchCards().map((card) => card.id))).toEqual(new Set(["batch-address-run-1"]));
   });
 
+  it("puts a delivery that links to no comment on the run's one card, under its own heading", async () => {
+    const view = render(panel());
+    runBatch();
+    await admittedRun();
+
+    // `c9` is what the backend delivers for a direct write it converted: it names the run alone.
+    view.rerender(panel([delivery("cs-1", "c1"), delivery("cs-2", "c9")]));
+
+    await waitFor(() => expect(screen.getByText("Not linked to a comment (1)")).toBeTruthy());
+    expect(changeSetCards()).toHaveLength(1);
+    expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy();
+    expect(screen.getByText(/2 changes · 0 replies · 0 defenses/)).toBeTruthy();
+  });
+
   it("folds in a delivery that arrives before the run's admission is answered", async () => {
     let answer!: (value: unknown) => void;
     backend(new Promise((resolve) => { answer = resolve; }));

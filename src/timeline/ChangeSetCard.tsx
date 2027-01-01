@@ -196,8 +196,7 @@ interface ChangeSetCommentPending {
  * decided or not) distinguishes a group that started empty from one merely fully decided (see
  * `ChangeSetCommentPending.everHadChanges`); only the latter gets dropped, matching `sectionsOf`
  * dropping an emptied-out section. A change that answers two comments is listed under both. One
- * whose `commentIds` name no declared group is omitted rather than silently inventing a group for
- * it. */
+ * whose `commentIds` name no declared group belongs to `unlinkedOf`'s group instead. */
 function commentGroupsOf(
   groups: ChangeSetCommentGroup[],
   total: ChangeSetChange[],
@@ -212,6 +211,52 @@ function commentGroupsOf(
       everHadChanges: total.some((change) => change.commentIds?.includes(group.commentId)),
     }))
     .filter((group) => group.changes.length > 0 || !group.everHadChanges);
+}
+
+/** The changes no comment's group holds, listed under a heading of their own (ux-design.md J4,
+ * "Changes linked to no comment"). */
+function unlinkedOf(groups: ChangeSetCommentGroup[], changes: ChangeSetChange[]): ChangeSetChange[] {
+  return changes.filter((change) => !groups.some((group) => change.commentIds?.includes(group.commentId)));
+}
+
+/** One `▸` group of a grouped-by-comment card: a comment's, or the changes linked to none. */
+function CommentGroup({
+  commentId,
+  severity,
+  label,
+  changes,
+  disabled,
+  onDecide,
+}: {
+  commentId?: string;
+  severity?: ChangeSetSeverity;
+  label: string;
+  changes: ChangeSetChange[];
+  disabled: boolean;
+  onDecide: (ids: string[], decision: ChangeSetDecision) => void;
+}) {
+  const ids = changes.map((change) => change.id);
+  return (
+    <li>
+      <details className="change-set-card__comment-group" data-comment-id={commentId}>
+        <summary>
+          {severity && <SeverityChip severity={severity} />} {label} ({changes.length})
+        </summary>
+        {/* A group with nothing to decide (a reply and no change) names the comment with no
+            Accept/Reject controls at all, rather than a pair that would only ever no-op. */}
+        {changes.length > 0 && (
+          <div className="change-set-card__comment-group-actions">
+            <button type="button" onClick={() => onDecide(ids, "accept")} disabled={disabled}>
+              Accept
+            </button>
+            <button type="button" onClick={() => onDecide(ids, "reject")} disabled={disabled}>
+              Reject
+            </button>
+          </div>
+        )}
+      </details>
+    </li>
+  );
 }
 
 export function ChangeSetCard({
@@ -320,6 +365,7 @@ export function ChangeSetCard({
   const groupedByComment = card.commentGroups !== undefined;
   const sections = sectionsOf(pending);
   const commentGroups = card.commentGroups ? commentGroupsOf(card.commentGroups, card.changes, pending) : [];
+  const unlinked = card.commentGroups ? unlinkedOf(card.commentGroups, pending) : [];
   // J4's "ADDRESSED N COMMENTS" total (header) and the "N changes · N replies · N defenses" line
   // are both fixed at delivery time — every comment/change/reply/defense this batch produced,
   // whether or not its group has since been decided — unlike the pending group list below, which
@@ -330,13 +376,7 @@ export function ChangeSetCard({
   const addressedCount = new Set(
     [...(card.commentGroups ?? []), ...(card.defenses ?? [])].map((entry) => entry.commentId),
   ).size;
-  // On a grouped card, only changes visibly listed under a `▸` group are swept by Accept
-  // all/Reject all — a change no declared group holds is never rendered under one, so it must not
-  // be silently decided by a sweep the user can't see acting on it either. It still surfaces (and
-  // can be decided) via `Review 1-by-1`, which walks every pending change regardless of grouping.
-  const sweepIds = groupedByComment
-    ? [...new Set(commentGroups.flatMap((group) => group.changes.map((change) => change.id)))]
-    : pending.map((change) => change.id);
+  const pendingIds = pending.map((change) => change.id);
 
   const decide = (ids: string[], decision: ChangeSetDecision): string[] => {
     // Fail closed (UXR-Q4): never route a decision whose ids belong to a parse the live field no
@@ -354,11 +394,9 @@ export function ChangeSetCard({
   };
 
   /** "Accept/reject all insertions/deletions" (P2b-2, J1-Q1), scoped to this change set: narrows
-   * the same `sweepIds` set Accept all/Reject all act on to `filter`'s kind and decides it in the
+   * the same `pending` set Accept all/Reject all act on to `filter`'s kind and decides it in the
    * one `decide` call above — the same single-call, no-partial-state contract `decide` already
-   * gives accept-all/per-section (FR-AGENT-6). Narrowing `sweepIds` rather than `pending` is what
-   * keeps a grouped-by-comment card's ungrouped change (P2b-3b) out of *every* sweep, not just the
-   * untyped ones — a bulk op the user can't see acting on a change must not decide it.
+   * gives accept-all/per-section (FR-AGENT-6).
    *
    * The result is deliberately a *strict subset* of a live group when a type filter matches only one
    * side of it — group atomicity (P4b) is the live-editor caller's concern once `onDecide`'s ids
@@ -390,7 +428,7 @@ export function ChangeSetCard({
    * subtracted by the reversal event above. This component receives only the resulting count.
    */
   const typeFilterIds = (filter: TypeFilter) =>
-    pending.filter((change) => change.kind === filter && sweepIds.includes(change.id)).map((change) => change.id);
+    pending.filter((change) => change.kind === filter).map((change) => change.id);
 
   const decideByType = (filter: TypeFilter, decision: ChangeSetDecision) => {
     decide(typeFilterIds(filter), decision);
@@ -398,10 +436,9 @@ export function ChangeSetCard({
 
   const enterReview = () => {
     if (mismatch) return;
-    const ids = pending.map((change) => change.id);
-    if (ids.length === 0) return;
-    setReview(startChangeSetReview(ids));
-    onFocusChange?.(ids[0]);
+    if (pendingIds.length === 0) return;
+    setReview(startChangeSetReview(pendingIds));
+    onFocusChange?.(pendingIds[0]);
   };
 
   const exitReview = () => setReview(null);
@@ -494,10 +531,10 @@ export function ChangeSetCard({
           <button type="button" onClick={enterReview} disabled={mismatch || pending.length === 0}>
             Review 1-by-1
           </button>
-          <button type="button" onClick={() => decide(sweepIds, "accept")} disabled={mismatch || sweepIds.length === 0}>
+          <button type="button" onClick={() => decide(pendingIds, "accept")} disabled={mismatch || pending.length === 0}>
             Accept all
           </button>
-          <button type="button" onClick={() => decide(sweepIds, "reject")} disabled={mismatch || sweepIds.length === 0}>
+          <button type="button" onClick={() => decide(pendingIds, "reject")} disabled={mismatch || pending.length === 0}>
             Reject all
           </button>
           <details
@@ -558,35 +595,19 @@ export function ChangeSetCard({
       {groupedByComment ? (
         <ul className="change-set-card__comment-groups">
           {commentGroups.map((group) => (
-            <li key={group.commentId}>
-              <details className="change-set-card__comment-group" data-comment-id={group.commentId}>
-                <summary>
-                  {group.severity && <SeverityChip severity={group.severity} />} {group.label} (
-                  {group.changes.length})
-                </summary>
-                {/* A group with nothing to decide (a reply and no change) names the comment with no
-                    Accept/Reject controls at all, rather than a pair that would only ever no-op. */}
-                {group.changes.length > 0 && (
-                  <div className="change-set-card__comment-group-actions">
-                    <button
-                      type="button"
-                      onClick={() => decide(group.changes.map((change) => change.id), "accept")}
-                      disabled={mismatch}
-                    >
-                      Accept
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => decide(group.changes.map((change) => change.id), "reject")}
-                      disabled={mismatch}
-                    >
-                      Reject
-                    </button>
-                  </div>
-                )}
-              </details>
-            </li>
+            <CommentGroup
+              key={group.commentId}
+              commentId={group.commentId}
+              severity={group.severity}
+              label={group.label}
+              changes={group.changes}
+              disabled={mismatch}
+              onDecide={decide}
+            />
           ))}
+          {unlinked.length > 0 && (
+            <CommentGroup label="Not linked to a comment" changes={unlinked} disabled={mismatch} onDecide={decide} />
+          )}
         </ul>
       ) : (
         <ul className="change-set-card__sections">
