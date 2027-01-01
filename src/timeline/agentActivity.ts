@@ -50,13 +50,22 @@ export interface RunStatus {
   elapsedSecs: number;
   /** What a stopped or failed run left in the project; absent when that is nothing. */
   landed?: LandedWork[];
+  /** The replies and defenses an ended run posted; absent when it posted none. */
+  replies?: PostedReply[];
+}
+
+/** Mirrors Rust `agent::run_queue::PostedReply`. */
+export interface PostedReply {
+  threadId: string;
+  /** A reply-only defense (FR-CMT-4). */
+  defense: boolean;
 }
 
 /** Mirrors Rust `agent::delivery::LandedWork` — one thing a run is known to have left behind. */
 export type LandedWork =
   | { kind: "changes"; doc: string; changeSetId: string; count: number }
   | { kind: "comment"; doc: string; threadId: string }
-  | { kind: "reply"; doc: string | null; threadId: string }
+  | { kind: "reply"; doc: string | null; threadId: string; defense?: boolean }
   | { kind: "document"; path: string }
   | { kind: "file"; path: string };
 
@@ -244,6 +253,8 @@ export async function startAddressRun(
   guidance: string | null,
   context: TurnContext,
   includeHeldThreadIds: string[] = [],
+  /** The id the run must take, for a caller that tracks the run before admission answers. */
+  runId?: string,
 ): Promise<StartAddressRunResult> {
   const result = await callBackend<StartAddressRunResult>("start_address_run", {
     root,
@@ -259,6 +270,7 @@ export async function startAddressRun(
     batch,
     guidance,
     includeHeldThreadIds,
+    ...(runId !== undefined && { runId }),
   });
   if (result.run) wakeActivityPolls();
   return result;

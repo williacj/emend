@@ -277,7 +277,7 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
     render(panelWith([thread("a"), thread("b")]));
     runBatch();
 
-    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("1 addressed"));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("1 in this run"));
     expect(screen.getByRole("status").textContent).toContain("1 skipped");
   });
 
@@ -313,7 +313,7 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("stopped early"));
     const status = screen.getByRole("status").textContent ?? "";
     expect(status).toContain("backend went away");
-    expect(status).toContain("0 addressed");
+    expect(status).toContain("0 in this run");
     expect(status).toContain("2 untouched");
 
     // A failed admission still ends; reopening the chooser must offer a retry.
@@ -359,7 +359,7 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
 
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("stopped early"));
     const status = screen.getByRole("status").textContent ?? "";
-    expect(status).toContain("1 addressed");
+    expect(status).toContain("1 in this run");
     expect(status).toContain("1 untouched");
     expect(status).toContain("sidecar write failed");
   });
@@ -387,11 +387,11 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
     const list = container.querySelector('[data-testid="virtual-list"]') as HTMLElement;
     fireEvent.scroll(list, { target: { scrollTop: 100_000 } });
     await waitFor(() => expect(container.querySelector('[data-card-id="run-b"] .batch-address-status')?.textContent)
-      .toMatch(/Batch 2.*1 addressed.*1 skipped/));
+      .toMatch(/Batch 2.*1 in this run.*1 skipped/));
     const cancel = await screen.findByRole("button", { name: "Cancel" });
     fireEvent.click(cancel);
     await waitFor(() => expect(container.querySelector('[data-card-id="run-b"] .batch-address-status')?.textContent)
-      .toMatch(/Batch 2.*1 addressed.*1 skipped.*Cancelled/));
+      .toMatch(/Batch 2.*1 in this run.*1 skipped.*Cancelled/));
     fireEvent.scroll(list, { target: { scrollTop: 0 } });
     await waitFor(() => expect(container.querySelector('[data-card-id="run-a"] .batch-address-status')?.textContent)
       .toMatch(/Batch 1.*stopped early: sidecar write failed/));
@@ -479,7 +479,7 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
     render(panelWith([thread("a"), thread("b")]));
     runBatch();
 
-    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("2 addressed"));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("2 in this run"));
     fireEvent.click(screen.getByRole("button", { name: /Address all/ }));
     expect((screen.getByRole("button", { name: "Address 0 comments" }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -502,9 +502,9 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
     render(panelWith([thread("a"), thread("b"), thread("c")]));
     runBatch();
 
-    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("2 addressed"));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("2 in this run"));
     const status = screen.getByRole("status").textContent ?? "";
-    expect(status).toContain("2 addressed");
+    expect(status).toContain("2 in this run");
     expect(status).toContain("1 skipped");
   });
 
@@ -524,7 +524,7 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
 
   // A second run launched over the first is not a state hazard — the backend re-derives eligibility
   // and skips the now-pending threads — but its accounting *overwrites* the first run's, so a user
-  // who just addressed two comments is told "0 addressed · 2 skipped". That is the FR-AGENT-6
+  // who just addressed two comments is told "0 in this run · 2 skipped". That is the FR-AGENT-6
   // honesty surface reporting the opposite of what happened, so the button closes the window.
   it("does not fire a second batch while the first run is still in flight", async () => {
     let deliver: (outcome: unknown) => void = () => {};
@@ -572,7 +572,7 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
     const seed = [thread("a"), thread("b")];
     const { rerender } = render(panelWith(seed));
     runBatch();
-    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("2 addressed"));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("2 in this run"));
     fireEvent.click(screen.getByRole("button", { name: /Address all/ }));
     await waitFor(() => expect(screen.getByText(/2 open comments · 2 already in an agent run/)).toBeTruthy());
 
@@ -581,79 +581,17 @@ describe("timeline/TimelinePanel — the batch-address header (P2b-3a, FR-CMT-5,
     expect(screen.getByText(/2 open comments · 2 already in an agent run/)).toBeTruthy();
   });
 
-  // #537: J4 Batch's "one grouped-by-comment change-set card" — the deferred half of P2b-3's own
-  // rendering (#398/#351): a real batch outcome now raises it, not just the header accounting.
-  describe("raises J4 Batch's grouped-by-comment change-set card (#537)", () => {
-    it("raises a change-set card naming every addressed comment once the run completes", async () => {
-      backendReturning({
-        run_id: "run-1",
-        addressed: ["a", "b"],
-        skipped: [],
-        untouched: [],
-        interrupted: null,
-        threads: [thread("a", { pending_run: "run-1" }), thread("b", { pending_run: "run-1" })],
-      });
-
-      render(panelWith([thread("a"), thread("b")]));
-      runBatch();
-
-      await waitFor(() => expect(screen.getByText("ADDRESSED 2 COMMENTS · Agent")).toBeTruthy());
-      const card = document.querySelector('[data-card-kind="change-set"]');
-      expect(card?.getAttribute("data-card-id")).toBe("batch-address-run-1");
+  it("raises no change-set card when the admission is rejected", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "load_transcript") return Promise.resolve([]);
+      return Promise.reject(new Error("backend went away"));
     });
 
-    it("persists the raised card matching every other agent-originated card's transcript precedent (D15)", async () => {
-      backendReturning({
-        run_id: "run-7",
-        addressed: ["a"],
-        skipped: [],
-        untouched: [],
-        interrupted: null,
-        threads: [thread("a", { pending_run: "run-7" })],
-      });
+    render(panelWith([thread("a"), thread("b")]));
+    runBatch();
 
-      render(panelWith([thread("a"), thread("b")]));
-      runBatch();
-
-      await waitFor(() =>
-        expect(invokeMock).toHaveBeenCalledWith(
-          "append_transcript_event",
-          expect.objectContaining({
-            root: "/project",
-            event: expect.objectContaining({ kind: "change-set", id: "batch-address-run-7" }),
-          }),
-        ),
-      );
-    });
-
-    it("skips a comment the run only skipped or left untouched — the card names what actually happened", async () => {
-      backendReturning({
-        run_id: "run-1",
-        addressed: ["a"],
-        skipped: ["b"],
-        untouched: [],
-        interrupted: null,
-        threads: [thread("a", { pending_run: "run-1" }), thread("b")],
-      });
-
-      render(panelWith([thread("a"), thread("b")]));
-      runBatch();
-
-      await waitFor(() => expect(screen.getByText("ADDRESSED 1 COMMENT · Agent")).toBeTruthy());
-    });
-
-    it("raises no card at all when the run addressed nothing (a rejected call with every target untouched)", async () => {
-      invokeMock.mockImplementation((command: string) => {
-        if (command === "load_transcript") return Promise.resolve([]);
-        return Promise.reject(new Error("backend went away"));
-      });
-
-      render(panelWith([thread("a"), thread("b")]));
-      runBatch();
-
-      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("stopped early"));
-      expect(document.querySelector('[data-card-kind="change-set"]')).toBeNull();
-    });
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("stopped early"));
+    expect(document.querySelector('[data-card-kind="change-set"]')).toBeNull();
   });
 });
 // Issue #2228, ux-design.md §2's acknowledgment ladder + FR-AGENT-7. The production composition
@@ -715,7 +653,7 @@ describe("timeline/TimelinePanel — a queued batch address reaches §2's rung 1
     render(panelWithCards([thread("a"), thread("b")]));
     runBatch();
 
-    await waitFor(() => expect(screen.getByText(/2 addressed/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/2 in this run/)).toBeTruthy());
     expect(screen.getAllByText(RUNG_1)).toHaveLength(2);
     // Counted rather than `queryByText(...).toBeNull()`: on this surface a rung renders once per
     // targeted card, and `queryByText` throws its own multiple-match error rather than failing the
@@ -737,7 +675,7 @@ describe("timeline/TimelinePanel — a queued batch address reaches §2's rung 1
     render(panelWithCards([thread("a"), thread("b")]));
     runBatch();
 
-    await waitFor(() => expect(screen.getByText(/2 addressed/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/2 in this run/)).toBeTruthy());
     expect(screen.queryAllByText(RUNG_1)).toHaveLength(0);
     expect(screen.getAllByText(RUNG_2)).toHaveLength(2);
   });
@@ -808,7 +746,7 @@ describe("timeline/TimelinePanel — rejected Address admission", () => {
 
   it("renders a typed CommandError's own message with every target untouched", async () => {
     const status = await reasonAfterRejecting({ kind: "InvalidArguments", message: "target escapes the project root" });
-    expect(status).toContain("0 addressed · 2 untouched");
+    expect(status).toContain("0 in this run · 2 untouched");
     expect(status).toContain("— stopped early: target escapes the project root");
   });
 

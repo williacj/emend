@@ -28,7 +28,7 @@
 //! incremental-sync invariant (`fold(prefix)` then `apply(rest)` == `fold(all)`, test-plan P5)
 //! holds at this layer exactly as it does in the pure modules underneath.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::fs::OpenOptions;
@@ -44,6 +44,7 @@ use crate::store::atomic;
 use crate::store::changes::{self, ChangeRecord};
 use crate::store::comments::{self, CommentEvent, EventKind, LinkedChangeDecision};
 use crate::store::docs_map;
+use crate::store::log::ProjectLog;
 use crate::store::watch::SidecarWatcher;
 
 /// Every `docs.json` mutation is a read-modify-write of the whole map. `SidecarStore` instances
@@ -67,6 +68,17 @@ fn lock_comment_writes() -> MutexGuard<'static, ()> {
     COMMENT_WRITE_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A comment a run was asked to address, with what linking a delivery to it needs.
+pub struct GivenComment {
+    /// The thread's root comment id, as the MCP tools name it.
+    pub thread_id: String,
+    /// Withdrawn since the run was asked.
+    pub withdrawn: bool,
+    doc_id: Uuid,
+    address_event_id: String,
+    last_activity_at: i64,
 }
 
 /// Holds the comment write lane across a caller's fold, validation, and append. Ordinary
@@ -213,6 +225,16 @@ impl fmt::Display for SidecarError {
 }
 
 impl std::error::Error for SidecarError {}
+
+impl SidecarError {
+    /// What the log records of this error.
+    pub fn value(&self) -> crate::store::log::ErrorValue {
+        match self {
+            SidecarError::Io(error) => crate::store::log::ErrorValue::io(error),
+            _ => crate::store::log::ErrorValue::OTHER,
+        }
+    }
+}
 
 /// What sidecar data exists for a doc, for the caller to prompt the user about on delete
 /// (FR-ED-8: "deleting a document prompts about its sidecar data" — this service surfaces the
@@ -634,16 +656,31 @@ impl SidecarStore {
         id: Uuid,
         event: &CommentEvent,
     ) -> Result<(), SidecarError> {
+        self.append_author_events_unlocked(id, &event.author, std::slice::from_ref(event))
+    }
+
+    /// Appends `events`, all written by `author`, to that author's log in one write.
+    fn append_author_events_unlocked(
+        &self,
+        id: Uuid,
+        author: &str,
+        events: &[CommentEvent],
+    ) -> Result<(), SidecarError> {
         let dir = self.comments_dir(id);
         fs::create_dir_all(&dir)?;
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
             .append(true)
-            .open(self.comment_author_file(id, &event.author))?;
-        let mut line = serde_json::to_string(event)
-            .map_err(|e| SidecarError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
-        line.push('\n');
+            .open(self.comment_author_file(id, author))?;
+        let mut line = String::new();
+        for event in events {
+            line.push_str(
+                &serde_json::to_string(event)
+                    .map_err(|e| SidecarError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?,
+            );
+            line.push('\n');
+        }
         // A write cut off mid-line leaves no newline; this event must not join that fragment.
         if file.metadata()?.len() > 0 {
             let mut last = [0];
@@ -677,44 +714,74 @@ impl SidecarStore {
         Ok(None)
     }
 
-    /// Links a run's delivered tracked changes to the comment that run was asked to address
-    /// (FR-CMT-2). A run that addressed no comment, or more than one, links nothing: which change
-    /// answers which comment would be a guess.
-    pub fn link_run_delivery(
-        &self,
-        run_id: &str,
-        change_ids: &[String],
-    ) -> Result<(), SidecarError> {
-        if change_ids.is_empty() {
-            return Ok(());
-        }
-        let transaction = self.comment_transaction();
-        let mut targets = Vec::new();
+    /// The comments `run_id` was asked to address: every thread carrying an Address event for it
+    /// (TD-1 amended #301), one since closed or withdrawn included.
+    pub fn comments_given_to_run(&self, run_id: &str) -> Result<Vec<GivenComment>, SidecarError> {
+        let mut given = Vec::new();
         for doc_id in self.comment_doc_ids()? {
-            for thread in transaction.fold_comments(doc_id)?.threads.into_values() {
+            for thread in self.fold_comments(doc_id)?.threads.into_values() {
                 for (event_id, run) in &thread.address_event_runs {
                     if run == run_id {
-                        targets.push((doc_id, event_id.clone(), thread.last_activity_at));
+                        given.push(GivenComment {
+                            thread_id: thread.id.clone(),
+                            withdrawn: thread.withdrawn_at.is_some(),
+                            doc_id,
+                            address_event_id: event_id.clone(),
+                            last_activity_at: thread.last_activity_at,
+                        });
                     }
                 }
             }
         }
-        let [(doc_id, address_event_id, last_activity_at)] = targets.as_slice() else {
+        Ok(given)
+    }
+
+    /// Links a run's delivered tracked changes to the comments they answer (FR-CMT-2, TD-1
+    /// amended #301). Each change comes with the comment ids its edit named. One that names none
+    /// belongs to the run's only comment; where the run has several it stays unlinked, because
+    /// choosing would be a guess.
+    pub fn link_run_delivery(
+        &self,
+        run_id: &str,
+        delivered: &[(String, Vec<String>)],
+    ) -> Result<(), SidecarError> {
+        if delivered.is_empty() {
             return Ok(());
-        };
-        transaction.append_comment_event(
-            *doc_id,
-            &CommentEvent {
-                schema_version: comments::SCHEMA_VERSION,
-                id: Uuid::new_v4().to_string(),
-                parent_id: Some(address_event_id.clone()),
-                author: changes::AGENT_AUTHOR.to_string(),
-                timestamp: changes::now_millis().max(last_activity_at + 1),
-                kind: EventKind::LinkChanges {
-                    change_ids: change_ids.to_vec(),
-                },
-            },
-        )
+        }
+        let transaction = self.comment_transaction();
+        let given = self.comments_given_to_run(run_id)?;
+        let mut events: BTreeMap<Uuid, Vec<CommentEvent>> = BTreeMap::new();
+        for comment in &given {
+            let change_ids: Vec<String> = delivered
+                .iter()
+                .filter(|(_, answers)| {
+                    answers.contains(&comment.thread_id) || (answers.is_empty() && given.len() == 1)
+                })
+                .map(|(change_id, _)| change_id.clone())
+                .collect();
+            if change_ids.is_empty() {
+                continue;
+            }
+            events
+                .entry(comment.doc_id)
+                .or_default()
+                .push(CommentEvent {
+                    schema_version: comments::SCHEMA_VERSION,
+                    id: Uuid::new_v4().to_string(),
+                    parent_id: Some(comment.address_event_id.clone()),
+                    author: changes::AGENT_AUTHOR.to_string(),
+                    timestamp: changes::now_millis().max(comment.last_activity_at + 1),
+                    kind: EventKind::LinkChanges { change_ids },
+                });
+        }
+        for (doc_id, events) in events {
+            transaction.store.append_author_events_unlocked(
+                doc_id,
+                changes::AGENT_AUTHOR,
+                &events,
+            )?;
+        }
+        Ok(())
     }
 
     /// Clears the pending mark of every thread a normally completed run still holds (FR-CMT-2).
@@ -893,6 +960,7 @@ impl SidecarStore {
         if records.is_empty() {
             return Ok(());
         }
+        let _write = lock_change_writes();
         let mut fold = self.fold_changes(id)?;
         fold.apply(records.iter().cloned());
         self.write_changes(id, &fold)
@@ -916,6 +984,75 @@ impl SidecarStore {
         Ok(changes::fold(records))
     }
 
+    /// Sets the stored `outcome` of each named record, moving its `updated_at` forward (TD-4's
+    /// last-write-wins tie-break). An id with no record is skipped.
+    pub fn write_change_outcomes(
+        &self,
+        id: Uuid,
+        outcomes: &std::collections::BTreeMap<String, Option<Option<changes::Outcome>>>,
+    ) -> Result<(), SidecarError> {
+        let _write = lock_change_writes();
+        let mut fold = self.fold_changes(id)?;
+        for (change_id, outcome) in outcomes {
+            if let Some(record) = fold.changes.get_mut(change_id) {
+                record.outcome = *outcome;
+                record.updated_at = changes::now_millis().max(record.updated_at + 1);
+            }
+        }
+        self.write_changes(id, &fold)
+    }
+
+    /// Replaces the anchor of each named record, moving its `updated_at` forward. An id with no
+    /// record is skipped.
+    pub fn write_change_anchors(
+        &self,
+        id: Uuid,
+        anchors: &std::collections::BTreeMap<String, textops::Anchor>,
+    ) -> Result<(), SidecarError> {
+        if anchors.is_empty() {
+            return Ok(());
+        }
+        let _write = lock_change_writes();
+        let mut fold = self.fold_changes(id)?;
+        for (change_id, anchor) in anchors {
+            if let Some(record) = fold.changes.get_mut(change_id) {
+                record.anchor = anchor.clone();
+                record.updated_at = changes::now_millis().max(record.updated_at + 1);
+            }
+        }
+        self.write_changes(id, &fold)
+    }
+
+    /// Moves the anchors of the records that were already there when a delivery rewrote `old` as
+    /// `new`, adding the `delivered` ones.
+    pub fn carry_change_anchors(
+        &self,
+        id: Uuid,
+        old: &str,
+        new: &str,
+        delivered: &[ChangeRecord],
+    ) -> Result<(), SidecarError> {
+        let fold = self.fold_changes(id)?;
+        let earlier: Vec<&ChangeRecord> = fold
+            .changes
+            .values()
+            .filter(|record| delivered.iter().all(|new| new.id != record.id))
+            .collect();
+        let taken: Vec<usize> = delivered
+            .iter()
+            .map(|record| record.anchor.offset)
+            .collect();
+        let anchors = changes::carried_anchors(
+            old,
+            new,
+            &earlier,
+            &changes::BufferChanges::default(),
+            &Default::default(),
+            &taken,
+        );
+        self.write_change_anchors(id, &anchors)
+    }
+
     fn write_changes(&self, id: Uuid, fold: &changes::Fold) -> Result<(), SidecarError> {
         atomic::write_json(&self.changes_file(id), &fold.changes)?;
         Ok(())
@@ -927,9 +1064,19 @@ impl SidecarStore {
     /// (a sync worker pulling a reviewer's edits, another process writing alongside this one) —
     /// `notify`'s recommended watcher uses native OS notification APIs (FSEvents/inotify/
     /// ReadDirectoryChangesW), never polling.
-    pub fn watch(&self) -> notify::Result<SidecarWatcher> {
-        SidecarWatcher::watch(&self.emend_dir())
+    /// A folder that cannot be watched is recorded in `log`, the project's.
+    pub fn watch(&self, log: ProjectLog) -> notify::Result<SidecarWatcher> {
+        SidecarWatcher::watch(&self.emend_dir(), log)
     }
+}
+
+/// Serializes each read-modify-write of a changes file: a delivery appending records and a save
+/// recording outcomes would otherwise drop one another's. Taken last, and held over no other lock.
+fn lock_change_writes() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGE_WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(windows)]
@@ -1376,6 +1523,7 @@ mod identity_tests {
             group: None,
             change_set: None,
             note: None,
+            outcome: None,
         }
     }
 }
@@ -1658,6 +1806,7 @@ mod change_append_fold_tests {
             group: None,
             change_set: None,
             note: note.map(str::to_string),
+            outcome: None,
         }
     }
 
@@ -1774,7 +1923,7 @@ mod watch_tests {
         let id = store.mint_doc_id();
         // The watch target directory must exist before an OS watcher can be installed on it.
         std::fs::create_dir_all(dir.path().join(".emend")).unwrap();
-        let watcher = store.watch().unwrap();
+        let watcher = store.watch(ProjectLog::default()).unwrap();
 
         store
             .append_comment_event(

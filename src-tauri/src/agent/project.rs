@@ -35,9 +35,10 @@
 //! `DocWatcher` FS-watch TD-17 also homes here is that card's sibling. This module is the mount
 //! point they attach to, which is exactly why the set and the watchdog are reachable from it.
 
-use super::failure;
+use super::failure::{self, RunFailure};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::sync::{MutexGuard, PoisonError};
 
@@ -49,6 +50,9 @@ use super::delivery::{DeliveryObserver, DeliveryOutcomeObserver, LandedWork};
 use super::mcp::ProjectMcpServer;
 use super::run_queue::{RunObserver, RunRequest};
 use super::watchdog::{DocWatcher, SharedProtectedSet, Watchdog, WriteOutcome};
+use crate::gitops::automatic_history::{
+    AutomaticHistory, HistoryClock, HistoryHandle, MonotonicClock,
+};
 use crate::gitops::main_checkout::MainCheckout;
 use crate::instances::activator::OwnerActivationService;
 use crate::project_files::{
@@ -57,6 +61,9 @@ use crate::project_files::{
 use crate::store::atomic;
 use crate::store::import_v1;
 use crate::store::lock::ProjectLockGuard;
+use crate::store::log::{
+    AppLog, ErrorValue, FailureCause, LoggedRun, ProjectEvent, ProjectLog, Provider, RunEnd,
+};
 use crate::store::service::SidecarStore;
 use crate::store::transcript;
 use serde_json::Value;
@@ -72,10 +79,41 @@ pub struct ProjectObservers {
     pub births: Option<Arc<dyn DocumentBirthObserver>>,
     pub project_files: Option<Arc<dyn ProjectFilesObserver>>,
     pub permissions: Option<Arc<dyn super::permission::PermissionObserver>>,
+    /// The app's log (TD-34). A project opened through it takes its own log's handle.
+    pub log: AppLog,
+}
+
+/// Records this project session's start and, once, its end (TD-34).
+struct SessionLog {
+    log: ProjectLog,
+    ended: AtomicBool,
+}
+
+impl SessionLog {
+    fn begin(log: ProjectLog) -> SessionLog {
+        log.record(ProjectEvent::Opened);
+        SessionLog {
+            log,
+            ended: AtomicBool::new(false),
+        }
+    }
+
+    fn end(&self) {
+        if !self.ended.swap(true, Ordering::SeqCst) {
+            self.log.record(ProjectEvent::Closed);
+        }
+    }
+}
+
+impl Drop for SessionLog {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 #[derive(Default)]
 struct RunDeliveryOutcomes {
+    log: ProjectLog,
     current: Mutex<Option<RunDeliveryOutcome>>,
     /// The last ended run's work, until the queue takes it.
     ended: Mutex<Option<(String, Vec<LandedWork>)>>,
@@ -157,6 +195,18 @@ impl DeliveryOutcomeObserver for RunDeliveryOutcomes {
         }
     }
 
+    fn link_failed(&self, run_id: &str, error: ErrorValue) {
+        self.log.record(ProjectEvent::DeliveryLinkFailed {
+            run: LoggedRun::of(run_id),
+            error,
+        });
+    }
+
+    fn anchors_not_moved(&self, error: ErrorValue) {
+        self.log
+            .record(ProjectEvent::ChangeRecordsWriteFailed(error));
+    }
+
     fn in_flight(&self) -> Option<Arc<RwLock<()>>> {
         Some(Arc::clone(&self.gate))
     }
@@ -208,6 +258,11 @@ pub struct OpenProject {
     /// The owner of this project's writes to its checkout's index and branch ref (tech-design
     /// §3.2c).
     main_checkout: MainCheckout,
+    /// TD-8's debounced checkpoint worker. Declared after the watcher and the server, so its
+    /// closing checkpoint runs once neither can write or report any more, and before the lock,
+    /// which the session keeps until that checkpoint is over.
+    history: AutomaticHistory,
+    session_log: SessionLog,
     /// The TD-20(6) request watcher for a routed owner. It is declared immediately before the
     /// lock so its bounded worker join completes before this process releases ownership.
     _activation_service: Option<OwnerActivationService>,
@@ -231,7 +286,16 @@ impl OpenProject {
     /// cannot be opened means (`commands::project::open_project` surfaces it as a typed error, and
     /// leaves any already-open project untouched).
     pub fn open(root: impl AsRef<Path>, observers: ProjectObservers) -> io::Result<OpenProject> {
-        Self::open_with(root, None, None, observers)
+        Self::open_with(root, None, None, observers, system_clock())
+    }
+
+    /// [`open`](Self::open), with the clock automatic history goes by.
+    pub fn open_with_history_clock(
+        root: impl AsRef<Path>,
+        clock: Arc<dyn HistoryClock>,
+        observers: ProjectObservers,
+    ) -> io::Result<OpenProject> {
+        Self::open_with(root, None, None, observers, clock)
     }
 
     /// Opens a project with durable per-project provider continuity under app-local data.
@@ -245,6 +309,7 @@ impl OpenProject {
             None,
             Some(app_local_data_dir.to_path_buf()),
             observers,
+            system_clock(),
         )
     }
 
@@ -258,7 +323,7 @@ impl OpenProject {
         ownership: ProjectLockGuard,
         observers: ProjectObservers,
     ) -> io::Result<OpenProject> {
-        Self::open_with(root, Some(ownership), None, observers)
+        Self::open_with(root, Some(ownership), None, observers, system_clock())
     }
 
     /// The production routed-adoption constructor: retains TD-20 ownership and restores TD-5's
@@ -274,6 +339,7 @@ impl OpenProject {
             Some(ownership),
             Some(app_local_data_dir.to_path_buf()),
             observers,
+            system_clock(),
         )
     }
 
@@ -282,11 +348,13 @@ impl OpenProject {
         ownership: Option<ProjectLockGuard>,
         app_local_data_dir: Option<PathBuf>,
         observers: ProjectObservers,
+        history_clock: Arc<dyn HistoryClock>,
     ) -> io::Result<OpenProject> {
         let root = canonical_root(root.as_ref());
         // Before anything watches or serves the project, so its first reader finds what version 1
         // left (D22).
-        import_v1::upgrade_on_open(&root, io::stderr());
+        let log = observers.log.project(&root);
+        import_v1::upgrade_on_open(&root, &log);
         let provider_session_file = app_local_data_dir
             .as_deref()
             .map(|dir| transcript::provider_session_file(dir, &root));
@@ -295,7 +363,7 @@ impl OpenProject {
             .map(transcript::load_provider_session)
             .transpose()?
             .flatten();
-        let watchdog = Arc::new(Mutex::new(Watchdog::new(root.clone())));
+        let watchdog = Arc::new(Mutex::new(Watchdog::new(root.clone()).logging(log.clone())));
         let protected = watchdog_lock(&watchdog).protected_set();
         let project_files = Arc::new(ProjectFiles::with_rekeyer(
             &root,
@@ -304,13 +372,23 @@ impl OpenProject {
             }),
         ));
         // Built before the watch, because the one subscription fans to both of them (TD-18).
-        let automatic_refresh = Arc::new(AutomaticRefresh::shipped(
+        let automatic_refresh = Arc::new(AutomaticRefresh::shipped_logging(
             Arc::clone(&project_files),
             observers.project_files,
+            log.clone(),
         ));
-        let doc_watcher = DocWatcher::watch(&root, Arc::clone(&watchdog), automatic_refresh)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let delivery_outcomes = Arc::new(RunDeliveryOutcomes::default());
+        let history = AutomaticHistory::start_logging(&root, history_clock, log.clone());
+        let doc_watcher = DocWatcher::watch_with_history(
+            &root,
+            Arc::clone(&watchdog),
+            automatic_refresh,
+            Some(history.handle()),
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let delivery_outcomes = Arc::new(RunDeliveryOutcomes {
+            log: log.clone(),
+            ..RunDeliveryOutcomes::default()
+        });
         let delivery = observers.delivery.clone();
         let server = ProjectMcpServer::open_with_protection_observing(
             root.clone(),
@@ -319,15 +397,18 @@ impl OpenProject {
             observers.births,
             Some(Arc::clone(&delivery_outcomes) as Arc<dyn DeliveryOutcomeObserver>),
         )?;
+        server.permissions().set_log(log.clone());
         server.permissions().set_observer(observers.permissions);
         // An interrupted checkpoint leaves Git locks that the author's own tools would hit. A
         // failure to clear them must not keep the project from opening.
-        let main_checkout = MainCheckout::new(&root);
+        let main_checkout = MainCheckout::new(&root).logging(log.clone());
         if let Err(error) = main_checkout.recover() {
-            eprintln!("Emend could not recover an interrupted checkpoint: {error}");
+            log.record(ProjectEvent::CheckpointRecoveryFailed(error.value()));
         }
         Ok(OpenProject {
+            session_log: SessionLog::begin(log),
             main_checkout,
+            history,
             root,
             _doc_watcher: doc_watcher,
             server,
@@ -340,6 +421,16 @@ impl OpenProject {
             _activation_service: None,
             _ownership: ownership,
         })
+    }
+
+    /// Records the end of this session for an exit that does not drop it.
+    pub fn record_closed(&self) {
+        self.session_log.end();
+    }
+
+    /// This project's log (TD-34).
+    pub fn log(&self) -> &ProjectLog {
+        &self.session_log.log
     }
 
     pub fn permissions(&self) -> Arc<super::permission::PermissionBroker> {
@@ -402,7 +493,7 @@ impl OpenProject {
     /// `--fork-session` is not passed.
     fn record_resume_session_id(&self, session_id: &str) -> io::Result<()> {
         if Uuid::parse_str(session_id).is_err() {
-            eprintln!("Emend ignored a provider session id with an unrecognized shape");
+            self.log().record(ProjectEvent::ProviderSessionIdIgnored);
             return Ok(());
         }
         if let Some(path) = &self.provider_session_file {
@@ -425,6 +516,11 @@ impl OpenProject {
         &self.main_checkout
     }
 
+    /// This project's automatic history (TD-8).
+    pub fn history(&self) -> HistoryHandle {
+        self.history.handle()
+    }
+
     /// TD-18's one project-files service for this open project's lifetime. The cloned handle lets
     /// a caller release the project-session mutex before a filesystem walk begins (FR-X-4).
     pub fn project_files(&self) -> Arc<ProjectFiles> {
@@ -436,6 +532,10 @@ impl OpenProject {
     pub fn watchdog_mut(&mut self) -> MutexGuard<'_, Watchdog> {
         watchdog_lock(&self.watchdog)
     }
+}
+
+fn system_clock() -> Arc<dyn HistoryClock> {
+    Arc::new(MonotonicClock::default())
 }
 
 /// The app's single open project (M7: one per instance) — `None` before any project is opened and
@@ -482,11 +582,25 @@ impl ProjectRoutingSession {
 /// session id onto the same open project, so the next spawn can `--resume` it.
 pub struct OpenProjectRunObserver {
     session: SharedOpenProject,
+    log: AppLog,
 }
 
 impl OpenProjectRunObserver {
     pub fn new(session: SharedOpenProject) -> OpenProjectRunObserver {
-        OpenProjectRunObserver { session }
+        OpenProjectRunObserver {
+            session,
+            log: AppLog::default(),
+        }
+    }
+
+    /// Records each run in the log of the project it runs against.
+    pub fn logging(mut self, log: AppLog) -> OpenProjectRunObserver {
+        self.log = log;
+        self
+    }
+
+    fn record(&self, request: &RunRequest, event: ProjectEvent) {
+        self.log.project(&request.project_root).record(event);
     }
 
     fn with_watchdog(&self, operation: impl FnOnce(&mut Watchdog)) {
@@ -563,20 +677,22 @@ impl RunObserver for OpenProjectRunObserver {
                     for doc in watchdog.watched_paths() {
                         match watchdog.on_write(&doc) {
                             Ok(WriteOutcome::Converted {
-                                change_ids, notice, ..
+                                change_ids,
+                                mut notice,
+                                ..
                             }) => {
                                 converted.extend(change_ids);
+                                // The run's delivery whether or not it links to a comment.
+                                notice.run_id = Some(run_id.to_string());
                                 hold.insert(notice.revision.clone());
                                 notices.push(notice);
                             }
                             Ok(_) => {}
-                            Err(error) => eprintln!(
-                                "Emend document watchdog could not inspect {doc}: {error}"
-                            ),
+                            Err(error) => watchdog.record_uninspected(&doc, &error),
                         }
                     }
                     if let Err(error) = watchdog.link_run_delivery(run_id, &converted) {
-                        eprintln!("Emend could not link a delivery to its comment: {error}");
+                        delivery_outcomes.link_failed(run_id, error.value());
                     }
                     watchdog.end_run(run_id);
                 }
@@ -604,7 +720,7 @@ impl RunObserver for OpenProjectRunObserver {
         }
     }
 
-    fn run_completed(&self, run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), String> {
+    fn run_completed(&self, run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), RunFailure> {
         // The session lock is released before the comment write lane is taken: Stop takes the
         // session while holding the queue, and an Address admission takes the queue while holding
         // the lane. The project cannot change underneath, since its run is not yet terminal.
@@ -620,7 +736,12 @@ impl RunObserver for OpenProjectRunObserver {
         };
         SidecarStore::new(root)
             .conclude_completed_run(run_id, claim)
-            .map_err(|error| failure::quoting("The run finished.", failure::comment_records(error)))
+            .map_err(|error| {
+                let value = error.value();
+                let message =
+                    failure::quoting("The run finished.", failure::comment_records(error));
+                RunFailure::new(FailureCause::CommentRecords, message).with_error(value)
+            })
     }
 
     fn delivery_landed(&self, run_id: &str) -> bool {
@@ -654,27 +775,60 @@ impl RunObserver for OpenProjectRunObserver {
     /// neither) — TD-20's product open route never replaces this instance's project, while
     /// `close_project_on` retains `RunQueue::run_if_idle`; `drain_and_advance` calls this before
     /// that run's phase turns terminal, so the open project cannot change under this call.
-    fn session_established(&self, _run_id: &str, session_id: &str) -> Result<(), String> {
+    fn session_established(&self, _run_id: &str, session_id: &str) -> Result<(), RunFailure> {
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(project) = session.as_mut() {
             project
                 .record_resume_session_id(session_id)
                 .map_err(|error| {
-                    failure::quoting("Emend could not save this conversation for later.", error)
+                    unsaved("Emend could not save this conversation for later.", error)
                 })?;
         }
         Ok(())
     }
 
-    fn clear_provider_session(&self, _run_id: &str) -> Result<(), String> {
+    fn clear_provider_session(&self, _run_id: &str) -> Result<(), RunFailure> {
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(project) = session.as_mut() {
-            project.clear_resume_session_id().map_err(|error| {
-                failure::quoting("Emend could not clear the saved conversation.", error)
-            })?;
+            project
+                .clear_resume_session_id()
+                .map_err(|error| unsaved("Emend could not clear the saved conversation.", error))?;
         }
         Ok(())
     }
+
+    fn run_queued(&self, run_id: &str, request: &RunRequest) {
+        self.record(request, ProjectEvent::RunQueued(LoggedRun::of(run_id)));
+    }
+
+    fn run_started(&self, run_id: &str, request: &RunRequest, resumed: bool) {
+        self.record(
+            request,
+            ProjectEvent::RunStarted {
+                run: LoggedRun::of(run_id),
+                provider: Provider::Claude,
+                resumed,
+            },
+        );
+    }
+
+    fn run_cancelled(&self, run_id: &str, request: &RunRequest) {
+        self.record(request, ProjectEvent::RunCancelled(LoggedRun::of(run_id)));
+    }
+
+    fn run_ended(&self, run_id: &str, request: &RunRequest, end: RunEnd) {
+        self.record(request, ProjectEvent::RunEnded(LoggedRun::of(run_id), end));
+    }
+}
+
+/// A run failed because Emend's record of the provider session could not be written.
+fn unsaved(sentence: &str, error: io::Error) -> RunFailure {
+    let value = ErrorValue::io(&error);
+    RunFailure::new(
+        FailureCause::SessionRecord,
+        failure::quoting(sentence, error),
+    )
+    .with_error(value)
 }
 
 fn watchdog_lock(watchdog: &Mutex<Watchdog>) -> MutexGuard<'_, Watchdog> {
@@ -1016,6 +1170,8 @@ mod tests {
             resume_session_id: Mutex::new(None),
             provider_session_file: None,
             main_checkout: MainCheckout::new(Path::new("")),
+            history: AutomaticHistory::start(Path::new(""), system_clock()),
+            session_log: SessionLog::begin(ProjectLog::default()),
             _activation_service: None,
             _ownership: None,
         }
@@ -1239,6 +1395,68 @@ mod tests {
                 .collect();
         assert!(!converted.is_empty());
         assert_eq!(linked, converted);
+    }
+
+    /// #302: a converted write of a run given several comments answers none of them by name, and
+    /// is still that run's delivery, so the app puts it on the run's one revision card.
+    #[test]
+    fn a_converted_raw_write_of_a_run_given_two_comments_names_the_run_and_links_neither() {
+        use crate::agent::delivery::DeliveryNotice;
+        struct Notices(Mutex<Vec<DeliveryNotice>>);
+        impl DeliveryObserver for Notices {
+            fn delivered(&self, notice: &DeliveryNotice) {
+                self.0.lock().unwrap().push(notice.clone());
+            }
+        }
+        let root = tempfile::TempDir::new().unwrap();
+        let project_root = root.path().to_str().unwrap().to_string();
+        let doc = root.path().join(DRAFT);
+        std::fs::write(&doc, "The original notes.\n").unwrap();
+        for body in ["Reword this.", "Shorten this."] {
+            let threads = crate::commands::comments::create_comment(
+                project_root.clone(),
+                DRAFT.into(),
+                "cj".into(),
+                body.into(),
+                None,
+                1,
+            )
+            .unwrap();
+            let thread = threads.iter().find(|thread| thread.body == body).unwrap();
+            crate::commands::comments::address_with_ai(
+                project_root.clone(),
+                DRAFT.into(),
+                thread.id.clone(),
+                "cj".into(),
+                2,
+                "run-raw".into(),
+                None,
+            )
+            .unwrap();
+        }
+        let notices = Arc::new(Notices(Mutex::new(Vec::new())));
+        let mut project = project_without_a_native_watch_on_root(root.path());
+        project.delivery = Some(notices.clone());
+        project.watchdog_mut().open_tab(DRAFT);
+        let session = Arc::new(Mutex::new(Some(project)));
+        let observer = OpenProjectRunObserver::new(Arc::clone(&session));
+
+        observer.begin_run("run-raw", &request(root.path()));
+        observer.observe("run-raw", &write_event(DRAFT));
+        std::fs::write(&doc, "Rewritten notes.\n").unwrap();
+        observer.end_run("run-raw");
+
+        let notices = notices.0.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(!notices[0].changes.is_empty());
+        assert_eq!(notices[0].run_id.as_deref(), Some("run-raw"));
+        let store = crate::store::service::SidecarStore::new(root.path());
+        let doc_id = store.doc_id_for_path(DRAFT).unwrap().unwrap();
+        let threads = store.fold_comments(doc_id).unwrap().threads;
+        assert_eq!(threads.len(), 2);
+        assert!(threads
+            .values()
+            .all(|thread| thread.linked_changes.is_empty()));
     }
 
     fn request(root: &Path) -> RunRequest {

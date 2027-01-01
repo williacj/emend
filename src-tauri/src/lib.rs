@@ -16,6 +16,8 @@ pub mod store;
 pub mod test_support;
 pub mod voice;
 
+use store::log::{AppEvent, AppLog, ErrorValue, ProjectEvent};
+
 pub fn run() {
     use tauri::Manager;
 
@@ -30,18 +32,27 @@ pub fn run() {
         // first event-emission pattern; see the P2a-21 journal entry).
         .setup(|app| {
             let handle = app.handle().clone();
+            // TD-34: one logger, made before any other service.
+            let app_local_data_dir = app.path().app_local_data_dir()?;
+            let log = AppLog::open(&app_local_data_dir);
+            log.record_panics();
+            app.manage(log.clone());
+            log.record(AppEvent::Started);
             let settings_path = store::settings::settings_file(&app.path().app_config_dir()?);
             let settings_observer: std::sync::Arc<dyn store::settings::SettingsObserver> =
                 std::sync::Arc::new(commands::settings::TauriSettingsEmitter(handle.clone()));
-            let settings = store::settings::SettingsService::watch(
+            let settings = store::settings::SettingsService::watch_logging(
                 &settings_path,
                 std::sync::Arc::clone(&settings_observer),
+                log.clone(),
             )
             .unwrap_or_else(|error| {
-                eprintln!(
-                    "Emend could not watch settings; continuing without live settings updates: {error}"
-                );
-                store::settings::SettingsService::degraded(&settings_path, settings_observer)
+                log.record(AppEvent::SettingsWatchFailed(ErrorValue::io(&error)));
+                store::settings::SettingsService::degraded_logging(
+                    &settings_path,
+                    settings_observer,
+                    log.clone(),
+                )
             });
             app.manage(settings);
             // This app instance's one open project (TD-17, M7: one per instance) — `None` until
@@ -56,13 +67,21 @@ pub fn run() {
                     commands::agent::spawn_claude_run(&spawn_session, request)
                 },
                 std::sync::Arc::new(commands::agent::TauriActivityEmitter(handle)),
-                std::sync::Arc::new(agent::project::OpenProjectRunObserver::new(
-                    std::sync::Arc::clone(&session),
-                )),
+                std::sync::Arc::new(
+                    agent::project::OpenProjectRunObserver::new(std::sync::Arc::clone(&session))
+                        .logging(log.clone()),
+                ),
             );
-            let app_local_data_dir = app.path().app_local_data_dir()?;
-            app.manage(std::sync::Arc::new(voice::settings::production_runtime(&app_local_data_dir)));
-            let registry = std::sync::Arc::new(instances::InstanceRegistry::new(&app_local_data_dir));
+            app.manage(std::sync::Arc::new(voice::settings::production_runtime(
+                &app_local_data_dir,
+            )));
+            // The log's process field is this instance's TD-20 identity.
+            let registry = std::sync::Arc::new(match log.process_id() {
+                Some(identity) => {
+                    instances::InstanceRegistry::with_identity(&app_local_data_dir, identity)
+                }
+                None => instances::InstanceRegistry::new(&app_local_data_dir),
+            });
             let intent = instances::parse_startup_intent(std::env::args_os().skip(1));
             let completion = instances::route_startup_intent(
                 intent,
@@ -74,10 +93,12 @@ pub fn run() {
             app.manage(std::sync::Arc::clone(&registry));
             app.manage(std::sync::Arc::clone(&session));
             app.manage(queue);
+            app.manage(commands::project::ClosingHistory::default());
             app.manage(commands::comments::ReconciledDocs::default());
-            app.manage(commands::tabs::TabSessionCoordinator::new(
-                app.path().app_local_data_dir()?,
-            ));
+            app.manage(
+                commands::tabs::TabSessionCoordinator::new(app.path().app_local_data_dir()?)
+                    .logging(log.clone()),
+            );
             app.manage(commands::adoption::AdoptionCoordinator::new(
                 app.path().app_local_data_dir()?,
             ));
@@ -105,9 +126,14 @@ pub fn run() {
                     ) {
                         // The current owner stays usable; a requester receives the normal bounded
                         // rendezvous failure rather than an invented focused result.
-                        eprintln!(
-                            "Emend could not start the project activation listener: {error:?}"
-                        );
+                        let open = session
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(project) = open.as_ref() {
+                            project.log().record(ProjectEvent::ActivationListenerFailed(
+                                ErrorValue::io(&error),
+                            ));
+                        }
                     }
                 }
             }
@@ -147,6 +173,7 @@ pub fn run() {
             commands::project::refresh_project_files,
             commands::project::project_path_is_enumerable,
             commands::comments::load_comment_threads,
+            commands::comments::load_run_linked_comments,
             commands::comments::create_comment,
             commands::comments::reply_comment,
             commands::comments::reply_comment_for_run,
@@ -206,6 +233,40 @@ pub fn run() {
             commands::tabs::load_tab_session,
             commands::tabs::set_open_tabs,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { code, api, .. } => {
+                let handle = app.clone();
+                let held = commands::project::close_history_before_exit_on(
+                    &app.state::<agent::project::SharedOpenProject>(),
+                    &app.state::<commands::project::ClosingHistory>(),
+                    move || handle.exit(code.unwrap_or(0)),
+                );
+                if held {
+                    api.prevent_exit();
+                }
+            }
+            tauri::RunEvent::Exit => record_exit(app),
+            _ => {}
+        });
+}
+
+/// Writes the records of a normal exit and waits a bounded time for them (TD-34).
+fn record_exit(app: &tauri::AppHandle) {
+    use tauri::Manager;
+
+    let Some(log) = app.try_state::<AppLog>() else {
+        return;
+    };
+    if let Some(session) = app.try_state::<agent::project::SharedOpenProject>() {
+        // Never wait for a session another thread holds while the app is leaving.
+        if let Ok(project) = session.try_lock() {
+            if let Some(project) = project.as_ref() {
+                project.record_closed();
+            }
+        }
+    }
+    log.record(AppEvent::Ended);
+    log.flush(store::log::EXIT_WAIT);
 }

@@ -225,4 +225,19 @@ describe("editor/autosave — save runner (single-flight)", () => {
     await vi.waitFor(() => expect(bDone).toBe(true));
     expect(cDone).toBe(true);
   });
+
+  it("writes a coalesced request with the snapshot read when it arrived", async () => {
+    let held = "first";
+    let release = () => {};
+    const write = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
+    const run = createSaveRunner<string>(write, () => held);
+
+    void run("a");
+    held = "second";
+    void run("b");
+    held = "after both arrived";
+    release();
+
+    await vi.waitFor(() => expect(write.mock.calls).toEqual([["a", "first"], ["b", "second"]]));
+  });
 });

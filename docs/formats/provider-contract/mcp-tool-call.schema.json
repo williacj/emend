@@ -91,7 +91,14 @@
                 }
               },
               "replacement": { "type": "string" },
-              "note": { "type": "string" }
+              "note": { "type": "string" },
+              "answers": {
+                "description": "The ids of the comments this edit answers. Required on every edit in a run asked to address more than one comment; an edit that answers two comments names both.",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string" }
+              }
             },
             "additionalProperties": false
           }

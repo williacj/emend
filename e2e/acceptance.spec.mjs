@@ -3591,6 +3591,16 @@ test.describe("P2a-6 tabs, session restore, dirty-close guard", () => {
     // The dirty edit was never saved — the file on disk is still exactly what it started as.
     expect(project.readSaved(secondPath)).toBe("# Second doc\n");
 
+    // Session saves queue behind one another, and a reload drops any not yet sent: wait for the
+    // one the last tab switch made, which carries the whole edit.
+    await expect.poll(() => {
+      const session = JSON.parse(readFileSync(join(project.root, ".emend", "tab-session.json"), "utf8"));
+      return {
+        active: session.active_path,
+        unsaved: session.tabs.find((tab) => tab.path === secondPath)?.unsaved_content,
+      };
+    }).toEqual({ active: secondPath, unsaved: expect.stringContaining(unsavedAddition) });
+
     // "Closing the project and reopening it" — a full reload discards every in-memory React
     // state, so restoring the tab set here can only come from the persisted `store::tab_session`
     // snapshot on disk, never leftover app state.
@@ -3937,6 +3947,206 @@ test.describe("P2a-5 redline decorations + accept/reject triage", () => {
     expect(saveResponse.ok()).toBe(true);
     expect(project.readSaved()).toBe(expectedSaved);
   });
+
+  test("a save records which of two identical changes the author accepted, and an undo clears it (FR-AGENT-9)", async ({
+    page,
+  }) => {
+    // Narrower, the review stepper this test reads can move into the toolbar's overflow menu.
+    await page.setViewportSize({ width: 1600, height: 720 });
+    project = createFixtureProject("cat and cat\n");
+    const twice = [0, 8].map((offset) => ({ range: { offset, length: 3 }, replacement: "dog" }));
+    await proposeChanges(project.root, project.path, "cat and cat\n", twice, "twice");
+    const recordedOutcomes = () => {
+      const changes = join(project.root, ".emend", "changes");
+      const records = Object.values(JSON.parse(readFileSync(join(changes, readdirSync(changes)[0]), "utf8")));
+      return records.sort((a, b) => a.anchor.offset - b.anchor.offset).map((record) => record.outcome);
+    };
+    await page.goto("/");
+    await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+    await openDoc(page, project.root, project.path);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("1 of 2");
+    const editor = page.locator(".cm-content");
+    const save = async () => {
+      const saved = page.waitForResponse("**/save_document");
+      await page.keyboard.press(`${mod}+s`);
+      expect((await saved).ok()).toBe(true);
+    };
+
+    await editor.click();
+    await page.keyboard.press(`${mod}+Home`);
+    await page.keyboard.press(`${mod}+Enter`);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("1 of 1");
+    await save();
+    expect(recordedOutcomes()).toEqual(["accepted", null]);
+
+    await page.keyboard.press(`${mod}+z`);
+    await expect(page.getByRole("group", { name: "Review changes" })).toContainText("of 2");
+    await save();
+    expect(recordedOutcomes()).toEqual([null, null]);
+  });
+
+  /** Selects `length` characters from `from` characters into the first line, in Markdown view. */
+  const selectFromStart = async (page, from, length) => {
+    await page.keyboard.press(`${mod}+Home`);
+    for (let i = 0; i < from; i++) await page.keyboard.press("ArrowRight");
+    for (let i = 0; i < length; i++) await page.keyboard.press("Shift+ArrowRight");
+  };
+
+  /** Cuts the whole text, puts it back with `insert`, then retypes each change into new text. */
+  const cutInsertAndRetype = (insert) => async (page, editor) => {
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await editor.click();
+    await page.keyboard.press(`${mod}+a`);
+    await page.keyboard.press(`${mod}+x`);
+    await expect(editor).not.toContainText("red");
+    await insert(page);
+    await expect(editor).toContainText("{++red++}one {++blue++}two");
+    await selectFromStart(page, "{++red++}one {++".length, "blue".length);
+    await page.keyboard.type("green");
+    await selectFromStart(page, "{++".length, "red".length);
+    await page.keyboard.type("blue");
+  };
+
+  /** Opens another tab and back, and waits for the session to hold the unsaved `text`. */
+  async function checkpoint(page, text) {
+    writeFileSync(join(project.root, "other.md"), "Other.\n");
+    await openDoc(page, project.root, "other.md");
+    await page.getByRole("tab", { name: project.path, exact: false }).click();
+    const sessionPath = join(project.root, ".emend", "tab-session.json");
+    await expect.poll(() => {
+      const session = JSON.parse(readFileSync(sessionPath, "utf8"));
+      return session.tabs.find((tab) => tab.path === project.path)?.unsaved_content ?? null;
+    }).toBe(text);
+  }
+
+  /** Restarts with the retypes unsaved, so they come back from the session. */
+  const restart = async (page, text) => {
+    await checkpoint(page, text);
+    await page.reload();
+    return project.path;
+  };
+
+  /** Renames the file with the retypes unsaved, so the tab carries them to the new path. */
+  const rename = async (page) => {
+    renameSync(join(project.root, project.path), join(project.root, "renamed.md"));
+    await expect(page.getByRole("tab", { name: /renamed\.md/ })).toHaveAttribute("aria-selected", "true");
+    return "renamed.md";
+  };
+
+  /** A document with two recorded insertions, and what a journey needs to open, save and check it. */
+  async function twoInsertions(page) {
+      await page.setViewportSize({ width: 1600, height: 720 });
+      project = createFixtureProject("one two\n");
+      const insertions = [[0, "red"], [4, "blue"]].map(([offset, replacement]) => (
+        { range: { offset, length: 0 }, replacement }
+      ));
+      await proposeChanges(project.root, project.path, "one two\n", insertions, "two insertions");
+      const records = () => {
+        const changes = join(project.root, ".emend", "changes");
+        return Object.values(JSON.parse(readFileSync(join(changes, readdirSync(changes)[0]), "utf8")));
+      };
+      const [first, second] = records().sort((a, b) => a.anchor.offset - b.anchor.offset).map((record) => record.id);
+      // A restart brings the other tab back too, so only the visible editor is this document's.
+      const editor = page.locator(".cm-content:visible");
+      const review = page.getByRole("group", { name: "Review changes" });
+      const open = async (path = project.path) => {
+        await page.goto("/");
+        await page.evaluate(() => window.__EMEND_E2E__?.setAutosaveIntervalMs(3_600_000));
+        await openDoc(page, project.root, path);
+        await expect(review).toContainText("1 of 2");
+      };
+      const save = async () => {
+        const saved = page.waitForResponse("**/save_document");
+        await page.keyboard.press(`${mod}+s`);
+        expect((await saved).ok()).toBe(true);
+      };
+      const outcomes = () => Object.fromEntries(records().map((record) => [record.id, record.outcome]));
+      return { first, second, editor, review, open, save, outcomes };
+  }
+
+  /**
+   * Retypes two insertions with `retype`, saves, reopens, decides the first with `key` and saves.
+   * That change's record must hold `outcome`, and the other's none. `carry`, where given, moves the
+   * unsaved retypes before the save and returns the document's path.
+   */
+  const keepsOwnRecords = (retype, key, outcome, carry) => async ({ page }) => {
+    const { first, second, editor, review, open, save, outcomes } = await twoInsertions(page);
+    let path = project.path;
+
+    await open();
+    await retype(page, editor);
+    if (carry) {
+      path = await carry(page, "{++blue++}one {++green++}two\n");
+      await expect(editor.getByText("green", { exact: true })).toBeVisible();
+      await editor.focus();
+    }
+    await save();
+    expect(readFileSync(join(project.root, path), "utf8")).toBe("{++blue++}one {++green++}two\n");
+
+    await open(path);
+    await editor.click();
+    await page.keyboard.press(`${mod}+Home`);
+    await page.keyboard.press(`${mod}+${key}`);
+    await expect(review).toContainText("1 of 1");
+    await save();
+
+    expect(outcomes()).toEqual({ [first]: outcome, [second]: null });
+  };
+
+  test("a rejection not yet saved is still recorded as one after a restart (FR-AGENT-9)", async ({ page }) => {
+    const { first, second, editor, review, open, save, outcomes } = await twoInsertions(page);
+    await open();
+    await editor.click();
+    await page.keyboard.press(`${mod}+Home`);
+    await page.keyboard.press(`${mod}+Backspace`);
+    await expect(review).toContainText("1 of 1");
+    await restart(page, "one {++blue++}two\n");
+    await expect(review).toContainText("1 of 1");
+    await editor.focus();
+    await save();
+
+    expect(project.readSaved()).toBe("one {++blue++}two\n");
+    expect(outcomes()).toEqual({ [first]: "rejected", [second]: null });
+  });
+
+  const retypeIntoEachOther = async (page, editor) => {
+    await editor.getByText("blue", { exact: true }).dblclick();
+    await page.keyboard.type("green");
+    await editor.getByText("red", { exact: true }).dblclick();
+    await page.keyboard.type("blue");
+  };
+
+  test("changes retyped into each other's text keep their own records after a reopen (FR-AGENT-9)", keepsOwnRecords(
+    retypeIntoEachOther,
+    "Enter",
+    "accepted",
+  ));
+
+  test("changes retyped and not saved keep their own records across a restart (FR-AGENT-9)", keepsOwnRecords(
+    retypeIntoEachOther,
+    "Enter",
+    "accepted",
+    restart,
+  ));
+
+  test("changes retyped and not saved keep their own records when the file is renamed (FR-AGENT-9)", keepsOwnRecords(
+    retypeIntoEachOther,
+    "Backspace",
+    "rejected",
+    rename,
+  ));
+
+  test("changes cut and pasted back, then retyped, keep their own records when one is accepted (FR-AGENT-9)", keepsOwnRecords(
+    cutInsertAndRetype((page) => page.keyboard.press(`${mod}+v`)),
+    "Enter",
+    "accepted",
+  ));
+
+  test("changes cut and inserted again, then retyped, keep their own records when one is rejected (FR-AGENT-9)", keepsOwnRecords(
+    cutInsertAndRetype((page) => page.keyboard.insertText("{++red++}one {++blue++}two\n")),
+    "Backspace",
+    "rejected",
+  ));
 });
 
 test.describe("P2a-22 J8 zero-provider editor-only mode", () => {
@@ -5868,11 +6078,11 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
 
     // FR-AGENT-6: the run's own accounting, named on the header (scoped past the unrelated
     // editor-only-mode status chip — `role="status"` is not unique on this page).
-    await expect(page.locator(".batch-address-status")).toContainText("2 addressed");
+    await expect(page.locator(".batch-address-status")).toContainText("2 in this run");
 
     // Neither thread reads Working (issue #1778, ux-design.md §2 "Batch … Working means started,
     // not targeted", UXR-Q10/#1122): dispatching the batch *targets* both threads — FR-AGENT-6's
-    // "addressed" here means the batch's own transition landed, not that any per-thread work
+    // admission accounting means the batch's own transition landed, not that any per-thread work
     // began — but this build has no per-thread signal to say either one has actually started, so
     // neither may claim it. Both stay Open, and the run's own header accounting above remains the
     // only *progress* surface this mode can honestly offer. §2's rung line (issue #2228) says a
@@ -5900,25 +6110,6 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(page.locator(".cm-commentHighlight-working")).toHaveCount(0);
     await expect(page.locator(".cm-commentHighlight-open")).toHaveCount(2);
     await expect(page.locator(".cm-commentHighlight-addressed-pending")).toHaveCount(0);
-
-    // J4 Batch's own reviewable artifact (#537): the run also raises one grouped-by-comment
-    // change-set card in the timeline, with one `▸` group per addressed comment — the deferred
-    // half of P2b-3b's rendering (#398/#351) a real batch outcome now actually reaches, not just
-    // the header's own accounting above. Each group carries no changes yet — nothing spawns the
-    // provider run behind a batch address and ties its delivery back to a comment id yet
-    // (P2a-15's own scope) — so it stays listed at a `(0)` count with no Accept/Reject controls
-    // (review finding #537: a change-less group must still name the comment it addressed, not
-    // vanish for having nothing to sweep) — the honest shape the wiring produces today.
-    const batchCard = page.locator('[data-card-kind="change-set"]');
-    await expect(batchCard).toContainText("ADDRESSED 2 COMMENTS · Agent");
-    await expect(batchCard).toContainText("0 changes · 0 replies · 0 defenses");
-    await expect(batchCard.getByText("brave (0)")).toBeVisible();
-    await expect(batchCard.getByText("cheerful (0)")).toBeVisible();
-    // Nothing to sweep yet — no per-group Accept/Reject rendered on either group ("Accept all" — the
-    // footer's own sweep control, still present and unaffected — is an exact-name substring match
-    // this scoping must not collide with).
-    await expect(batchCard.getByRole("button", { name: "Accept", exact: true })).toHaveCount(0);
-    await expect(batchCard.getByRole("button", { name: "Reject", exact: true })).toHaveCount(0);
 
     const threads = await loadCommentThreads(project.root, project.path);
     const threadA = threads.find((t) => t.body === "finding A");
@@ -5954,12 +6145,129 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     const popoverB = await openCommentThread(page, "cheerful");
     await expect(popoverB.locator('[data-thread-state="open"]')).toBeVisible();
     await expect(popoverB.getByRole("button", { name: "Address with AI" })).toBeVisible();
-    await expect(popoverB).toContainText("Address run failed — nothing proposed for this comment.");
+    // A batch target was never shown as Working, so it is owed no exit note (§2's exit table).
+    await expect(popoverB).not.toContainText("nothing proposed for this comment.");
     await expect(popoverB).not.toContainText(
       "Addressing with AI — you can edit or delete this comment once the run finishes.",
     );
     await expect(popoverB).not.toContainText("Addressed — pending review.");
     await expect(popoverB.locator(".comment-thread-card__linked-changes")).toHaveCount(0);
+    // The run delivered nothing, so no card says it addressed anything (J4 Batch).
+    await expect(page.locator('[data-card-kind="change-set"]')).toHaveCount(0);
+  });
+
+  test("#302 an Address all delivery is one card grouped by comment, and each group decides its own comment", async ({
+    page,
+  }) => {
+    const content = "Hello brave world, and cheerful clouds today.\n";
+    project = createFixtureProject(content);
+    // Each body scripts how `address-provider` answers it through the real MCP server.
+    const comments = [
+      ["brave", "rewrite as valiant then reply"],
+      ["cheerful", "rewrite as sunny"],
+      ["today", "defend this"],
+    ];
+    for (const [index, [word, body]] of comments.entries()) {
+      await createComment(project.root, project.path, "reviewer", body,
+        { content, utf16Offset: content.indexOf(word), utf16Length: word.length }, index);
+    }
+    const threads = await loadCommentThreads(project.root, project.path);
+    const [braveId, cheerfulId, todayId] = comments.map(([, body]) => threads.find((t) => t.body === body).id);
+
+    const driver = await permissionDriver(page, "address-provider");
+    try {
+      await openDoc(page);
+      const clock = commentClock(page);
+      await clock.advance();
+
+      await page.getByRole("button", { name: /Address all/ }).click();
+      await page.getByRole("button", { name: /^Address \d+ comments?$/ }).click();
+
+      const batchCard = page.locator('[data-card-kind="change-set"]');
+      await expect(batchCard).toContainText("2 changes · 1 reply · 1 defense");
+      await expect(batchCard).toHaveCount(1);
+      await expect(batchCard).toContainText("ADDRESSED 3 COMMENTS · Agent");
+      const group = (id) => batchCard.locator(`.change-set-card__comment-group[data-comment-id="${id}"]`);
+      await expect(group(braveId).locator("summary")).toHaveText(/brave \(1\)/);
+      await expect(group(cheerfulId).locator("summary")).toHaveText(/cheerful \(1\)/);
+      await expect(group(todayId)).toHaveCount(0);
+      await expect(batchCard.locator(`.change-set-card__defense[data-comment-id="${todayId}"]`))
+        .toContainText("defended: today");
+
+      const resolved = async () => {
+        const latest = await loadCommentThreads(project.root, project.path);
+        return [braveId, cheerfulId, todayId].map((id) => latest.find((t) => t.id === id).resolved);
+      };
+      const threadCard = (id) => page.locator(`.timeline-panel [data-card-kind="comment"][data-card-id="${id}"]`);
+
+      await clock.advance();
+      await group(braveId).locator("summary").click();
+      await group(braveId).getByRole("button", { name: "Accept", exact: true }).click();
+      await expect.poll(resolved).toEqual([true, false, false]);
+
+      await clock.advance();
+      await group(cheerfulId).locator("summary").click();
+      await group(cheerfulId).getByRole("button", { name: "Reject", exact: true }).click();
+      await page.getByRole("button", { name: "Comments", exact: true }).click();
+      await expect(threadCard(cheerfulId)).toContainText("Reopened");
+      await expect(threadCard(braveId).getByRole("button", { name: "Reopen" })).toBeVisible();
+      await expect(threadCard(todayId)).not.toContainText("Reopened");
+      await expect.poll(resolved).toEqual([true, false, false]);
+    } finally {
+      await waitUntilRunStops(driver);
+      await driver.close();
+    }
+  });
+
+  test("#302 an Address all change in another document is on the run's one card and is decided there", async ({
+    page,
+  }) => {
+    const content = "Hello brave world, and cheerful clouds today.\n";
+    project = createFixtureProject(content);
+    project.addFile("other.md", "Keep it cheerful.\n");
+    const comments = [
+      ["brave", "rewrite as valiant"],
+      ["cheerful", "in other.md rewrite as sunny"],
+    ];
+    for (const [index, [word, body]] of comments.entries()) {
+      await createComment(project.root, project.path, "reviewer", body,
+        { content, utf16Offset: content.indexOf(word), utf16Length: word.length }, index);
+    }
+    const threads = await loadCommentThreads(project.root, project.path);
+    const [braveId, cheerfulId] = comments.map(([, body]) => threads.find((t) => t.body === body).id);
+
+    const driver = await permissionDriver(page, "address-provider");
+    try {
+      await openDoc(page);
+      const clock = commentClock(page);
+      await clock.advance();
+
+      await page.getByRole("button", { name: /Address all/ }).click();
+      await page.getByRole("button", { name: /^Address \d+ comments?$/ }).click();
+
+      const batchCard = page.locator('[data-card-kind="change-set"]');
+      await expect(batchCard).toContainText("2 changes · 0 replies · 0 defenses");
+      await expect(batchCard).toHaveCount(1);
+      await expect(batchCard).toContainText("1 change is in other.md — open it to review it.");
+
+      const resolved = async () => {
+        const latest = await loadCommentThreads(project.root, project.path);
+        return [braveId, cheerfulId].map((id) => latest.find((t) => t.id === id).resolved);
+      };
+      await clock.advance();
+      await batchCard.getByRole("button", { name: "Accept all", exact: true }).click();
+      await expect.poll(resolved).toEqual([true, false]);
+
+      await openDocument(page, project, "other.md");
+      await clock.advance();
+      await batchCard.getByRole("button", { name: "Accept all", exact: true }).click();
+
+      await expect.poll(resolved).toEqual([true, true]);
+      await expect.poll(() => project.readSaved("other.md")).toBe("Keep it sunny.\n");
+    } finally {
+      await waitUntilRunStops(driver);
+      await driver.close();
+    }
   });
 
   test("#2258 a run absent from the queued set stays on rung 2 in Timeline and popover", async ({ page }) => {
@@ -5979,7 +6287,7 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     try {
       await page.getByRole("button", { name: /Address all/ }).click();
       await page.getByRole("button", { name: /^Address \d+ comments?$/ }).click();
-      await expect(page.locator(".batch-address-status")).toContainText("2 addressed");
+      await expect(page.locator(".batch-address-status")).toContainText("2 in this run");
       await polls.held;
       const rung2 = "In an agent run — it already has this comment as written; you can edit or delete it once the run finishes.";
       const rung1 = "Queued behind an agent run — it already has this comment as written; you can edit or delete it once the run finishes.";
@@ -6190,9 +6498,9 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await page.getByRole("button", { name: /^Address 3 comments$/ }).click();
 
     // FR-AGENT-6's whole point, at the surface the user actually reads: partial, and honest about
-    // it. Not "3 addressed", not a silent failure that reads as though everything was handled.
+    // it. Not "3 in this run", not a silent failure that reads as though everything was handled.
     const firstStatus = page.locator(".batch-address-status").filter({ hasText: "Batch 1" });
-    await expect(firstStatus).toContainText("1 addressed");
+    await expect(firstStatus).toContainText("1 in this run");
     await expect(firstStatus).toContainText("2 untouched");
     await expect(firstStatus).toContainText("stopped early");
 
@@ -6204,9 +6512,8 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(page.locator(".cm-commentHighlight-working")).toHaveCount(0);
     await expect(page.locator(".cm-commentHighlight-open")).toHaveCount(3);
     await expect(page.locator(".cm-commentHighlight-addressed-pending")).toHaveCount(0);
-    await expect(page.locator('[data-card-kind="change-set"]')).toContainText(
-      "ADDRESSED 1 COMMENT · Agent",
-    );
+    // Nothing was delivered, so no card says a comment was addressed (J4 Batch).
+    await expect(page.locator('[data-card-kind="change-set"]')).toHaveCount(0);
 
     // An interruption is recoverable, not a dead end. By the retry, `/run_state` has also observed
     // the first run's safe provider failure and cleared its one pending marker, so all three open
@@ -6217,15 +6524,20 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await page.getByRole("button", { name: /Address all/ }).click();
     await page.getByRole("button", { name: /^Address 3 comments$/ }).click();
     const retryStatus = page.locator(".batch-address-status").filter({ hasText: "Batch 2" });
-    await expect(retryStatus).toContainText("3 addressed");
+    await expect(retryStatus).toContainText("3 in this run");
     await expect(retryStatus).not.toContainText("untouched");
     // All three remain Open: neither safe driver failure may leave a false Working claim.
     await expect(page.locator(".cm-commentHighlight-working")).toHaveCount(0);
     await expect(page.locator(".cm-commentHighlight-open")).toHaveCount(3);
     await expect(page.locator(".cm-commentHighlight-addressed-pending")).toHaveCount(0);
-    await expect(page.locator('[data-card-kind="change-set"]').last()).toContainText(
-      "ADDRESSED 3 COMMENTS · Agent",
-    );
+    await expect(page.locator('[data-card-kind="change-set"]')).toHaveCount(0);
+
+    // Each failed run's card accounts for its three comments, and still does after a reload (#334).
+    const accounts = page.locator(".batch-delivery-status__counts");
+    const nothing = "Delivered: 0 comments · Not delivered: 3 comments";
+    await expect(accounts).toHaveText([nothing, nothing]);
+    await reopenAfterBackendChange(page);
+    await expect(accounts).toHaveText([nothing, nothing]);
   });
 
   test("a comment made on an edited buffer is marked in the document once the save names the buffer's revision (#1121)", async ({

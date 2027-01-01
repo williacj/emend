@@ -12,6 +12,7 @@ use tauri::{AppHandle, State};
 
 use crate::agent::project::SharedOpenProject;
 use crate::store::comments::LinkedChangeDecision;
+use crate::store::log::AppLog;
 use crate::store::project_identity;
 use crate::store::superseded_drafts;
 use crate::store::tab_session::{
@@ -77,6 +78,7 @@ pub struct SessionPayload {
 pub struct TabSessionCoordinator {
     writers: Mutex<HashMap<PathBuf, ActiveWriter>>,
     app_local_data_dir: PathBuf,
+    log: AppLog,
 }
 
 struct ActiveWriter {
@@ -99,7 +101,14 @@ impl TabSessionCoordinator {
         TabSessionCoordinator {
             writers: Mutex::new(HashMap::new()),
             app_local_data_dir,
+            log: AppLog::default(),
         }
+    }
+
+    /// Records what a save could not clean up in the project's log.
+    pub fn logging(mut self, log: AppLog) -> TabSessionCoordinator {
+        self.log = log;
+        self
     }
 }
 
@@ -490,7 +499,11 @@ pub fn save_tab_session_on(
             "an untitled recovery buffer exceeds the durable session cap".into(),
         ));
     }
-    crate::store::tab_session::save(&canonical, &materialized)?;
+    crate::store::tab_session::save_logging(
+        &canonical,
+        &materialized,
+        &coordinator.log.project(&canonical),
+    )?;
     let revision = session_revision(&materialized)?;
     Ok(TabSessionReceipt {
         revision,
@@ -983,6 +996,7 @@ mod tests {
                 note: Some("why".into()),
             }],
             decided: vec!["chg-2".into()],
+            rejected: vec!["chg-2".into()],
         });
 
         save_tab_session_on(

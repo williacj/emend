@@ -72,6 +72,8 @@ export type ParsedChange = ChangeIdentity &
 export interface BufferChanges {
   live: { id: string; from: number; to: number }[];
   decided: string[];
+  /** Those of `decided` that were rejected; the rest were accepted. Absent when none was. */
+  rejected?: string[];
 }
 
 /** Keep (`accept`) or discard (`reject`) a change — mirrors `textops::apply::Decision`. */
@@ -94,10 +96,26 @@ export interface LiveChange {
   full: ChangeSpan;
   underline?: ChangeSpan;
   strike?: ChangeSpan;
+  /** Where the marker itself is now. Unlike `full`, it does not grow to take in text typed against
+   * either end, so a moved marker can be followed (FR-AGENT-9). */
+  marker?: ChangeSpan;
+  /** Set while the marker is gone from the text, so the change can follow it back. */
+  lifted?: Lifted;
   /** Who made the change, from its stored record; absent where nothing recorded it. */
   author?: string;
   /** Optional agent note (from the delivery metadata, not the marker) shown in the popover. */
   note?: string;
+}
+
+/** What was removed with a marker: enough to know it again when it is inserted elsewhere. */
+interface Lifted {
+  /** The marker's own text. */
+  text: string;
+  /** The text removed with it, without outer line breaks, and where the marker sat in that. */
+  chunk: string;
+  at: number;
+  /** The change as it was, to be shifted to wherever the marker returns. */
+  change: LiveChange;
 }
 
 /** Payload seeding the field from a fresh backend parse — plus optional grouping/notes overrides. */
@@ -122,8 +140,9 @@ export interface TrackedChangesSeed {
   groups?: string[][];
   /** Agent notes by change id (from the MCP delivery, if any). */
   notes?: Record<string, string>;
-  /** The ids a restored buffer had already decided. */
+  /** The ids a restored buffer had already decided, and those of them it had rejected. */
   decided?: string[];
+  rejected?: string[];
   /** An empty stand-in while a parse is pending, which says nothing about who made what. */
   placeholder?: boolean;
 }
@@ -158,6 +177,8 @@ export interface TrackedChangeGeometry {
   full: ChangeSpan;
   underline?: ChangeSpan;
   strike?: ChangeSpan;
+  /** Given only to bring back a marker's place; otherwise it follows the text by its own mapping. */
+  marker?: ChangeSpan;
 }
 
 /** Replace only the mapped spans of existing live changes. The effect is position-aware because
@@ -237,7 +258,7 @@ function autoGroups(changes: ParsedChange[]): string[][] {
  * adjacency among themselves — so `textops::apply::Grouping`'s disjointness holds by construction.
  * A caller's explicit `seed.groups` is applied last, on top of both. */
 export function seedToLiveChanges(seed: TrackedChangesSeed): LiveChange[] {
-  const live = seed.changes.map(toLiveChange);
+  const live = seed.changes.map((change) => ({ ...toLiveChange(change), marker: change.full }));
   const byId = new Map(live.map((c) => [c.id, c]));
   // Document-order index per id, used only to pick a group's canonical member (below) — never to
   // compare or sort ids themselves, since an id is opaque (TD-16 ruling 1).
@@ -277,7 +298,150 @@ function mapLiveChange(change: LiveChange, mapping: ChangeDesc): LiveChange {
     full: mapSpan(change.full, mapping),
     underline: change.underline && mapSpan(change.underline, mapping),
     strike: change.strike && mapSpan(change.strike, mapping),
+    marker: change.marker && mapMarker(change.marker, mapping),
   };
+}
+
+/** Maps a marker's span inward, so it takes in nothing typed against either end. Deleting the
+ * marker leaves it empty or inverted. */
+function mapMarker(marker: ChangeSpan, mapping: ChangeDesc): ChangeSpan {
+  return { from: mapping.mapPos(marker.from, 1), to: mapping.mapPos(marker.to, -1) };
+}
+
+function hasMarker(marker: ChangeSpan | undefined): marker is ChangeSpan {
+  return !!marker && marker.from < marker.to;
+}
+
+/** What to look for to find `change` again, when `tr` removes its whole marker. */
+function lift(change: LiveChange, tr: Transaction): Lifted | undefined {
+  const { marker } = change;
+  if (!hasMarker(marker)) return undefined;
+  let lifted: Lifted | undefined;
+  tr.changes.iterChangedRanges((from, to) => {
+    if (from > marker.from || to < marker.to) return;
+    const removed = tr.startState.sliceDoc(from, to);
+    const leading = removed.length - removed.replace(/^\n+/, "").length;
+    const chunk = removed.slice(leading).replace(/\n+$/, "");
+    const start = from + leading;
+    lifted = {
+      text: tr.startState.sliceDoc(marker.from, marker.to),
+      chunk,
+      at: marker.from - start,
+      // Text typed against the marker travels with it only if it was removed with it.
+      change: {
+        ...change,
+        full: {
+          from: Math.max(change.full.from, start),
+          to: Math.min(change.full.to, start + chunk.length),
+        },
+      },
+    };
+  });
+  return lifted;
+}
+
+/** The lifted change, with its marker now starting at `at`. `alone` says that only the marker's
+ * own text was found there, not what was removed with it. */
+function setDown({ change }: Lifted, at: number, alone: boolean): LiveChange {
+  const by = at - change.marker!.from;
+  const shift = (span: ChangeSpan) => ({ from: span.from + by, to: span.to + by });
+  return {
+    ...change,
+    full: shift(alone ? change.marker! : change.full),
+    underline: change.underline && shift(change.underline),
+    strike: change.strike && shift(change.strike),
+    marker: shift(change.marker!),
+    lifted: undefined,
+  };
+}
+
+/**
+ * Keeps a change with its marker when the marker is moved: cut and pasted, dragged, or carried by a
+ * line move. A save says which marker is each change's (FR-AGENT-9), and mapping positions cannot
+ * follow text out of the document and back. A marker returns where text holding what was removed
+ * with it is inserted, or else where its own text is, if only one lifted change has that text. One
+ * copied before it was deleted is found at the copy. Where two changes could be the same marker,
+ * neither is.
+ */
+function followMovedMarkers(
+  before: readonly LiveChange[],
+  after: LiveChange[],
+  tr: Transaction,
+): LiveChange[] {
+  const previous = new Map(before.map((change) => [change.id, change]));
+  const taken = new Set<number>();
+  const lost: { index: number; lifted: Lifted; justNow: boolean }[] = [];
+  const next = after.map((change, index) => {
+    if (hasMarker(change.marker)) {
+      taken.add(change.marker.from);
+      return change.lifted ? { ...change, lifted: undefined } : change;
+    }
+    const was = previous.get(change.id);
+    const justNow = was && lift(was, tr);
+    const lifted = justNow || change.lifted;
+    if (!lifted) return change;
+    lost.push({ index, lifted, justNow: !!justNow });
+    return { ...change, lifted };
+  });
+  if (lost.length === 0) return next;
+
+  const inserted: { from: number; text: string }[] = [];
+  tr.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+    if (to > from) inserted.push({ from, text: tr.state.sliceDoc(from, to) });
+  });
+  const insertedAt = (needle: string, offset: number) => {
+    for (const { from, text } of inserted) {
+      const at = text.indexOf(needle);
+      if (at >= 0) return from + at + offset;
+    }
+    return undefined;
+  };
+  const onlyCopyAt = (text: string) => {
+    const doc = tr.state.sliceDoc();
+    const found: number[] = [];
+    for (let at = doc.indexOf(text); at >= 0; at = doc.indexOf(text, at + 1)) {
+      if (!taken.has(at)) found.push(at);
+    }
+    return found.length === 1 ? found[0] : undefined;
+  };
+  const claims = new Map<number, ((typeof lost)[number] & { alone: boolean })[]>();
+  for (const entry of lost) {
+    const { text, chunk, at } = entry.lifted;
+    let start = insertedAt(chunk, at);
+    const alone = start === undefined;
+    if (alone && lost.filter((other) => other.lifted.text === text).length === 1) {
+      start = insertedAt(text, 0) ?? (entry.justNow ? onlyCopyAt(text) : undefined);
+    }
+    if (start === undefined || taken.has(start)) continue;
+    claims.set(start, [...(claims.get(start) ?? []), { ...entry, alone }]);
+  }
+  for (const [start, [claimant, ...rivals]] of claims) {
+    if (rivals.length === 0) next[claimant.index] = setDown(claimant.lifted, start, claimant.alone);
+  }
+  return next;
+}
+
+/**
+ * The changes in document order, as navigation reads them, with no change's span reaching into
+ * another's marker. A span grows to take in what is inserted against it, and a marker moved there
+ * would otherwise be removed by deciding its neighbour.
+ */
+function keepApart(changes: readonly LiveChange[]): LiveChange[] {
+  const placed = changes
+    .filter((change) => hasMarker(change.marker))
+    .sort((a, b) => a.marker!.from - b.marker!.from);
+  const clipped = new Map<LiveChange, LiveChange>();
+  placed.forEach((change, index) => {
+    const { full, marker } = change;
+    const before = placed[index - 1]?.marker!.to;
+    const after = placed[index + 1]?.marker!.from;
+    const from = before !== undefined && before <= marker!.from ? Math.max(full.from, before) : full.from;
+    const to = after !== undefined && after >= marker!.to ? Math.min(full.to, after) : full.to;
+    if (from !== full.from || to !== full.to) clipped.set(change, { ...change, full: { from, to } });
+  });
+  return changes
+    .map((change) => clipped.get(change) ?? change)
+    .sort((a, b) => a.full.from - b.full.from || a.full.to - b.full.to);
 }
 
 function geometryOf(change: LiveChange): TrackedChangeGeometry {
@@ -286,6 +450,7 @@ function geometryOf(change: LiveChange): TrackedChangeGeometry {
     full: change.full,
     underline: change.underline,
     strike: change.strike,
+    marker: change.marker,
   };
 }
 
@@ -298,6 +463,7 @@ function mapGeometry(
     full: mapSpan(geometry.full, mapping),
     underline: geometry.underline && mapSpan(geometry.underline, mapping),
     strike: geometry.strike && mapSpan(geometry.strike, mapping),
+    marker: geometry.marker && mapMarker(geometry.marker, mapping),
   };
 }
 
@@ -371,11 +537,12 @@ export const trackedChangesField = StateField.define<LiveChange[]>({
               full: replacement.full,
               underline: replacement.underline,
               strike: replacement.strike,
+              marker: replacement.marker ?? change.marker,
             }
           : change;
       });
     }
-    return next;
+    return tr.docChanged ? keepApart(followMovedMarkers(value, next, tr)) : next;
   },
 });
 
@@ -442,6 +609,18 @@ function invertTrackedChangeEffects(tr: Transaction): readonly StateEffect<unkno
       }
     }
   }
+  // Positions cannot be mapped back into deleted text, so undoing a cut has to restore them.
+  if (tr.docChanged) {
+    for (const change of trackedChanges(tr.startState)) {
+      if (!change.marker || tr.effects.some((e) => e.is(dropTrackedChanges) && e.value.includes(change.id))) {
+        continue;
+      }
+      const after = mapMarker(change.marker, tr.changes);
+      if (change.marker.from < change.marker.to && after.from >= after.to) {
+        (priorGeometry ??= []).push(geometryOf(change));
+      }
+    }
+  }
   if (restored) out.push(restoreTrackedChanges.of(restored));
   if (redropped) out.push(dropTrackedChanges.of(redropped));
   if (priorGeometry) out.push(setTrackedChangeGeometry.of(priorGeometry));
@@ -453,25 +632,55 @@ export function trackedChanges(state: EditorState): LiveChange[] {
   return state.field(trackedChangesField, false) ?? [];
 }
 
-/** The ids this buffer has accepted or rejected, kept in step with undo and redo; `null` until a
- * parse has said what the buffer holds. */
-export const decidedChangesField = StateField.define<string[] | null>({
+/** Forgets the decisions made over text the buffer has thrown away unsaved. */
+export const forgetDecisions = StateEffect.define<void>();
+
+/** The ids a buffer has decided. `rejected` outlives an undo, because the redo that follows does
+ * not say which decision it repeats. */
+interface Decided {
+  ids: string[];
+  rejected: ReadonlySet<string>;
+}
+
+/** The changes this buffer has accepted or rejected, kept in step with undo and redo; `null` until
+ * a parse has said what the buffer holds. */
+export const decidedChangesField = StateField.define<Decided | null>({
   create: () => null,
   update(value, tr) {
     let next = value;
     for (const effect of tr.effects) {
       if (effect.is(seedTrackedChanges)) {
-        next = effect.value.placeholder ? null : (effect.value.decided ?? []);
+        const { placeholder, changes, decided = [], rejected = [] } = effect.value;
+        // A reseed of the same buffer keeps what it has decided and the parse no longer lists.
+        const listed = new Set(changes.map((change) => change.id));
+        const kept = next?.ids.filter((id) => !listed.has(id)) ?? [];
+        next = placeholder ? null : {
+          ids: [...new Set([...kept, ...decided])],
+          rejected: new Set([...(next?.rejected ?? []), ...rejected]),
+        };
       }
-      if (effect.is(dropTrackedChanges)) next = [...(next ?? []), ...effect.value];
-      if (effect.is(restoreTrackedChanges)) {
+      if (effect.is(dropTrackedChanges)) {
+        const rejected = new Set(next?.rejected);
+        if (tr.isUserEvent(REJECT_USER_EVENT)) effect.value.forEach((id) => rejected.add(id));
+        if (tr.isUserEvent(ACCEPT_USER_EVENT)) effect.value.forEach((id) => rejected.delete(id));
+        next = { ids: [...new Set([...(next?.ids ?? []), ...effect.value])], rejected };
+      }
+      if (effect.is(restoreTrackedChanges) && next) {
         const restored = new Set(effect.value.map((change) => change.id));
-        next = next?.filter((id) => !restored.has(id)) ?? null;
+        next = { ...next, ids: next.ids.filter((id) => !restored.has(id)) };
       }
+      if (effect.is(forgetDecisions) && next) next = { ...next, ids: [] };
     }
     return next;
   },
 });
+
+/** The decided ids, with those rejected named again, as a save and hot exit both send them. */
+function decisionsOf(decided: Decided | null | undefined) {
+  const ids = decided?.ids ?? [];
+  const rejected = ids.filter((id) => decided!.rejected.has(id));
+  return { decided: ids, ...(rejected.length > 0 ? { rejected } : {}) };
+}
 
 /** The first inner segment, which text typed against the outside of the marker leaves exact. */
 function innerSpan(change: LiveChange): ChangeSpan {
@@ -483,8 +692,8 @@ function innerSpan(change: LiveChange): ChangeSpan {
  * nothing to say. */
 export function bufferChanges(state: EditorState): BufferChanges | undefined {
   const live = trackedChanges(state).map((change) => ({ id: change.id, ...innerSpan(change) }));
-  const decided = state.field(decidedChangesField, false) ?? [];
-  return live.length === 0 && decided.length === 0 ? undefined : { live, decided };
+  const decisions = decisionsOf(state.field(decidedChangesField, false));
+  return live.length === 0 && decisions.decided.length === 0 ? undefined : { live, ...decisions };
 }
 
 /** [`bufferChanges`] for a save of `content`, only while the view still holds exactly that. */
@@ -517,6 +726,7 @@ export function attributionFor(
 export function unsavedAttribution(state: EditorState): UnsavedAttribution | undefined {
   const decided = state.field(decidedChangesField, false);
   if (!decided) return undefined;
+  const decisions = decisionsOf(decided);
   const attributed = trackedChanges(state).filter((change) => change.author !== undefined);
   const changes = attributed.map((change) => ({
     id: change.id,
@@ -529,8 +739,10 @@ export function unsavedAttribution(state: EditorState): UnsavedAttribution | und
   }));
   const text = serializeDocumentState(state);
   // With no change, decision or marker, there is nothing a record could be wrongly given to.
-  if (changes.length === 0 && decided.length === 0 && !/\{(\+\+|--|~~)/.test(text)) return undefined;
-  return { digest: textDigest(text), changes, decided };
+  if (changes.length === 0 && decisions.decided.length === 0 && !/\{(\+\+|--|~~)/.test(text)) {
+    return undefined;
+  }
+  return { digest: textDigest(text), changes, ...decisions };
 }
 
 /** A parse of a restored buffer, with each change attributed as that buffer had it. The

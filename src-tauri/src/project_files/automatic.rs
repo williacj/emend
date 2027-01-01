@@ -30,6 +30,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::{NormalizedEvent, ProjectFiles, ProjectFilesError, ProjectFilesSnapshot};
+use crate::store::log::{ProjectEvent, ProjectLog};
 
 /// How long the shipped scheduler lets a native burst settle before it refreshes. Long enough that
 /// one editor save (write, metadata, close) is one refresh; short enough that a rail update still
@@ -92,6 +93,7 @@ pub struct QuietWindowScheduler {
     requests: Option<Sender<Arc<dyn Fn() + Send + Sync>>>,
     shutdown: Arc<SchedulerShutdown>,
     worker: Option<JoinHandle<()>>,
+    log: ProjectLog,
 }
 
 /// The scheduler's stop signal, shared with its worker: a waitable flag rather than a plain one, so
@@ -153,6 +155,7 @@ impl QuietWindowScheduler {
             requests: Some(requests),
             shutdown,
             worker: Some(worker),
+            log: ProjectLog::default(),
         }
     }
 }
@@ -187,10 +190,7 @@ impl RefreshScheduler for QuietWindowScheduler {
             // no-op (FR-X-5): the rail keeps showing the last completed generation, and this says
             // why. The user still has `[Refresh]`.
             if requests.send(task).is_err() {
-                eprintln!(
-                    "Emend project-files refresh scheduler is no longer running; this project's \
-                     tree will only update when refreshed explicitly"
-                );
+                self.log.record(ProjectEvent::ProjectFilesRefreshStopped);
             }
         }
     }
@@ -272,11 +272,18 @@ impl AutomaticRefresh {
         project_files: Arc<ProjectFiles>,
         observer: Option<Arc<dyn ProjectFilesObserver>>,
     ) -> AutomaticRefresh {
-        AutomaticRefresh::new(
-            project_files,
-            Arc::new(QuietWindowScheduler::new(NATIVE_EVENT_QUIET_WINDOW)),
-            observer,
-        )
+        AutomaticRefresh::shipped_logging(project_files, observer, ProjectLog::default())
+    }
+
+    /// [`shipped`](Self::shipped), recording a scheduler that has stopped in `log`.
+    pub fn shipped_logging(
+        project_files: Arc<ProjectFiles>,
+        observer: Option<Arc<dyn ProjectFilesObserver>>,
+        log: ProjectLog,
+    ) -> AutomaticRefresh {
+        let mut scheduler = QuietWindowScheduler::new(NATIVE_EVENT_QUIET_WINDOW);
+        scheduler.log = log;
+        AutomaticRefresh::new(project_files, Arc::new(scheduler), observer)
     }
 
     pub fn new(

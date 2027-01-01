@@ -660,6 +660,8 @@ enum RunTerminal {
     Completed,
     Stopped,
     Failed,
+    /// Failed with no live run behind it: reconciled at load.
+    Lost,
 }
 
 impl Thread {
@@ -1067,14 +1069,18 @@ fn apply_event(
                 // supersedes whatever the previous run's note said.
                 thread.concluded_run = None;
                 if let Some(terminal) = thread.terminal_runs.get(run_id).copied() {
-                    if thread.pending_addresses.is_empty() {
+                    // An exit note is owed where the thread was shown as Working, or its run was
+                    // lost.
+                    if (*started || terminal == RunTerminal::Lost)
+                        && thread.pending_addresses.is_empty()
+                    {
                         thread.concluded_run = match terminal {
                             RunTerminal::Delivered | RunTerminal::Completed => None,
                             RunTerminal::Stopped => Some(ConcludedRun {
                                 run_id: run_id.clone(),
                                 outcome: RunConclusion::Stopped,
                             }),
-                            RunTerminal::Failed => Some(ConcludedRun {
+                            RunTerminal::Failed | RunTerminal::Lost => Some(ConcludedRun {
                                 run_id: run_id.clone(),
                                 outcome: RunConclusion::Failed,
                             }),
@@ -1094,32 +1100,42 @@ fn apply_event(
                     .position(|address| address.run_id == *run_id)
                 {
                     activity = true;
-                    let corrected = thread.pending_addresses.remove(position).corrected;
+                    let ended = thread.pending_addresses.remove(position);
                     thread.project_primary_address();
-                    thread.concluded_run = (!corrected && thread.pending_addresses.is_empty())
-                        .then_some(ConcludedRun {
-                            run_id: run_id.clone(),
-                            outcome: RunConclusion::Stopped,
-                        });
+                    thread.concluded_run =
+                        (ended.started && !ended.corrected && thread.pending_addresses.is_empty())
+                            .then_some(ConcludedRun {
+                                run_id: run_id.clone(),
+                                outcome: RunConclusion::Stopped,
+                            });
                 }
             }
         }
         EventKind::AddressFailed { run_id } => {
             if let Some(thread) = threads.get_mut(thread_id) {
-                thread.record_run_terminal(run_id, RunTerminal::Failed);
+                // Only load reconciliation writes a conclusion as the app.
+                let lost = event.author == APP_AUTHOR;
+                let terminal = if lost {
+                    RunTerminal::Lost
+                } else {
+                    RunTerminal::Failed
+                };
+                thread.record_run_terminal(run_id, terminal);
                 if let Some(position) = thread
                     .pending_addresses
                     .iter()
                     .position(|address| address.run_id == *run_id)
                 {
                     activity = true;
-                    let corrected = thread.pending_addresses.remove(position).corrected;
+                    let ended = thread.pending_addresses.remove(position);
                     thread.project_primary_address();
-                    thread.concluded_run = (!corrected && thread.pending_addresses.is_empty())
-                        .then_some(ConcludedRun {
-                            run_id: run_id.clone(),
-                            outcome: RunConclusion::Failed,
-                        });
+                    thread.concluded_run = ((ended.started || lost)
+                        && !ended.corrected
+                        && thread.pending_addresses.is_empty())
+                    .then_some(ConcludedRun {
+                        run_id: run_id.clone(),
+                        outcome: RunConclusion::Failed,
+                    });
                 }
             }
         }
@@ -2257,6 +2273,43 @@ mod fold_tests {
             !thread.pending_run_started,
             "targeting alone is not per-thread start evidence"
         );
+    }
+
+    #[test]
+    fn a_batch_target_never_started_carries_no_exit_note_in_any_event_order() {
+        for end in [
+            address_stopped("end-1", "c1", "you", 2, "batch-1"),
+            address_failed("end-1", "c1", "you", 2, "batch-1"),
+        ] {
+            // P5 may sort the conclusion ahead of the Address event it concludes.
+            let mut early = end.clone();
+            early.timestamp = 0;
+            for conclusion in [end, early] {
+                let state = fold([
+                    create("c1", None, "alice", 0, "why here?"),
+                    address_targeted("a1", "c1", "you", 1, "batch-1"),
+                    conclusion,
+                ]);
+                let thread = &state.threads["c1"];
+                assert!(thread.pending_run.is_none());
+                assert!(thread.concluded_run.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_target_whose_run_was_lost_keeps_the_failed_note_in_any_event_order() {
+        for ts in [0, 2] {
+            let state = fold([
+                create("c1", None, "alice", 0, "why here?"),
+                address_targeted("a1", "c1", "you", 1, "batch-1"),
+                address_failed("end-1", "c1", APP_AUTHOR, ts, "batch-1"),
+            ]);
+            assert_eq!(
+                state.threads["c1"].concluded_run.as_ref().unwrap().outcome,
+                RunConclusion::Failed
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@
 //! place. The direct open seam remains for startup/test-driver construction. Closing still shares
 //! the run queue's idle lock, so its D21 server/watchdog boundary cannot end mid-turn.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
@@ -31,6 +32,7 @@ use crate::project_files::{
 };
 use crate::store::lock as store_lock;
 use crate::store::lock::ProjectLockGuard;
+use crate::store::log::{AppEvent, AppLog, ErrorValue, OpenRoute, OpenStage};
 use crate::store::recent_projects;
 
 /// A command-level error (§3.1 typed errors).
@@ -68,8 +70,17 @@ pub fn list_recent_projects_on(
     app_local_data_dir: &std::path::Path,
     home: Option<&std::path::Path>,
 ) -> Result<Vec<RecentProject>, CommandError> {
+    list_recent_projects_logging(app_local_data_dir, home, &AppLog::default())
+}
+
+/// [`list_recent_projects_on`], recording a list that cannot be read.
+pub fn list_recent_projects_logging(
+    app_local_data_dir: &std::path::Path,
+    home: Option<&std::path::Path>,
+    log: &AppLog,
+) -> Result<Vec<RecentProject>, CommandError> {
     let entries = recent_projects::load(app_local_data_dir).map_err(|error| {
-        eprintln!("Emend could not read the recent list: {error}");
+        log.record(AppEvent::RecentListReadFailed(ErrorValue::io(&error)));
         CommandError::RecentUnavailable(error.to_string())
     })?;
     Ok(entries
@@ -89,12 +100,15 @@ pub fn list_recent_projects_on(
 }
 
 #[tauri::command]
-pub fn list_recent_projects(app: AppHandle) -> Result<Vec<RecentProject>, CommandError> {
+pub fn list_recent_projects(
+    app: AppHandle,
+    log: State<'_, AppLog>,
+) -> Result<Vec<RecentProject>, CommandError> {
     let data = app
         .path()
         .app_local_data_dir()
         .map_err(|error| CommandError::RecentUnavailable(error.to_string()))?;
-    list_recent_projects_on(&data, app.path().home_dir().ok().as_deref())
+    list_recent_projects_logging(&data, app.path().home_dir().ok().as_deref(), &log)
 }
 
 /// The channel [`TauriProjectFilesEmitter`] pushes every automatic project-files refresh transition
@@ -160,6 +174,10 @@ pub fn tauri_observers(app: &AppHandle) -> ProjectObservers {
         project_files: Some(
             Arc::new(TauriProjectFilesEmitter(app.clone())) as Arc<dyn ProjectFilesObserver>
         ),
+        log: app
+            .try_state::<AppLog>()
+            .map(|log| log.inner().clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -224,6 +242,28 @@ pub fn adopt_project_with_ownership_on(
         observers,
     )
     .map_err(|error| CommandError::Bind(error.to_string()))?;
+    install_adopted(session, project)
+}
+
+/// [`adopt_project_with_ownership_on`] for startup routing, which keeps the error of a failed open
+/// so its log record can state the error's kind and code (TD-34).
+pub(crate) fn adopt_for_route(
+    session: &SharedOpenProject,
+    root: &std::path::Path,
+    ownership: ProjectLockGuard,
+    observers: ProjectObservers,
+    app_local_data_dir: &std::path::Path,
+) -> std::io::Result<()> {
+    let project = OpenProject::open_owning_persisting_provider_session(
+        root,
+        ownership,
+        app_local_data_dir,
+        observers,
+    )?;
+    install_adopted(session, project).map_err(|error| std::io::Error::other(format!("{error:?}")))
+}
+
+fn install_adopted(session: &SharedOpenProject, project: OpenProject) -> Result<(), CommandError> {
     let mut guard = lock(session);
     if guard.is_some() {
         return Err(CommandError::InvalidArguments(
@@ -249,7 +289,7 @@ pub(crate) fn install_owner_activation_on(
     session: &SharedOpenProject,
     app_local_data_dir: &std::path::Path,
     window: std::sync::Arc<dyn OwnerWindow + Send + Sync>,
-) -> Result<bool, CommandError> {
+) -> std::io::Result<bool> {
     let mut session = lock(session);
     let Some(project) = session.as_mut() else {
         return Ok(false);
@@ -258,8 +298,7 @@ pub(crate) fn install_owner_activation_on(
         return Ok(false);
     }
     let registry_dir = store_lock::registry_dir(app_local_data_dir, project.root());
-    let service = OwnerActivationService::start(registry_dir, window)
-        .map_err(|error| CommandError::Bind(error.to_string()))?;
+    let service = OwnerActivationService::start(registry_dir, window)?;
     Ok(project.install_owner_activation(service))
 }
 
@@ -271,11 +310,19 @@ fn open_project_after_fast_path(
     observers: ProjectObservers,
     app_local_data_dir: Option<&std::path::Path>,
 ) -> Result<(), CommandError> {
+    let log = observers.log.clone();
     let project = match app_local_data_dir {
         Some(dir) => OpenProject::open_persisting_provider_session(&root, dir, observers),
         None => OpenProject::open(&root, observers),
     }
-    .map_err(|e| CommandError::Bind(e.to_string()))?;
+    .map_err(|e| {
+        log.record(AppEvent::ProjectOpenFailed {
+            route: OpenRoute::InApp,
+            stage: OpenStage::Open,
+            error: ErrorValue::io(&e),
+        });
+        CommandError::Bind(e.to_string())
+    })?;
     let mut guard = lock(session);
     if guard.as_ref().is_some_and(|open| open.is_root(&root)) {
         return Ok(());
@@ -295,14 +342,57 @@ pub fn close_project_on(session: &SharedOpenProject, queue: &RunQueue) -> Result
         return Ok(());
     }
 
+    let mut previous = None;
     queue
         .run_if_idle(|| {
-            let previous = lock(session).take();
-            drop(previous);
+            previous = lock(session).take();
             Ok::<_, CommandError>(ProjectTransition::Closed(()))
         })
         .ok_or_else(run_active)??;
+    // Outside both locks: the drop waits for the closing checkpoint (TD-8).
+    drop(previous);
     Ok(())
+}
+
+/// Whether an exit request has already started the open project's closing checkpoint.
+#[derive(Default)]
+pub struct ClosingHistory(AtomicBool);
+
+/// Runs the open project's closing checkpoint (TD-8) before the app ends, which drops nothing.
+/// Returns whether the exit must be held back. The first such request gets `exit` called once the
+/// checkpoint is over, from a thread of its own, so the UI thread never waits.
+pub fn close_history_before_exit_on(
+    session: &SharedOpenProject,
+    closing: &ClosingHistory,
+    exit: impl FnOnce() + Send + 'static,
+) -> bool {
+    let spawn = |close| {
+        std::thread::spawn(close);
+    };
+    close_history_before_exit_spawning(session, closing, spawn, exit)
+}
+
+/// [`close_history_before_exit_on`], where a test decides when the waiting thread runs.
+#[doc(hidden)]
+pub fn close_history_before_exit_spawning(
+    session: &SharedOpenProject,
+    closing: &ClosingHistory,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>),
+    exit: impl FnOnce() + Send + 'static,
+) -> bool {
+    let Some(history) = lock(session).as_ref().map(OpenProject::history) else {
+        return false;
+    };
+    if closing.0.swap(true, Ordering::SeqCst) {
+        return history.is_close_waiting();
+    }
+    // Before the waiting thread runs, so that a request made meanwhile is held too.
+    history.begin_close();
+    spawn(Box::new(move || {
+        history.close();
+        exit();
+    }));
+    true
 }
 
 /// TD-18's extractor-free first-load/explicit-refresh seam. Both UI triggers call this same
@@ -329,7 +419,9 @@ pub fn project_path_is_enumerable_on(path: &str) -> bool {
 
 /// Opens `root` as *the* project: binds its TD-1 MCP server, stands up its D21 watchdog over the
 /// one protected set they share, and replaces whatever project was open before while idle (M7).
-#[tauri::command]
+///
+/// Off the UI thread, as replacing a project waits for its closing checkpoint (§3.2c).
+#[tauri::command(async)]
 pub fn open_project(
     app: AppHandle,
     session: State<SharedOpenProject>,
@@ -367,7 +459,9 @@ pub async fn route_project_open(
 
 /// Closes the open project: the bound MCP server is unbound (accept loop stopped, socket closed) and
 /// its per-session bearer token stops being honored before this returns (FR-X-2).
-#[tauri::command]
+///
+/// Off the UI thread, as the close waits for the closing checkpoint (§3.2c).
+#[tauri::command(async)]
 pub fn close_project(
     session: State<SharedOpenProject>,
     queue: State<RunQueue>,

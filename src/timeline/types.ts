@@ -1,8 +1,8 @@
 // ABOUTME: The base timeline-card contract (§3.1 `timeline/`) — every card kind (chat, change-set
 // ABOUTME: P2a-14, comment P2a-18, agent activity, review…) extends `TimelineCardBase` by adding a
 // ABOUTME: new `kind` variant here and a renderer for it, never by modifying the base card component.
-import type { Anchor, CommentThread } from "../comments/types";
-import type { ActivityLine, LandedWork, RunPhase } from "./agentActivity";
+import type { Anchor, BatchAddressOutcome, CommentThread } from "../comments/types";
+import type { ActivityLine, LandedWork, PostedReply, RunPhase } from "./agentActivity";
 
 export interface TimelineCardBase {
   /** Stable identity for React keys and future selection/deep-linking; never reused. */
@@ -114,10 +114,13 @@ export interface ChangeSetChange {
    * set (D5: fine-grained per-section chunking is a P2 delivery concern — this field only groups
    * whatever chunking the delivery already has). */
   section: string;
-  /** The comment thread this change addresses, present exactly when the owning card groups by
-   * comment (J4 batch, P2b-3b) instead of by section (P2a-14's original shape) — matches one of
-   * that card's `commentGroups[].commentId`. Omitted on a section-grouped card. */
-  commentId?: string;
+  /** The comment threads this change answers, present exactly when the owning card groups by
+   * comment (J4 batch) instead of by section — each matches one of that card's
+   * `commentGroups[].commentId`; empty where the change answers none. Omitted on a section-grouped
+   * card. */
+  commentIds?: string[];
+  /** The document this change is in, set only on a card whose changes span several documents. */
+  doc?: string;
   /** The removed / original side — empty/absent for a pure insertion. */
   oldText?: string;
   /** The added / replacement side — empty/absent for a pure deletion. */
@@ -135,7 +138,7 @@ export type ChangeSetSeverity = "C" | "H" | "M" | "L";
 
 /**
  * One comment a grouped-by-comment change-set card (J4 batch, P2b-3b) groups changes under —
- * ux-design.md §2's `▸ ● H Eph 4:22 quote (2 chg)`. `commentId` is the thread `changes[].commentId`
+ * ux-design.md §2's `▸ ● H Eph 4:22 quote (2 chg)`. `commentId` is the thread `changes[].commentIds`
  * matches against; deciding this group's changes is this card's job, but resolving/reopening that
  * thread from the decision is the caller's (thread-state authority lives with the batch-address
  * trigger card, P2b-3a, and the backend fold — not this rendering card, FR-CMT-7).
@@ -196,6 +199,8 @@ export interface ChangeSetCard extends TimelineCardBase {
    * triageable — it fails closed).
    */
   generation: string | null;
+  /** Each document's latest parse generation, on a card whose changes span several documents. */
+  generations?: Record<string, string | null>;
   /** The backend's `propose_changes` change_set_id (TD-4 `ChangeRecord.change_set`) — links every
    * change in this card to its attribution record. */
   changeSetId: string;
@@ -203,7 +208,7 @@ export interface ChangeSetCard extends TimelineCardBase {
   summary: string;
   changes: ChangeSetChange[];
   /** Present exactly when this card groups by comment (J4 batch, P2b-3b) instead of by section
-   * (P2a-14's original shape) — the per-comment group metadata `changes[].commentId` groups
+   * (P2a-14's original shape) — the per-comment group metadata `changes[].commentIds` groups
    * against, in delivery order. `undefined`/omitted renders the original per-section card. */
   commentGroups?: ChangeSetCommentGroup[];
   /** Reply-only defenses (FR-CMT-4) this delivery produced alongside `changes` — rendered
@@ -214,11 +219,45 @@ export interface ChangeSetCard extends TimelineCardBase {
    * "5 replies") — an informational total only; the replies themselves live on the comment
    * threads, not on this card. */
   replyCount?: number;
+  /** The run that delivered, where the delivery named it. */
+  runId?: string;
+  /** Every delivery gathered on an `Address all` card, which may hold more than one. */
+  changeSetIds?: string[];
+  /** An `Address all` card built while the comment links could not be read: it lists what was
+   * delivered, claims no comment was answered, and offers to read again. */
+  groupingUnavailable?: boolean;
 }
 
 /** Frontend-only acknowledgement phases. Rust `RunPhase` has no queued or cancelled counterpart:
  * queued runs have not spawned, so their acknowledgement and cancellation resolve synchronously. */
 export type ClientRunPhase = { phase: "queued"; position: number } | { phase: "cancelled" };
+
+/** What an interrupted `Address all` run delivered, comment by comment (ux-design.md §2 exit
+ * table, "Batch ended part-way"). A change or a reply counts as delivered. */
+export interface BatchDelivery {
+  /** How many targeted comments had something delivered for them. */
+  delivered: number;
+  /** The targeted comments that had nothing delivered. */
+  undelivered: BatchTarget[];
+}
+
+/** A comment an `Address all` run targeted, and what identifies it to the reader. */
+export interface BatchTarget {
+  commentId: string;
+  label: string;
+}
+
+/** Which comments an `Address all` admission took, skipped or never reached (FR-AGENT-6). */
+export type BatchAdmission = Pick<BatchAddressOutcome, "addressed" | "skipped" | "untouched" | "interrupted">;
+
+/** What an `Address all` run's card needs from its admission once the panel no longer holds it. */
+export interface BatchRunContext {
+  /** The document the run addresses. */
+  path: string;
+  admission?: BatchAdmission;
+  /** The targeted comments as they read at admission, for any deleted before the count. */
+  targets?: BatchTarget[];
+}
 
 /** A live-or-resolved agent run (P2a integration #345, J1 Phase A "Working" / ux-design §2 Agent
  * states) — the timeline's rendering of one `agent::run_queue::RunStatus`. `runId` doubles as
@@ -232,6 +271,15 @@ export interface AgentWorkingCard extends TimelineCardBase {
   elapsedSecs: number;
   /** [`RunStatus.landed`](./agentActivity); persisted with the terminal card. */
   landed?: LandedWork[];
+  /** [`RunStatus.replies`](./agentActivity). */
+  replies?: PostedReply[];
+  /** Persisted with an `Address all` run's terminal card, so a reopened app can still report what
+   * was skipped and count what was delivered. */
+  batchRun?: BatchRunContext;
+  /** On a stopped, failed or cancelled `Address all` run; persisted with its terminal card. */
+  batchDelivery?: BatchDelivery;
+  /** The comments could not be read, so `batchDelivery` is still owed. Never persisted. */
+  batchDeliveryUnread?: boolean;
   /** J13 submit-time disclosure on a composer-less comment or batch run; persisted with its
    * terminal card. */
   outboundContext?: string;
@@ -245,6 +293,7 @@ export interface AgentRunCardStatus {
   activity: ActivityLine[];
   elapsedSecs: number;
   landed?: LandedWork[];
+  replies?: PostedReply[];
 }
 
 /**
@@ -412,6 +461,7 @@ export interface CreateChangeSetCardOptions {
   commentGroups?: ChangeSetCommentGroup[];
   defenses?: ChangeSetDefense[];
   replyCount?: number;
+  groupingUnavailable?: boolean;
 }
 
 /** Builds a `ChangeSetCard` for a `propose_changes` delivery — what the session/event wiring
@@ -423,9 +473,11 @@ export function createChangeSetCard(
   changeSetId: string,
   summary: string,
   changes: ChangeSetChange[],
-  { id, timestamp, doc, generation, commentGroups, defenses, replyCount }: CreateChangeSetCardOptions = {},
+  { id, timestamp, doc, generation, commentGroups, defenses, replyCount, groupingUnavailable }:
+    CreateChangeSetCardOptions = {},
 ): ChangeSetCard {
   return {
+    ...(groupingUnavailable && { groupingUnavailable }),
     id: id ?? nextId("change-set"),
     kind: "change-set",
     doc: doc ?? "",
@@ -465,6 +517,7 @@ export function createAgentWorkingCard(
     activity: status.activity,
     elapsedSecs: status.elapsedSecs,
     landed: status.landed,
+    replies: status.replies,
     timestamp: timestamp ?? new Date().toISOString(),
   };
 }

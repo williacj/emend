@@ -28,8 +28,9 @@ use uuid::Uuid;
 
 use super::activity::ActivityLine;
 use super::delivery::LandedWork;
-use super::failure;
-use super::session::{AgentSession, KillHandle, SessionError};
+use super::failure::{self, RunFailure};
+use super::session::{AgentSession, KillHandle, SessionError, SessionExit};
+use crate::store::log::{ErrorValue, FailedRun, FailureCause, RunEnd, RunOutcome};
 
 /// Identifies one run, spawned or still queued — a fresh `run-<uuid>` per [`RunQueue::start`] call.
 pub type RunId = String;
@@ -135,6 +136,17 @@ pub struct RunStatus {
     /// other phase.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub landed: Vec<LandedWork>,
+    /// The replies and defenses an ended run posted, whatever its phase, for `Address all`'s card.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<PostedReply>,
+}
+
+/// One reply a run posted on a thread; `defense` marks a reply-only defense (FR-CMT-4).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostedReply {
+    pub thread_id: String,
+    pub defense: bool,
 }
 
 /// A still-queued run and its 1-based position (FR-AGENT-7 "visibly" — position 1 runs next).
@@ -282,7 +294,7 @@ pub trait RunObserver: Send + Sync {
     /// The implementation calls `claim` once, when it is ready to record the completion, and
     /// records nothing if it answers `false`: the user stopped the run first. After `true`, Stop
     /// no longer applies to the run. `claim` takes the queue lock.
-    fn run_completed(&self, _run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), String> {
+    fn run_completed(&self, _run_id: &str, claim: &dyn Fn() -> bool) -> Result<(), RunFailure> {
         claim();
         Ok(())
     }
@@ -320,14 +332,27 @@ pub trait RunObserver: Send + Sync {
     /// project's next `resume_session_id`, so the *next* spawn can `--resume` the same provider
     /// session instead of every turn cold-starting. The default is inert — a caller with no project
     /// to persist against (a bare `RunQueue` test) needs nothing here.
-    fn session_established(&self, _run_id: &str, _session_id: &str) -> Result<(), String> {
+    fn session_established(&self, _run_id: &str, _session_id: &str) -> Result<(), RunFailure> {
         Ok(())
     }
 
     /// Clears the saved resume identity durably before the one fresh fallback is spawned.
-    fn clear_provider_session(&self, _run_id: &str) -> Result<(), String> {
+    fn clear_provider_session(&self, _run_id: &str) -> Result<(), RunFailure> {
         Ok(())
     }
+
+    /// The run must wait behind another.
+    fn run_queued(&self, _run_id: &str, _request: &RunRequest) {}
+
+    /// The run's CLI started. `resumed` says whether it was asked to resume a session.
+    fn run_started(&self, _run_id: &str, _request: &RunRequest, _resumed: bool) {}
+
+    /// The user cancelled the run while it was queued.
+    fn run_cancelled(&self, _run_id: &str, _request: &RunRequest) {}
+
+    /// Called once for every run that left the queue to start, one whose CLI never started
+    /// included, and before its terminal status is published.
+    fn run_ended(&self, _run_id: &str, _request: &RunRequest, _end: RunEnd) {}
 }
 
 /// The default emitter: does nothing.
@@ -358,6 +383,8 @@ struct ActiveRun {
     activity: Vec<ActivityLine>,
     /// [`RunStatus::landed`].
     landed: Vec<LandedWork>,
+    /// [`RunStatus::replies`].
+    replies: Vec<PostedReply>,
     started_at: Instant,
     /// Set once the run resolves to a terminal phase — freezes [`RunStatus::elapsed_secs`] at that
     /// instant rather than letting it keep drifting forward on every later poll.
@@ -376,6 +403,7 @@ impl ActiveRun {
                 .saturating_duration_since(self.started_at)
                 .as_secs(),
             landed: self.landed.clone(),
+            replies: self.replies.clone(),
         }
     }
 }
@@ -457,6 +485,7 @@ impl RunQueue {
         let mut inner = lock(&self.inner);
         let (spawn_statuses, queued_position) = if active_is_running(&inner) {
             let position = inner.pending.len() + 1;
+            self.observer.run_queued(&id, &request);
             inner.pending.push_back(PendingRun {
                 id: id.clone(),
                 request,
@@ -464,6 +493,7 @@ impl RunQueue {
             (Vec::new(), Some(position))
         } else if !inner.pending.is_empty() {
             let position = inner.pending.len() + 1;
+            self.observer.run_queued(&id, &request);
             inner.pending.push_back(PendingRun {
                 id: id.clone(),
                 request,
@@ -525,7 +555,10 @@ impl RunQueue {
             }
         }
         if let Some(pos) = inner.pending.iter().position(|p| p.id == run_id) {
-            inner.pending.remove(pos);
+            if let Some(cancelled) = inner.pending.remove(pos) {
+                self.observer
+                    .run_cancelled(&cancelled.id, &cancelled.request);
+            }
             return StopOutcome::Cancelled;
         }
         StopOutcome::NotFound
@@ -620,6 +653,7 @@ fn spawn_and_track(
     observer.begin_run(&id, &request);
     let active = match spawner.spawn(&request) {
         Ok(session) => {
+            observer.run_started(&id, &request, session.resume_attempted());
             let kill = session.kill_handle();
             let stop_requested = Arc::new(AtomicBool::new(false));
             let active = ActiveRun {
@@ -630,6 +664,7 @@ fn spawn_and_track(
                 completing: false,
                 activity: Vec::new(),
                 landed: Vec::new(),
+                replies: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: None,
             };
@@ -655,16 +690,33 @@ fn spawn_and_track(
         }
         Err(e) => {
             observer.end_run(&id);
+            let failure = e.failure();
+            observer.run_ended(
+                &id,
+                &request,
+                RunEnd {
+                    outcome: RunOutcome::Failed,
+                    delivered: false,
+                    duration_ms: 0,
+                    failure: Some(FailedRun {
+                        cause: failure.cause,
+                        error: failure.error,
+                        exit_code: None,
+                        provider_output: false,
+                    }),
+                },
+            );
             ActiveRun {
                 id,
                 phase: RunPhase::Failed {
-                    message: e.to_string(),
+                    message: failure.message,
                 },
                 kill: None,
                 stop_requested: Arc::new(AtomicBool::new(false)),
                 completing: false,
                 activity: Vec::new(),
                 landed: Vec::new(),
+                replies: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: Some(Instant::now()),
             }
@@ -676,8 +728,21 @@ fn spawn_and_track(
 }
 
 /// The words for a run whose end Emend could not observe.
-fn unreaped(error: std::io::Error) -> String {
-    failure::quoting("Emend could not tell how Claude Code ended.", error)
+fn unreaped(error: std::io::Error) -> RunFailure {
+    let value = ErrorValue::io(&error);
+    RunFailure::new(
+        FailureCause::ExitUnknown,
+        failure::quoting("Emend could not tell how Claude Code ended.", error),
+    )
+    .with_error(value)
+}
+
+/// What reaping a provider found: why it failed, its exit code, and whether it wrote error output.
+fn reaped(exit: std::io::Result<SessionExit>) -> (Option<RunFailure>, Option<i32>, bool) {
+    match exit {
+        Ok(exit) => (exit.failure(), exit.code(), exit.wrote_stderr()),
+        Err(error) => (Some(unreaped(error)), None, false),
+    }
 }
 
 /// Pops pending requests in order until one spawns successfully or none remain. A failed spawn is
@@ -742,6 +807,7 @@ fn drain_and_advance(
         observer,
         queue_inner,
     } = context;
+    let started_at = Instant::now();
     let drain_session = |session: &mut AgentSession| loop {
         match session.next_event() {
             Ok(Some(event)) => {
@@ -767,7 +833,7 @@ fn drain_and_advance(
                 }
             }
             Ok(None) => break None,
-            Err(e) => break Some(e.to_string()),
+            Err(e) => break Some(session.stream_failure(&e)),
         }
     };
     let mut read_error = drain_session(&mut session);
@@ -790,7 +856,7 @@ fn drain_and_advance(
         .filter(|_| !delivery_landed)
         .map(str::to_string);
     let resume_rejected = session.resume_rejected();
-    let mut provider_error = session.provider_error().map(str::to_string);
+    let mut provider_error = session.provider_error().cloned();
     // Announce the provider session id (if the stream ever produced one) before `end_run` — D4
     // continuity (#1723): whatever this turn established, resumed or fresh, is what the *next*
     // spawn should try to resume, regardless of how this one's own phase resolves below. The CLI's
@@ -812,10 +878,7 @@ fn drain_and_advance(
     // wait-for-exit contract) and retain an unsuccessful process exit as failure evidence. The
     // dedicated stderr reader has drained concurrently with stdout, so collecting it here cannot
     // recreate the full-pipe deadlock #2395 fixes.
-    let mut process_error = match session.reap() {
-        Ok(exit) => exit.failure_message(),
-        Err(error) => Some(unreaped(error)),
-    };
+    let (mut process_error, mut exit_code, mut wrote_stderr) = reaped(session.reap());
 
     // A provider can reject an expired resume identity as a cleanly drained result. Recovery is
     // intentionally narrower than generic failure handling: only the positively classified stale
@@ -832,7 +895,7 @@ fn drain_and_advance(
         match observer.clear_provider_session(&id) {
             Err(error) => provider_error = Some(error),
             Ok(()) => match spawner.spawn(&request) {
-                Err(error) => provider_error = Some(error.to_string()),
+                Err(error) => provider_error = Some(error.failure()),
                 Ok(mut fresh) => {
                     let fresh_kill = fresh.kill_handle();
                     {
@@ -860,20 +923,19 @@ fn drain_and_advance(
                         .reply()
                         .filter(|_| !delivery_landed)
                         .map(str::to_string);
-                    provider_error = fresh.provider_error().map(str::to_string);
+                    provider_error = fresh.provider_error().cloned();
                     if read_error.is_none() && provider_error.is_none() && !recovered {
-                        provider_error =
-                            Some("Claude Code ended before it finished answering.".to_string());
+                        provider_error = Some(RunFailure::new(
+                            FailureCause::NoResult,
+                            "Claude Code ended before it finished answering.",
+                        ));
                     }
                     if let Some(session_id) = fresh.session_id() {
                         if let Err(error) = observer.session_established(&id, session_id) {
                             provider_error = Some(error);
                         }
                     }
-                    process_error = match fresh.reap() {
-                        Ok(exit) => exit.failure_message(),
-                        Err(error) => Some(unreaped(error)),
-                    };
+                    (process_error, exit_code, wrote_stderr) = reaped(fresh.reap());
                 }
             },
         }
@@ -891,14 +953,14 @@ fn drain_and_advance(
     let stopped = RunPhase::Stopped {
         delivered: delivered || wrote_file || !landed.is_empty(),
     };
+    let delivered_anything = delivered || delivery_landed || wrote_file || !landed.is_empty();
+    let mut failed = read_error.or(provider_error).or(process_error);
     let phase = if stop_requested.load(Ordering::SeqCst) {
         stopped.clone()
-    } else if let Some(message) = read_error {
-        RunPhase::Failed { message }
-    } else if let Some(message) = provider_error {
-        RunPhase::Failed { message }
-    } else if let Some(message) = process_error {
-        RunPhase::Failed { message }
+    } else if let Some(failure) = &failed {
+        RunPhase::Failed {
+            message: failure.message.clone(),
+        }
     } else if recovered {
         RunPhase::Recovered { reply }
     } else {
@@ -923,18 +985,58 @@ fn drain_and_advance(
             } else {
                 match recorded {
                     Ok(()) => phase,
-                    Err(message) => RunPhase::Failed { message },
+                    Err(failure) => {
+                        let message = failure.message.clone();
+                        failed = Some(failure);
+                        RunPhase::Failed { message }
+                    }
                 }
             }
         }
         _ => phase,
     };
 
+    let outcome = match phase {
+        RunPhase::Failed { .. } => RunOutcome::Failed,
+        RunPhase::Stopped { .. } => RunOutcome::Stopped,
+        RunPhase::Recovered { .. } => RunOutcome::Recovered,
+        RunPhase::Running | RunPhase::Completed { .. } => RunOutcome::Completed,
+    };
+    observer.run_ended(
+        &id,
+        &request,
+        RunEnd {
+            outcome,
+            delivered: delivered_anything,
+            duration_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            failure: failed
+                .filter(|_| outcome == RunOutcome::Failed)
+                .map(|failure| FailedRun {
+                    cause: failure.cause,
+                    error: failure.error,
+                    exit_code,
+                    provider_output: wrote_stderr,
+                }),
+        },
+    );
+
     let mut inner = lock(&queue_inner);
     let is_still_active = matches!(&inner.active, Some(active) if active.id == id);
     let mut final_status = None;
     if is_still_active {
         if let Some(active) = &mut inner.active {
+            active.replies = landed
+                .iter()
+                .filter_map(|work| match work {
+                    LandedWork::Reply {
+                        thread_id, defense, ..
+                    } => Some(PostedReply {
+                        thread_id: thread_id.clone(),
+                        defense: *defense,
+                    }),
+                    _ => None,
+                })
+                .collect();
             if matches!(phase, RunPhase::Stopped { .. } | RunPhase::Failed { .. }) {
                 active.landed = landed;
             }
@@ -1024,6 +1126,7 @@ mod tests {
             activity: Vec::new(),
             elapsed_secs: 0,
             landed: Vec::new(),
+            replies: Vec::new(),
         }
     }
 
@@ -1263,6 +1366,7 @@ mod tests {
             completing: false,
             activity: Vec::new(),
             landed: Vec::new(),
+            replies: Vec::new(),
             started_at: Instant::now(),
             finished_at: None,
         });
@@ -1374,6 +1478,7 @@ mod tests {
             completing: false,
             activity: Vec::new(),
             landed: Vec::new(),
+            replies: Vec::new(),
             started_at,
             finished_at: Some(started_at + Duration::from_secs(finished_after_secs)),
         }

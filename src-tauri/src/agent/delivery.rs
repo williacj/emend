@@ -59,6 +59,8 @@ pub struct DeliveryNotice {
     pub doc: String,
     /// The delivery's change-set id (`cs-…`), linking the card to every change's attribution record.
     pub change_set_id: String,
+    /// The run that delivered, where known. `Address all`'s card gathers its run's deliveries by it.
+    pub run_id: Option<String>,
     /// The revision the document now carries (TD-6), i.e. the hash of [`content`](Self::content).
     pub revision: String,
     /// The delivered document text, CriticMarkup and all — the whole rebased, TD-11-validated
@@ -124,6 +126,8 @@ pub enum LandedWork {
     Reply {
         doc: Option<String>,
         thread_id: String,
+        /// A reply-only defense (FR-CMT-4).
+        defense: bool,
     },
     /// A file `create_document` wrote.
     Document { path: String },
@@ -148,6 +152,12 @@ pub trait DeliveryOutcomeObserver: Send + Sync {
     /// Records `work`, which has persisted, against the run whose call made it. `run_id` is `None`
     /// for a call that names no run.
     fn record(&self, _run_id: Option<&str>, _work: LandedWork) {}
+
+    /// A landed delivery could not be linked to the comment it answers.
+    fn link_failed(&self, _run_id: &str, _error: crate::store::log::ErrorValue) {}
+
+    /// A landed delivery could not move the earlier changes' records with their markers.
+    fn anchors_not_moved(&self, _error: crate::store::log::ErrorValue) {}
 
     /// A lock a delivery call holds shared from before it writes until it has recorded what it
     /// wrote, so that the end of a run can wait for calls still in flight.

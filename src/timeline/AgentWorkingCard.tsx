@@ -3,6 +3,7 @@
 // ABOUTME: Completed runs collapse to one persisted grounding/outcome line; unsuccessful runs stay open.
 import { errorDetail } from "../backend";
 import { BatchAddressStatus } from "../comments/BatchAddressStatus";
+import { BatchDeliveryStatus } from "./BatchDeliveryStatus";
 import type { BatchAddressOutcome } from "../comments/types";
 import { ChevronDown, ChevronRight, Pause, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefCallback } from "react";
@@ -12,12 +13,18 @@ import { completedLine, reviewTarget } from "./landedWork";
 import { OutboundLine } from "./OutboundLine";
 import type { PermissionDecision, PermissionRequest, PermissionState } from "./permission";
 import { TimelineCard } from "./TimelineCard";
-import type { AgentWorkingCard as AgentWorkingCardData } from "./types";
+import type { AgentWorkingCard as AgentWorkingCardData, BatchAdmission } from "./types";
 
 export interface AgentWorkingCardProps {
   card: AgentWorkingCardData;
   /** This run's batch admission facts; panel state survives virtualized card unmounts. */
-  batchAccounting?: { outcome: BatchAddressOutcome; batchNumber: number; conclusion?: "cancelled" };
+  batchAccounting?: {
+    outcome: BatchAdmission | BatchAddressOutcome;
+    batchNumber?: number;
+    conclusion?: "cancelled";
+  };
+  /** Called with the card's `runId` to read the comments again after that failed. */
+  onRetryDelivery?: (runId: string) => void;
   /** Called with the card's `runId` when [Stop] is pressed — `TimelinePanel` wires this to
    * `agentActivity.ts`'s `stopRun`. Omitted (or a no-op) leaves the button inert rather than
    * missing; every caller in this codebase passes it, but a bare render (e.g. a Storybook-style
@@ -244,6 +251,7 @@ function PermissionRequestBlock({
 export function AgentWorkingCard({
   card,
   batchAccounting,
+  onRetryDelivery,
   onStop,
   onReviewLanded,
   permissionState,
@@ -259,6 +267,11 @@ export function AgentWorkingCard({
 }: AgentWorkingCardProps) {
   const running = card.phase.phase === "running";
   const queued = card.phase.phase === "queued";
+  // A card restored from the transcript carries the admission facts no panel holds any more.
+  const accounting: AgentWorkingCardProps["batchAccounting"] = batchAccounting ?? (card.batchRun?.admission && {
+    outcome: card.batchRun.admission,
+    conclusion: card.phase.phase === "cancelled" ? "cancelled" : undefined,
+  });
   const permissionRequests =
     running && permissionState?.runId === card.runId ? permissionState.requests : [];
   const waiting = permissionRequests.length > 0;
@@ -360,7 +373,7 @@ export function AgentWorkingCard({
           <span className="agent-working-card__collapsed-summary">· {card.outboundContext && <span className="agent-working-card__inbound-marker">↓ IN </span>}{completedSummary(card)}</span>
         </button>
         {card.outboundContext && <OutboundLine text={card.outboundContext} />}
-        {batchAccounting && <BatchAddressStatus {...batchAccounting} />}
+        {accounting && <BatchAddressStatus {...accounting} />}
       </TimelineCard>
     );
   }
@@ -439,7 +452,16 @@ export function AgentWorkingCard({
           )}
         </div>
       )}
-      {batchAccounting && <BatchAddressStatus {...batchAccounting} />}
+      {accounting && <BatchAddressStatus {...accounting} />}
+      {card.batchDelivery && <BatchDeliveryStatus {...card.batchDelivery} />}
+      {card.batchDeliveryUnread && (
+        <p className="batch-delivery-status" role="status">
+          Couldn’t read what this run delivered.{" "}
+          <button type="button" className="agent-working-card__action" onClick={() => onRetryDelivery?.(card.runId)}>
+            Try again
+          </button>
+        </p>
+      )}
       {card.outboundContext && <OutboundLine text={card.outboundContext} />}
       <div
         ref={permissionContainerRef}

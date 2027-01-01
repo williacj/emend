@@ -23,3 +23,7 @@ provider-contract = { path = "../provider-contract" }
 [[bin]]
 name = "permission-provider"
 path = "src/permission_provider.rs"
+
+[[bin]]
+name = "address-provider"
+path = "src/address_provider.rs"

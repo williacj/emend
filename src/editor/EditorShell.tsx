@@ -298,6 +298,8 @@ export interface EditorShellProps {
 export interface EditorShellHandle extends Pick<DocumentSurfaceHandle,
   "captureDictationTarget" | "retireDictationTarget" | "beginDictation" |
   "showDictationPartial" | "clearDictation" | "commitDictationFinal"> {
+  /** What a save of `content` tells the backend about this buffer's changes. */
+  getBufferChanges(content: string): BufferChanges | undefined;
   /**
    * The mounted doc's exact current text (TD-2 — no serializer, this is `state.doc` verbatim).
    * `undefined` until the view has actually mounted (the `open_document` load is async — the
@@ -830,6 +832,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         viewRef.current.dispatch(spec);
         return decided;
       },
+      getBufferChanges: (content) => changesOf(viewRef.current, content),
       pendingChanges: (ids) => viewRef.current
         ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
         : [],
@@ -1838,6 +1841,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
     // unresolved (a real divergence — different bytes — still raises normally; see the `diverged`
     // predicate below, which no longer special-cases the recovery phase at all).
     dismissedDiskContentRef.current = diskContent;
+    surfaceRef.current?.discardDecisions();
     schedulerRef.current?.cancel();
     runSaveRef.current?.cancelTrailing();
     divergenceUndecidedRef.current = false;

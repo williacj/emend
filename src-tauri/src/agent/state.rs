@@ -436,7 +436,7 @@ impl McpContext {
         let normalized = self.relative_to_root(&identity)?;
         let (pending_changes, comments) = match self.store.doc_id_for_path(&normalized)? {
             Some(id) => (
-                pending_changes_view(&self.store.fold_changes(id)?),
+                pending_changes_view(document.text(), &self.store.fold_changes(id)?),
                 comments_view(&self.store.fold_comments(id)?),
             ),
             None => (Vec::new(), Vec::new()),
@@ -601,9 +601,58 @@ impl McpContext {
     }
 
     /// [`propose_changes`](Self::propose_changes) for a known serving run: what lands is also
-    /// linked to the comment that run was asked to address (FR-CMT-2).
+    /// linked to the comments it answers (FR-CMT-2, TD-1 amended #301).
     pub fn propose_changes_for_run(&self, args: &Value, run_id: &str) -> Result<Value, ToolError> {
         self.propose_changes_with_run(args, Some(run_id))
+    }
+
+    /// Refuses the whole call, before anything is written, where an edit names a comment the run
+    /// was not given, or names none while the run has several (TD-1 amended #301).
+    fn check_answers(
+        &self,
+        edits: &[ProposalEdit],
+        serving_run_id: Option<&str>,
+    ) -> Result<(), ToolError> {
+        let given = match serving_run_id {
+            Some(run_id) => self.store.comments_given_to_run(run_id)?,
+            None => Vec::new(),
+        };
+        let nameable: Vec<&str> = given
+            .iter()
+            .filter(|comment| !comment.withdrawn)
+            .map(|comment| comment.thread_id.as_str())
+            .collect();
+        let mut faults = Vec::new();
+        for (index, edit) in edits.iter().enumerate() {
+            if edit.answers.is_empty() && given.len() > 1 {
+                faults.push(format!("edit {index}: no comment named"));
+            }
+            for id in &edit.answers {
+                if nameable.contains(&id.as_str()) {
+                    continue;
+                }
+                let reason = if given.iter().any(|comment| comment.thread_id == *id) {
+                    "withdrawn comment"
+                } else if self.store.find_doc_id_by_comment(id)?.is_none() {
+                    "no such comment"
+                } else {
+                    "comment not given to this run"
+                };
+                faults.push(format!("edit {index}: {reason} {id}"));
+            }
+        }
+        if faults.is_empty() {
+            return Ok(());
+        }
+        let nameable = if nameable.is_empty() {
+            "none".to_string()
+        } else {
+            nameable.join(", ")
+        };
+        Err(ToolError::InvalidArguments(format!(
+            "Nothing was delivered. {}. Comment ids this run may name in `answers`: {nameable}.",
+            faults.join("; ")
+        )))
     }
 
     fn propose_changes_with_run(
@@ -615,6 +664,7 @@ impl McpContext {
         let revision = str_arg(args, "revision")?;
         let edits = parse_edits(args)?;
         let groups = parse_groups(args, edits.len())?;
+        self.check_answers(&edits, serving_run_id)?;
         // The agent's headline for the revision — the change-set card's summary line (#346). Read
         // leniently: a delivery that lands but omits its summary is a card with no headline, not a
         // refused delivery (the schema asks for one; nothing here should reject a valid change set
@@ -745,6 +795,7 @@ impl McpContext {
                 group: group.clone(),
                 change_set: Some(change_set_id.clone()),
                 note: note.clone(),
+                outcome: None,
             });
             applied_response.push((
                 proposal_index,
@@ -777,6 +828,15 @@ impl McpContext {
             between();
         }
         atomic::write(&identity, new_text.as_bytes()).map_err(|e| ToolError::Io(e.to_string()))?;
+        // Best effort: the delivery is on disk, and a stale anchor only costs a change its identity.
+        if let Err(error) = self
+            .store
+            .carry_change_anchors(doc_id, &live, &new_text, &records)
+        {
+            if let Some(observer) = &self.outcome_observer {
+                observer.anchors_not_moved(error.value());
+            }
+        }
         // From here a save based on older bytes is refused rather than replacing this revision.
         hold.insert(new_rev.clone());
         // Released before the observers run: an announcement must not make a save wait.
@@ -787,9 +847,14 @@ impl McpContext {
         // Before the notice, so the app's reaction to it already reads the link. The changes are
         // on disk by now: failing the call here would make the agent deliver them twice.
         if let Some(run_id) = serving_run_id {
-            let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
-            if let Err(error) = self.store.link_run_delivery(run_id, &ids) {
-                eprintln!("Emend could not link a delivery to its comment: {error}");
+            let delivered: Vec<(String, Vec<String>)> = applied_response
+                .iter()
+                .map(|(index, change)| (change.change_id.clone(), edits[*index].answers.clone()))
+                .collect();
+            if let Err(error) = self.store.link_run_delivery(run_id, &delivered) {
+                if let Some(observer) = &self.outcome_observer {
+                    observer.link_failed(run_id, error.value());
+                }
             }
         }
 
@@ -806,6 +871,7 @@ impl McpContext {
             content: new_text,
             replaced: None,
             summary: summary.to_string(),
+            run_id: serving_run_id.map(str::to_string),
             changes: applied_response
                 .iter()
                 .map(|(_, change)| change.clone())
@@ -1061,6 +1127,7 @@ impl McpContext {
             LandedWork::Reply {
                 doc: path.clone(),
                 thread_id,
+                defense,
             },
         );
         if let Some(path) = path {
@@ -1088,6 +1155,24 @@ struct ProposalEdit {
     length: usize,
     replacement: String,
     note: Option<String>,
+    /// The comment ids this edit answers; empty where it names none.
+    answers: Vec<String>,
+}
+
+/// An edit's optional `answers`: one or more distinct comment ids.
+fn parse_answers(edit: &Value) -> Result<Vec<String>, ToolError> {
+    let Some(value) = edit.get("answers") else {
+        return Ok(Vec::new());
+    };
+    let invalid = || {
+        ToolError::InvalidArguments("`answers` must list one or more distinct comment ids".into())
+    };
+    let ids: Vec<String> = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+    if ids.is_empty() || distinct.len() != ids.len() {
+        return Err(invalid());
+    }
+    Ok(ids)
 }
 
 /// A required string argument, or [`ToolError::InvalidArguments`] if missing/mistyped
@@ -1127,6 +1212,7 @@ fn parse_edits(args: &Value) -> Result<Vec<ProposalEdit>, ToolError> {
                 length,
                 replacement,
                 note,
+                answers: parse_answers(e)?,
             })
         })
         .collect()
@@ -1486,9 +1572,13 @@ impl AnchorView {
     }
 }
 
-fn pending_changes_view(fold: &changes::Fold) -> Vec<PendingChangeView> {
-    fold.changes
-        .values()
+/// The records still pending in `content`: the sidecar keeps decided ones too.
+fn pending_changes_view(content: &str, fold: &changes::Fold) -> Vec<PendingChangeView> {
+    let records: Vec<_> = fold.changes.values().collect();
+    let pending = changes::pending_ids(content, &records);
+    records
+        .into_iter()
+        .filter(|c| pending.contains(&c.id))
         .map(|c| PendingChangeView {
             id: c.id.clone(),
             kind: c.kind,
@@ -1708,6 +1798,7 @@ mod tests {
             group: None,
             change_set: Some("cs-1".to_string()),
             note: Some("added intro".to_string()),
+            outcome: None,
         }
     }
 
@@ -1879,7 +1970,8 @@ mod tests {
 
     #[test]
     fn get_document_state_folds_pending_changes_and_comments_from_the_sidecars() {
-        let (_dir, root) = project("draft.md", "The quick fox.\n");
+        // A change is pending only while the file holds its marker (TD-2).
+        let (_dir, root) = project("draft.md", "The quick fox.{++ Ran.++}\n");
         let store = SidecarStore::new(&root);
         let id = store.get_or_mint_for_path("draft.md").unwrap();
         store

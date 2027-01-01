@@ -3922,7 +3922,12 @@ button.comment-thread-card__anchor--withdrawn {
   padding-top: 2px;
 }
 
+.change-set-card__retry {
+  align-self: flex-start;
+}
+
 .change-set-card__actions > button,
+.change-set-card__retry,
 .change-set-card__overflow > summary {
   appearance: none;
   padding: 6px 11px;
@@ -3974,6 +3979,7 @@ button.comment-thread-card__anchor--withdrawn {
 :root[data-theme="dark"] .change-set-card__sections,
 :root[data-theme="dark"] .timeline-card[data-card-kind="change-set"] .timeline-card__header,
 :root[data-theme="dark"] .change-set-card__actions > button,
+:root[data-theme="dark"] .change-set-card__retry,
 :root[data-theme="dark"] .change-set-card__overflow > summary {
   color: var(--color-fg);
 }
@@ -3984,6 +3990,7 @@ button.comment-thread-card__anchor--withdrawn {
 }
 
 :root[data-theme="dark"] .change-set-card__actions > button,
+:root[data-theme="dark"] .change-set-card__retry,
 :root[data-theme="dark"] .change-set-card__overflow > summary {
   border-color: var(--color-border);
   background: var(--color-bg);
@@ -4236,11 +4243,21 @@ button.comment-thread-card__anchor--withdrawn {
 }
 
 /* Each run's FR-AGENT-6 accounting survives chooser and tab changes on its run card. */
-.batch-address-status {
+.batch-address-status,
+.batch-delivery-status {
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--color-muted);
   overflow-wrap: anywhere;
+}
+
+.batch-delivery-status__counts {
+  margin: 0;
+}
+
+.batch-delivery-status__list {
+  margin: 4px 0 0;
+  padding-left: 18px;
 }
 
 .batch-address-status__run {

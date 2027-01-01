@@ -11,6 +11,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 
 use crate::commands::document::is_supported_document_path;
 use crate::project_files::{is_project_path_enumerable, is_user_visible, EntryKind};
+use crate::store::log::{ErrorValue, ProjectEvent, ProjectLog};
 
 const SIDECAR_DIRECTORY: &str = ".emend";
 const CONVERSATIONS_DIRECTORY: &str = "conversations";
@@ -155,6 +156,8 @@ pub(super) struct Scope {
     folders: Vec<String>,
     project_root: PathBuf,
     rules: NameRules,
+    /// Where a folder the walk cannot read is recorded.
+    pub log: ProjectLog,
 }
 
 /// What the working tree holds inside the scope, by repository-relative path as the disk spells it.
@@ -223,6 +226,7 @@ impl Scope {
             folders,
             project_root,
             rules,
+            log: ProjectLog::default(),
         })
     }
 
@@ -291,7 +295,10 @@ impl Scope {
                 Err(error) if is_root => return Err(error),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    eprintln!("Emend's checkpoint skipped an unreadable folder: {error}");
+                    self.log
+                        .record(ProjectEvent::CheckpointFolderSkipped(ErrorValue::io(
+                            &error,
+                        )));
                     walk.opaque_directories.push(identity(&prefix));
                     continue;
                 }
@@ -331,7 +338,7 @@ impl Scope {
 
 /// Whether a path inside `.emend/` is committed data. Conversations stay uncommitted until the
 /// author commits them (TD-8 amended #94).
-fn is_portable_sidecar(relative: &str) -> bool {
+pub(in crate::gitops) fn is_portable_sidecar(relative: &str) -> bool {
     let mut components = relative.split('/');
     let first = components.next().unwrap_or_default();
     if first.eq_ignore_ascii_case(CONVERSATIONS_DIRECTORY) {

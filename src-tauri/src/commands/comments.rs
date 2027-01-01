@@ -622,6 +622,29 @@ pub fn load_comment_threads(
     )
 }
 
+/// The ids of the comments on `path` that `run_id` linked a change to, deleted ones included:
+/// deleting a comment takes it out of the threads shown, not out of what the run delivered.
+#[tauri::command]
+pub fn load_run_linked_comments(
+    root: String,
+    path: String,
+    run_id: String,
+) -> Result<Vec<String>, CommandError> {
+    let (store, id, _doc) = open_doc(&root, &path)?;
+    Ok(store
+        .fold_comments(id)?
+        .threads
+        .into_values()
+        .filter(|thread| {
+            thread
+                .linked_changes
+                .iter()
+                .any(|change| change.run_id.as_deref() == Some(run_id.as_str()))
+        })
+        .map(|thread| thread.id)
+        .collect())
+}
+
 /// Creates a new thread: anchored (`anchor: Some`, a live selection) or document-level
 /// (`anchor: None`) per FR-CMT-1. An anchored create captures the `textops::Anchor` from the
 /// [`AnchorRange`]'s own `content`/UTF-16 range (`anchor_from_range`) rather than from `path`'s
@@ -1004,7 +1027,8 @@ pub struct StartAddressRunOutcome {
 /// provider must see only the durable target set (FR-AGENT-6).
 fn admitted_batch_prompt(fold: &comments::Fold, addressed: &[String]) -> String {
     let mut prompt = format!(
-        "Address the following {} comment thread(s): for each, propose a tracked change, or reply explaining why none is needed.",
+        "Address the following {} comment thread(s): for each, propose a tracked change, or reply explaining why none is needed. \
+         In every `propose_changes` edit, list in `answers` the ids of the comments that edit answers. An edit that answers two comments lists both.",
         addressed.len()
     );
     for (index, id) in addressed.iter().enumerate() {
@@ -1025,6 +1049,7 @@ fn admitted_single_prompt(thread: &comments::Thread, guidance: Option<&str>) -> 
 }
 
 fn append_thread_summary(prompt: &mut String, thread: &comments::Thread) {
+    prompt.push_str(&format!("Comment id: {}\n", thread.id));
     if let Some(anchor) = &thread.anchor {
         prompt.push_str(&format!("Quoted passage: \"{}\"\n", anchor.text_snapshot));
     }
@@ -1092,6 +1117,7 @@ pub fn start_address_run_on_with_inclusions(
         reference_data,
         batch,
         guidance,
+        None,
         |_, _| {},
     )
 }
@@ -1125,6 +1151,7 @@ pub fn start_address_run_on_watching(
         reference_data,
         batch,
         guidance,
+        None,
         after_append,
     )
 }
@@ -1142,6 +1169,7 @@ pub fn start_address_run_on_watching_with_inclusions(
     reference_data: String,
     batch: bool,
     guidance: Option<String>,
+    requested_run_id: Option<String>,
     mut after_append: impl FnMut(usize, &Path),
 ) -> Result<StartAddressRunOutcome, CommandError> {
     if prompt.trim().is_empty() {
@@ -1170,7 +1198,24 @@ pub fn start_address_run_on_watching_with_inclusions(
     let mut fold = transaction.fold_comments(id)?;
     #[cfg(test)]
     assert_comment_validation_lane();
-    let run_id = new_run_id();
+    // A caller that tracks the run before admission answers names it; the id must be unused.
+    let run_id = match requested_run_id {
+        Some(requested) => {
+            let used = requested.is_empty()
+                || queue.state().known_run_ids().contains(&requested)
+                || fold
+                    .threads
+                    .values()
+                    .any(|thread| thread.targeting_run_ids.contains(&requested));
+            if used {
+                return Err(CommandError::InvalidDocument(
+                    "Invalid Address run id.".into(),
+                ));
+            }
+            requested
+        }
+        None => new_run_id(),
+    };
     // Delivery clears `pending_run` before the run necessarily ends. Retain every Address target
     // in the fold and intersect it with the queue's current live ids while holding the comment
     // transaction, so a stale caller cannot admit a second run for that thread.
@@ -1269,8 +1314,9 @@ pub fn start_address_run(
     reference_data: String,
     batch: bool,
     guidance: Option<String>,
+    run_id: Option<String>,
 ) -> Result<StartAddressRunOutcome, CommandError> {
-    start_address_run_on_with_inclusions(
+    start_address_run_on_watching_with_inclusions(
         &queue,
         root,
         path,
@@ -1282,6 +1328,8 @@ pub fn start_address_run(
         reference_data,
         batch,
         guidance,
+        run_id,
+        |_, _| {},
     )
 }
 
@@ -2755,6 +2803,7 @@ mod tests {
             "".into(),
             true,
             None,
+            None,
             |landed, sidecar| {
                 if landed == 1 {
                     fs::rename(sidecar, sidecar.with_extension("saved.jsonl")).unwrap();
@@ -2772,6 +2821,54 @@ mod tests {
         queue.stop(&second.id);
         queue.stop(&holding.id);
         queue.stop(&first.id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_address_run_takes_the_callers_run_id_and_refuses_a_used_one() {
+        let (_dir, root) = project("Hello world");
+        let id = create_comment(
+            root.clone(),
+            "doc.md".into(),
+            "alice".into(),
+            "one".into(),
+            None,
+            1,
+        )
+        .unwrap()[0]
+            .id
+            .clone();
+        let queue = RunQueue::new(|request: &RunRequest| {
+            AgentSession::spawn("sleep", &["60".into()], &request.project_root)
+        });
+        let admit = |run_id: &str| {
+            start_address_run_on_watching_with_inclusions(
+                &queue,
+                root.clone(),
+                "doc.md".into(),
+                vec![id.clone()],
+                Vec::new(),
+                "alice".into(),
+                2,
+                "request".into(),
+                "".into(),
+                true,
+                None,
+                Some(run_id.to_string()),
+                |_, _| {},
+            )
+        };
+
+        assert!(matches!(admit(""), Err(CommandError::InvalidDocument(_))));
+        let admitted = admit("run-named").unwrap();
+        let run = admitted.run.unwrap();
+        assert_eq!(run.id, "run-named");
+        assert_eq!(admitted.threads[0].targeting_run_ids, vec!["run-named"]);
+        assert!(matches!(
+            admit("run-named"),
+            Err(CommandError::InvalidDocument(_))
+        ));
+        queue.stop(&run.id);
     }
 
     #[test]
@@ -3011,6 +3108,58 @@ mod tests {
         assert_eq!(outcome.progress.skipped, ids);
         assert!(outcome.progress.addressed.is_empty());
         assert!(queue.state().active.is_none());
+    }
+
+    #[test]
+    fn a_batch_prompt_states_each_comment_id_and_asks_for_answers() {
+        let (_dir, root) = project("Hello world");
+        let mut ids: Vec<String> = Vec::new();
+        for (index, body) in ["first", "second"].into_iter().enumerate() {
+            let id = create_comment(
+                root.clone(),
+                "doc.md".into(),
+                "alice".into(),
+                body.into(),
+                None,
+                index as i64,
+            )
+            .unwrap()
+            .into_iter()
+            .find(|thread| thread.body == body)
+            .unwrap()
+            .id;
+            ids.push(id);
+        }
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = prompts.clone();
+        let queue = RunQueue::new(move |request: &RunRequest| {
+            seen.lock().unwrap().push(request.prompt.clone());
+            Err(SessionError::Spawn(std::io::Error::other("no provider")))
+        });
+
+        start_address_run_on_watching(
+            &queue,
+            root,
+            "doc.md".into(),
+            ids.clone(),
+            "alice".into(),
+            3,
+            "ignored".into(),
+            String::new(),
+            true,
+            None,
+            |_, _| {},
+        )
+        .unwrap();
+
+        let prompt = prompts.lock().unwrap().join("");
+        for (id, body) in ids.iter().zip(["first", "second"]) {
+            assert!(
+                prompt.contains(&format!("Comment id: {id}\nComment: {body}")),
+                "{prompt}"
+            );
+        }
+        assert!(prompt.contains("`answers`"), "{prompt}");
     }
 
     #[test]
@@ -5053,6 +5202,73 @@ mod tests {
             Some("run-1")
         );
         assert_eq!(delivered[0].pending_run.as_deref(), Some("run-2"));
+    }
+
+    #[test]
+    fn a_runs_delivery_to_a_since_deleted_comment_stays_readable() {
+        let (_dir, root) = project("Hello world");
+        let created = create_comment(
+            root.clone(),
+            "doc.md".into(),
+            "you".into(),
+            "x".into(),
+            None,
+            0,
+        )
+        .unwrap();
+        let thread_id = thread_id_for(&created);
+        address_with_ai(
+            root.clone(),
+            "doc.md".into(),
+            thread_id.clone(),
+            "you".into(),
+            1,
+            "run-1".into(),
+            None,
+        )
+        .unwrap();
+        link_changes_for_run(
+            root.clone(),
+            "doc.md".into(),
+            thread_id.clone(),
+            "agent".into(),
+            2,
+            vec!["chg-1".into()],
+            "run-1".into(),
+        )
+        .unwrap();
+        decide_linked_changes(
+            root.clone(),
+            "doc.md".into(),
+            thread_id.clone(),
+            "you".into(),
+            3,
+            vec!["chg-1".into()],
+            LinkedChangeDecision::Accept,
+        )
+        .unwrap();
+        let after = withdraw_comment_on(
+            &RunQueue::new(|_request: &RunRequest| {
+                Err(SessionError::Spawn(std::io::Error::other("no provider")))
+            }),
+            root.clone(),
+            "doc.md".into(),
+            thread_id.clone(),
+            "you".into(),
+            4,
+        )
+        .unwrap();
+        assert!(after.is_empty());
+
+        assert_eq!(
+            load_run_linked_comments(root.clone(), "doc.md".into(), "run-1".into()).unwrap(),
+            vec![thread_id]
+        );
+        assert!(
+            load_run_linked_comments(root, "doc.md".into(), "run-2".into())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

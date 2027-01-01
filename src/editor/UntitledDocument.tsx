@@ -629,6 +629,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       if (spec) view.dispatch(spec);
       return decided;
     },
+    getBufferChanges: (content: string) => changesOf(viewRef.current, content),
     pendingChanges: (ids: string[]) => viewRef.current
       ? decisionGroupClosure(viewRef.current.state, ids).filter((id) => ids.includes(id))
       : [],

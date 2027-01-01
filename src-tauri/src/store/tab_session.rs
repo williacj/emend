@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use crate::store::atomic;
 use crate::store::comments::LinkedChangeDecision;
 use crate::store::gitignore;
+use crate::store::log::ProjectLog;
 
 /// Bumped whenever the on-wire shape changes in a way a reader could *misinterpret* (TD-4's "every
 /// file carries `schema_version`" convention, followed here even though this sidecar isn't itself a
@@ -92,6 +93,9 @@ pub struct UnsavedAttribution {
     pub changes: Vec<UnsavedChange>,
     /// The ids of the changes the buffer has accepted or rejected.
     pub decided: Vec<String>,
+    /// Those of `decided` that were rejected; the rest were accepted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<String>,
 }
 
 /// One open tab's restorable state.
@@ -299,10 +303,15 @@ fn emend_dir(root: &Path) -> PathBuf {
 /// Puts the rule that keeps the session file out of Git back in force, writing no session. An
 /// error means the rule is not in force (TD §3.2c, "Before each checkpoint").
 pub fn restore_ignore_rule(root: &Path) -> io::Result<()> {
+    restore_ignore_rule_logging(root, &ProjectLog::default())
+}
+
+pub(crate) fn restore_ignore_rule_logging(root: &Path, log: &ProjectLog) -> io::Result<()> {
     gitignore::ensure_pattern(
         &emend_dir(root),
         GITIGNORE_PATTERN,
         "# Machine-local tab-session state (TD §3.1, P2a-6) — never committed/synced.",
+        log,
     )
 }
 
@@ -324,7 +333,12 @@ struct WriteStamp {
 /// leaves the previous, still-valid session in place, never a torn one), and ensures the runtime
 /// file is gitignored (TD-12 precedent, see module docs).
 pub fn save(root: &Path, session: &Session) -> io::Result<()> {
-    restore_ignore_rule(root)?;
+    save_logging(root, session, &ProjectLog::default())
+}
+
+/// [`save`], recording what the ignore-rule check could not clean up in `log`.
+pub fn save_logging(root: &Path, session: &Session, log: &ProjectLog) -> io::Result<()> {
+    restore_ignore_rule_logging(root, log)?;
     let written = Written {
         session,
         write_id: uuid::Uuid::new_v4().to_string(),

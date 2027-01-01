@@ -28,6 +28,8 @@ export interface UnsavedAttribution {
   digest: string;
   changes: UnsavedChange[];
   decided: string[];
+  /** Those of `decided` that were rejected; absent when none was. */
+  rejected?: string[];
 }
 
 export interface TabSnapshotPayload {
