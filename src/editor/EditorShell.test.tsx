@@ -1234,6 +1234,32 @@ describe("editor/EditorShell — integrity banners (P2a-21)", () => {
       await waitFor(() => expect(screen.getByText("This file changed outside the editor")).toBeTruthy());
     });
 
+    it("takes a read answered after a later save as stale, and keeps saving", async () => {
+      let answer!: (payload: { content: string; revision: string }) => void;
+      openDocumentMock.mockResolvedValueOnce({ content: "# Hi\n", revision: "r1" }); // initial load
+      openDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; })); // poll
+      saveDocumentMock.mockResolvedValue("r2");
+      const ref = createRef<EditorShellHandle>();
+      const { container } = render(
+        <EditorShell ref={ref} root="/project" path="a.md" externalChangePollMs={POLL_MS} />,
+      );
+      await waitFor(() => expect(openDocumentMock).toHaveBeenCalledTimes(2));
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: "one" } }));
+      await act(async () => {
+        await ref.current!.save();
+      });
+
+      await act(async () => answer({ content: "# Hi\n", revision: "r1" }));
+
+      expect(screen.queryByText("This file changed outside the editor")).toBeNull();
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " two" } }));
+      await act(async () => {
+        await ref.current!.save();
+      });
+      expect(saveDocumentMock).toHaveBeenLastCalledWith("/project", "a.md", "# Hi\none two", true, "r2");
+    });
+
     it("does not let a later edit autosave over disk while the external-change choice is undecided (#1599)", async () => {
       const { disk, fireAutosave, onDirtyChange, ref } = await mountUndecidedAutosave();
 
@@ -4057,6 +4083,8 @@ describe("editor/EditorShell — agent delivery lands in the open buffer (#346, 
       expect(container.querySelector(".cm-redlineInsert")).toBeInTheDocument();
       expect(saveDocumentMock).toHaveBeenCalledWith(
         "/project", "a.md", DELIVERED, true, "rev-delivered",
+        // The save also says where the reloaded buffer holds the delivery's changes (#327).
+        { live: parsed(DELIVERED).map(() => expect.anything()), decided: [] },
       );
     });
 

@@ -150,6 +150,31 @@ function entryFor(document: OpenDocument & { content?: string }): BuiltEntry {
   };
 }
 
+/**
+ * J13's standing composer line for the document that would be submitted now, or `null` when none of
+ * the author's text is in play. It reads the entry the agent would receive, so the two cannot
+ * disagree. Presence follows `unsaved` and not `content`: an over-bound document still says so
+ * (`docs/ux-design.md` §2, "Outbound turn-context disclosure states").
+ */
+export function activeDocumentStandingDisclosure(snapshot: OpenDocumentsSnapshot): string | null {
+  if (!snapshot.active) return null;
+  const { entry, overBound } = entryFor(snapshot.active);
+  if (!entry.unsaved) return null;
+  if (entry.path === null) {
+    return overBound
+      ? `“${entry.label}” goes by name only — over Emend’s size limit; Save As… so the agent can read it`
+      : `“${entry.label}” goes in full — it has no file to read`;
+  }
+  const name = fileName(entry.path);
+  return overBound
+    ? `${name} goes by name only — over Emend’s size limit; save it so the agent can read it`
+    : `${name} goes as edited, not as saved`;
+}
+
+function fileName(path: string): string {
+  return path.split("/").pop() ?? path;
+}
+
 /** J13's submit-time card copy, derived from the same bounded entry the agent receives. */
 export function activeDocumentOutboundDisclosure(snapshot: OpenDocumentsSnapshot): string | null {
   if (!snapshot.active) return null;
@@ -161,7 +186,7 @@ export function activeDocumentOutboundDisclosure(snapshot: OpenDocumentsSnapshot
       ? `carried ${label} by name only — over Emend’s size limit`
       : `carried all of ${label}`;
   }
-  const name = entry.path.split("/").pop() ?? entry.path;
+  const name = fileName(entry.path);
   return overBound
     ? `carried ${name} by name only — over Emend’s size limit`
     : `carried ${name} as edited`;

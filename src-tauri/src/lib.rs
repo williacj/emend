@@ -143,6 +143,7 @@ pub fn run() {
             commands::project::route_project_open,
             commands::project::close_project,
             commands::project::current_project,
+            commands::project::list_recent_projects,
             commands::project::refresh_project_files,
             commands::project::project_path_is_enumerable,
             commands::comments::load_comment_threads,

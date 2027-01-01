@@ -27,6 +27,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::activity::ActivityLine;
+use super::delivery::LandedWork;
 use super::failure;
 use super::session::{AgentSession, KillHandle, SessionError};
 
@@ -130,6 +131,10 @@ pub struct RunStatus {
     // @anchor:run-status-activity-field
     pub activity: Vec<ActivityLine>,
     pub elapsed_secs: u64,
+    /// What a stopped or failed run left in the project (J7's `Completed` line). Empty for every
+    /// other phase.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub landed: Vec<LandedWork>,
 }
 
 /// A still-queued run and its 1-based position (FR-AGENT-7 "visibly" — position 1 runs next).
@@ -299,6 +304,12 @@ pub trait RunObserver: Send + Sync {
         false
     }
 
+    /// What the project's MCP boundary and watchdog recorded that run as delivering. Called once,
+    /// after [`end_run`](Self::end_run).
+    fn landed_work(&self, _run_id: &str) -> Vec<LandedWork> {
+        Vec::new()
+    }
+
     /// Called once, from [`drain_and_advance`], after that run's stream has fully drained and
     /// before [`end_run`](Self::end_run) — carrying the provider session id
     /// `AgentSession::session_id` folded off the stream's `system`/`init` event, and only when the
@@ -345,6 +356,8 @@ struct ActiveRun {
     completing: bool,
     /// The J1 Working-state activity feed accumulated so far, in stream order.
     activity: Vec<ActivityLine>,
+    /// [`RunStatus::landed`].
+    landed: Vec<LandedWork>,
     started_at: Instant,
     /// Set once the run resolves to a terminal phase — freezes [`RunStatus::elapsed_secs`] at that
     /// instant rather than letting it keep drifting forward on every later poll.
@@ -362,6 +375,7 @@ impl ActiveRun {
                 .unwrap_or_else(Instant::now)
                 .saturating_duration_since(self.started_at)
                 .as_secs(),
+            landed: self.landed.clone(),
         }
     }
 }
@@ -615,6 +629,7 @@ fn spawn_and_track(
                 stop_requested: stop_requested.clone(),
                 completing: false,
                 activity: Vec::new(),
+                landed: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: None,
             };
@@ -649,6 +664,7 @@ fn spawn_and_track(
                 stop_requested: Arc::new(AtomicBool::new(false)),
                 completing: false,
                 activity: Vec::new(),
+                landed: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: Some(Instant::now()),
             }
@@ -767,6 +783,7 @@ fn drain_and_advance(
     // showing (`RunPhase::Completed`'s own docs, CJ's ruling on #1118).
     let mut delivered = session.saw_delivery();
     let mut wrote_file = session.completed_file_write();
+    let mut written_files = session.written_files().to_vec();
     let mut delivery_landed = observer.delivery_landed(&id);
     let mut reply = session
         .reply()
@@ -833,6 +850,11 @@ fn drain_and_advance(
                     recovered = fresh.completed_successfully();
                     delivered |= fresh.saw_delivery();
                     wrote_file |= fresh.completed_file_write();
+                    for path in fresh.written_files() {
+                        if !written_files.contains(path) {
+                            written_files.push(path.clone());
+                        }
+                    }
                     delivery_landed = observer.delivery_landed(&id);
                     reply = fresh
                         .reply()
@@ -859,9 +881,15 @@ fn drain_and_advance(
     // Read after the child is reaped and before `end_run` discards the run's record.
     wrote_file |= observer.created_document(&id);
     observer.end_run(&id);
+    let mut landed = observer.landed_work(&id);
+    landed.extend(
+        written_files
+            .into_iter()
+            .map(|path| LandedWork::File { path }),
+    );
 
     let stopped = RunPhase::Stopped {
-        delivered: delivered || wrote_file,
+        delivered: delivered || wrote_file || !landed.is_empty(),
     };
     let phase = if stop_requested.load(Ordering::SeqCst) {
         stopped.clone()
@@ -907,6 +935,9 @@ fn drain_and_advance(
     let mut final_status = None;
     if is_still_active {
         if let Some(active) = &mut inner.active {
+            if matches!(phase, RunPhase::Stopped { .. } | RunPhase::Failed { .. }) {
+                active.landed = landed;
+            }
             active.phase = phase;
             active.finished_at = Some(Instant::now());
         }
@@ -992,6 +1023,7 @@ mod tests {
             phase,
             activity: Vec::new(),
             elapsed_secs: 0,
+            landed: Vec::new(),
         }
     }
 
@@ -1230,6 +1262,7 @@ mod tests {
             stop_requested: Arc::new(AtomicBool::new(false)),
             completing: false,
             activity: Vec::new(),
+            landed: Vec::new(),
             started_at: Instant::now(),
             finished_at: None,
         });
@@ -1340,6 +1373,7 @@ mod tests {
             stop_requested: Arc::new(AtomicBool::new(false)),
             completing: false,
             activity: Vec::new(),
+            landed: Vec::new(),
             started_at,
             finished_at: Some(started_at + Duration::from_secs(finished_after_secs)),
         }

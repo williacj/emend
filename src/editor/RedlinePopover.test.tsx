@@ -12,7 +12,7 @@ describe("editor/RedlinePopover", () => {
     render(<RedlinePopover change={sub} onAccept={vi.fn()} onReject={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByLabelText("Removed text").textContent).toBe("over");
     expect(screen.getByLabelText("Added text").textContent).toBe("above");
-    expect(screen.getByText("clearer")).toBeTruthy();
+    expect(screen.getByText(/clearer/).textContent).toBe('why: "clearer"');
   });
 
   it("shows only the added side for an insertion (no note)", () => {

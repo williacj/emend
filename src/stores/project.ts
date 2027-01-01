@@ -72,6 +72,18 @@ export async function currentProject(): Promise<string | null> {
   return callBackend<string | null>("current_project", {});
 }
 
+/** One row of the welcome screen's `Recent` list (mirrors `commands::project::RecentProject`). */
+export interface RecentProject {
+  root: string;
+  location: string;
+  openedAtMs: number;
+}
+
+/** Most recently opened first. Rejects when the stored list cannot be read. */
+export async function listRecentProjects(): Promise<RecentProject[]> {
+  return callBackend<RecentProject[]>("list_recent_projects", {});
+}
+
 /**
  * Closes the backend's open project while no run is active: its MCP server is unbound and its
  * per-session bearer token stops being honored (FR-X-2). A live run refuses close; a no-op when

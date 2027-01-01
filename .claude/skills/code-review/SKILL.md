@@ -91,9 +91,13 @@ investigated as possibly the work's, and is never skipped as the sandbox's.
 
 **A failing test the change may not have caused.** The sandbox list above decides the tests on it.
 Any other test that failed in any run at your head, CI's or your own, blocks, even where a later
-run passed. Set it aside, as a non-blocking observation, only where all four of these hold:
+run passed. Set it aside, as a non-blocking observation, only where all five of these hold:
 
-- the change leaves the test's file untouched;
+- the change leaves untouched the test's own body and every helper, fixture and hook the test runs.
+  A change elsewhere in the test's file does not stop you setting it aside, but a test the change
+  adds is never set aside;
+- where the change adds or edits another test in that file, you have ruled out that it left state
+  behind, such as a changed setting, that the failing test met;
 - no acceptance item names the test;
 - you name the step that failed and show that the change does not reach it;
 - either of these is true:

@@ -38,14 +38,14 @@
 use super::failure;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::sync::{MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
 use super::birth::DocumentBirthObserver;
 use super::claude;
-use super::delivery::{DeliveryObserver, DeliveryOutcomeObserver};
+use super::delivery::{DeliveryObserver, DeliveryOutcomeObserver, LandedWork};
 use super::mcp::ProjectMcpServer;
 use super::run_queue::{RunObserver, RunRequest};
 use super::watchdog::{DocWatcher, SharedProtectedSet, Watchdog, WriteOutcome};
@@ -55,6 +55,7 @@ use crate::project_files::{
     AutomaticRefresh, ProjectFiles, ProjectFilesObserver, ProjectPathRekeyer,
 };
 use crate::store::atomic;
+use crate::store::import_v1;
 use crate::store::lock::ProjectLockGuard;
 use crate::store::service::SidecarStore;
 use crate::store::transcript;
@@ -74,71 +75,90 @@ pub struct ProjectObservers {
 }
 
 #[derive(Default)]
-struct RunDeliveryOutcomes(Mutex<Option<RunDeliveryOutcome>>);
+struct RunDeliveryOutcomes {
+    current: Mutex<Option<RunDeliveryOutcome>>,
+    /// The last ended run's work, until the queue takes it.
+    ended: Mutex<Option<(String, Vec<LandedWork>)>>,
+    gate: Arc<RwLock<()>>,
+}
 
 struct RunDeliveryOutcome {
     run_id: String,
     landed: bool,
     created_document: bool,
+    work: Vec<LandedWork>,
 }
 
 impl RunDeliveryOutcomes {
+    fn current(&self) -> MutexGuard<'_, Option<RunDeliveryOutcome>> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn begin(&self, run_id: &str) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(RunDeliveryOutcome {
+        *self.current() = Some(RunDeliveryOutcome {
             run_id: run_id.to_string(),
             landed: false,
             created_document: false,
+            work: Vec::new(),
         });
     }
 
     fn created_document_for(&self, run_id: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.current()
             .as_ref()
             .is_some_and(|outcome| outcome.run_id == run_id && outcome.created_document)
     }
 
     fn landed_for(&self, run_id: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.current()
             .as_ref()
             .is_some_and(|outcome| outcome.run_id == run_id && outcome.landed)
     }
 
     fn end(&self, run_id: &str) {
-        let mut outcome = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if outcome
-            .as_ref()
-            .is_some_and(|outcome| outcome.run_id == run_id)
-        {
-            *outcome = None;
+        let ended = self.current().take_if(|outcome| outcome.run_id == run_id);
+        if let Some(ended) = ended {
+            *self.ended.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((ended.run_id, ended.work));
         }
+    }
+
+    fn take_work(&self, run_id: &str) -> Vec<LandedWork> {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|(ended, _)| ended == run_id)
+            .map(|(_, work)| work)
+            .unwrap_or_default()
     }
 }
 
 impl DeliveryOutcomeObserver for RunDeliveryOutcomes {
     fn landed(&self) {
-        if let Some(outcome) = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(outcome) = self.current().as_mut() {
             outcome.landed = true;
         }
     }
 
     fn document_created(&self) {
-        if let Some(outcome) = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(outcome) = self.current().as_mut() {
             outcome.created_document = true;
         }
+    }
+
+    fn record(&self, run_id: Option<&str>, work: LandedWork) {
+        // A call from a run that is over is no part of the one running now.
+        if let Some(outcome) = self
+            .current()
+            .as_mut()
+            .filter(|outcome| run_id.is_none_or(|run_id| run_id == outcome.run_id))
+        {
+            outcome.work.push(work);
+        }
+    }
+
+    fn in_flight(&self) -> Option<Arc<RwLock<()>>> {
+        Some(Arc::clone(&self.gate))
     }
 }
 
@@ -264,6 +284,9 @@ impl OpenProject {
         observers: ProjectObservers,
     ) -> io::Result<OpenProject> {
         let root = canonical_root(root.as_ref());
+        // Before anything watches or serves the project, so its first reader finds what version 1
+        // left (D22).
+        import_v1::upgrade_on_open(&root, io::stderr());
         let provider_session_file = app_local_data_dir
             .as_deref()
             .map(|dir| transcript::provider_session_file(dir, &root));
@@ -511,6 +534,16 @@ impl RunObserver for OpenProjectRunObserver {
     }
 
     fn end_run(&self, run_id: &str) {
+        // Waits for a delivery call still in flight. Taken first, as such a call takes it first.
+        let gate = self
+            .session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|project| Arc::clone(&project.delivery_outcomes.gate));
+        let _ended = gate
+            .as_ref()
+            .map(|gate| gate.write().unwrap_or_else(PoisonError::into_inner));
         // Taken before the session lock, as a save takes them: a save based on the bytes a
         // conversion replaces is refused.
         let mut hold = atomic::hold_document_writes();
@@ -547,6 +580,16 @@ impl RunObserver for OpenProjectRunObserver {
                     }
                     watchdog.end_run(run_id);
                 }
+            }
+            for notice in &notices {
+                delivery_outcomes.record(
+                    Some(run_id),
+                    LandedWork::Changes {
+                        doc: notice.doc.clone(),
+                        change_set_id: notice.change_set_id.clone(),
+                        count: notice.changes.len(),
+                    },
+                );
             }
             delivery_outcomes.end(run_id);
             observer = project.delivery.clone();
@@ -586,6 +629,15 @@ impl RunObserver for OpenProjectRunObserver {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_some_and(|project| project.delivery_outcomes.landed_for(run_id))
+    }
+
+    fn landed_work(&self, run_id: &str) -> Vec<LandedWork> {
+        self.session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|project| project.delivery_outcomes.take_work(run_id))
+            .unwrap_or_default()
     }
 
     fn created_document(&self, run_id: &str) -> bool {
@@ -975,6 +1027,68 @@ mod tests {
         )));
         let observer = OpenProjectRunObserver::new(Arc::clone(&session));
         (session, observer)
+    }
+
+    fn file(path: &str) -> LandedWork {
+        LandedWork::File { path: path.into() }
+    }
+
+    /// The server cannot tell a finished run's call from the current one except by the run it names.
+    #[test]
+    fn a_call_naming_another_run_is_not_counted_and_work_is_taken_once() {
+        let outcomes = RunDeliveryOutcomes::default();
+        outcomes.begin("run-earlier");
+        outcomes.record(Some("run-earlier"), file("earlier.md"));
+        outcomes.end("run-earlier");
+        outcomes.begin("run-later");
+
+        outcomes.record(Some("run-earlier"), file("late.md"));
+        outcomes.record(Some("run-later"), file("named.md"));
+        outcomes.record(None, file("unnamed.md"));
+        outcomes.end("run-later");
+
+        assert_eq!(
+            outcomes.take_work("run-later"),
+            vec![file("named.md"), file("unnamed.md")]
+        );
+        assert!(outcomes.take_work("run-later").is_empty());
+    }
+
+    #[test]
+    fn a_run_does_not_end_while_one_of_its_delivery_calls_is_still_in_flight() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (session, observer) = session_observer(dir.path());
+        observer.begin_run(
+            "run-in-flight",
+            &RunRequest {
+                project_root: dir.path().to_path_buf(),
+                prompt: "comment".into(),
+                operation_targets: Vec::new(),
+            },
+        );
+        let outcomes = Arc::clone(&session.lock().unwrap().as_ref().unwrap().delivery_outcomes);
+        let gate = outcomes.in_flight().unwrap();
+        let in_flight = gate.read().unwrap();
+        let (ended, has_ended) = mpsc::channel();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                observer.end_run("run-in-flight");
+                ended.send(()).unwrap();
+            });
+            // A bounded wait for something that must not happen while the call is in flight.
+            let wait = std::time::Duration::from_millis(200);
+            assert!(has_ended.recv_timeout(wait).is_err());
+            outcomes.record(Some("run-in-flight"), file("landed-late.md"));
+            drop(in_flight);
+            let bound = std::time::Duration::from_secs(10);
+            has_ended.recv_timeout(bound).unwrap();
+        });
+
+        assert_eq!(
+            observer.landed_work("run-in-flight"),
+            vec![file("landed-late.md")]
+        );
     }
 
     fn resume_session_id(session: &SharedOpenProject) -> Option<String> {

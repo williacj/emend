@@ -292,7 +292,13 @@ impl SidecarStore {
     /// is what lets an e2e script provoke FR-AGENT-6's partial batch against the real store
     /// instead of a mocked one.
     pub fn comment_author_file(&self, id: Uuid, author: &str) -> PathBuf {
-        self.comments_dir(id).join(format!("{author}.jsonl"))
+        // An author name can come from a file the project brought with it (D22), so it must
+        // stay one file name, on every platform the project syncs to.
+        let mut name = author.replace(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c), "_");
+        if name.is_empty() {
+            name.push('_');
+        }
+        self.comments_dir(id).join(format!("{name}.jsonl"))
     }
 
     fn changes_file(&self, id: Uuid) -> PathBuf {

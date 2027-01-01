@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -36,6 +36,7 @@ use uuid::Uuid;
 use crate::agent::birth::{DocumentBirthNotice, DocumentBirthObserver};
 use crate::agent::delivery::{
     CommentNotice, DeliveredChange, DeliveryNotice, DeliveryObserver, DeliveryOutcomeObserver,
+    LandedWork,
 };
 use crate::agent::watchdog::SharedProtectedSet;
 use crate::commands::document::is_supported_document_path;
@@ -316,6 +317,17 @@ impl McpContext {
         }
     }
 
+    fn record_landed(&self, run_id: Option<&str>, work: LandedWork) {
+        if let Some(observer) = &self.outcome_observer {
+            observer.record(run_id, work);
+        }
+    }
+
+    /// See [`DeliveryOutcomeObserver::in_flight`].
+    pub(crate) fn delivery_in_flight(&self) -> Option<Arc<RwLock<()>>> {
+        self.outcome_observer.as_ref()?.in_flight()
+    }
+
     /// Hand a landed `create_document` to the birth observer, if one is watching (#420). A context
     /// with no birth observer — every test that isn't asserting this seam — does nothing here.
     fn notify_birth(&self, notice: DocumentBirthNotice) {
@@ -497,7 +509,12 @@ impl McpContext {
     ///    normalized path is what's echoed back in the response, not the agent's raw spelling. A
     ///    refused call mints nothing.
     pub fn create_document(&self, args: &Value) -> Result<Value, ToolError> {
-        self.create_document_with_hook(args, || {})
+        self.create_document_with_hook(args, None, || {})
+    }
+
+    /// [`create_document`](Self::create_document) for a known serving run.
+    pub fn create_document_for_run(&self, args: &Value, run_id: &str) -> Result<Value, ToolError> {
+        self.create_document_with_hook(args, Some(run_id), || {})
     }
 
     /// [`create_document`](Self::create_document), with a test barrier between the
@@ -505,6 +522,7 @@ impl McpContext {
     fn create_document_with_hook(
         &self,
         args: &Value,
+        serving_run_id: Option<&str>,
         before_write: impl FnOnce(),
     ) -> Result<Value, ToolError> {
         let path = str_arg(args, "path")?;
@@ -533,6 +551,14 @@ impl McpContext {
         if let Some(observer) = &self.outcome_observer {
             observer.document_created();
         }
+        self.record_landed(
+            serving_run_id,
+            LandedWork::Document {
+                path: self
+                    .relative_to_root(&identity)
+                    .unwrap_or_else(|_| canonical_relative(path)),
+            },
+        );
 
         let normalized = self.relative_to_root(&identity)?;
         let doc_id = self.store.get_or_mint_for_path(&normalized)?;
@@ -788,6 +814,14 @@ impl McpContext {
             unrepresentable: unrepresentable.len(),
         });
         self.notify_delivery_outcome();
+        self.record_landed(
+            serving_run_id,
+            LandedWork::Changes {
+                doc: canonical_relative(doc),
+                change_set_id: change_set_id.clone(),
+                count: applied_response.len(),
+            },
+        );
 
         let applied_json: Vec<Value> = applied_response
             .into_iter()
@@ -825,6 +859,19 @@ impl McpContext {
     /// Every event is authored to [`changes::AGENT_AUTHOR`] — `skill` (if given) already carries
     /// the actual finding source distinctly (FR-REVIEW-2), so `author` doesn't need to.
     pub fn add_comments(&self, args: &Value) -> Result<Value, ToolError> {
+        self.add_comments_with_run(args, None)
+    }
+
+    /// [`add_comments`](Self::add_comments) for a known serving run.
+    pub fn add_comments_for_run(&self, args: &Value, run_id: &str) -> Result<Value, ToolError> {
+        self.add_comments_with_run(args, Some(run_id))
+    }
+
+    fn add_comments_with_run(
+        &self,
+        args: &Value,
+        serving_run_id: Option<&str>,
+    ) -> Result<Value, ToolError> {
         let doc = str_arg(args, "doc")?;
         let incoming = parse_add_comments(args)?;
 
@@ -875,6 +922,13 @@ impl McpContext {
                 return Err(error.into());
             }
             self.notify_delivery_outcome();
+            self.record_landed(
+                serving_run_id,
+                LandedWork::Comment {
+                    doc: identity.clone(),
+                    thread_id: id.clone(),
+                },
+            );
             results.push(serde_json::json!({ "id": id, "placement": placement }));
         }
         self.notify_comment(identity);
@@ -996,11 +1050,20 @@ impl McpContext {
                 run_id,
             },
         };
+        let thread_id = thread.id.clone();
         transaction.append_comment_event(doc_id, &event)?;
         drop(transaction);
         self.notify_delivery_outcome();
         // The reply is on disk whatever this lookup says, so a failure here must not fail the call.
-        if let Ok(Some(path)) = self.store.path_for(doc_id) {
+        let path = self.store.path_for(doc_id).ok().flatten();
+        self.record_landed(
+            serving_run_id,
+            LandedWork::Reply {
+                doc: path.clone(),
+                thread_id,
+            },
+        );
+        if let Some(path) = path {
             self.notify_comment(path);
         }
         Ok(serde_json::json!({ "reply_id": id }))
@@ -2033,6 +2096,7 @@ mod tests {
 
         let out = ctx.create_document_with_hook(
             &serde_json::json!({ "path": "draft.md", "content": "the agent's draft\n" }),
+            None,
             || fs::write(root.join("draft.md"), "written meanwhile\n").unwrap(),
         );
 
