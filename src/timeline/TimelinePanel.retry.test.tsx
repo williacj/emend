@@ -117,8 +117,8 @@ function failedCard(runId: string, extra: Partial<AgentWorkingCard> = {}): Agent
   };
 }
 
-const batchCard = (undelivered: string[]) => failedCard("batch-1", {
-  batchRun: { path: "doc.md" },
+const batchCard = (undelivered: string[], path = "doc.md") => failedCard("batch-1", {
+  batchRun: { path },
   batchDelivery: {
     delivered: 0,
     undelivered: undelivered.map((commentId) => ({ commentId, label: commentId })),
@@ -177,6 +177,33 @@ describe("J7 [Retry from here] on a comment run", () => {
     await waitFor(() => expect(retryButtons()).toEqual([]));
     push("run-2", failed);
     await waitFor(() => expect(retryButtons().length).toBeGreaterThan(0));
+  });
+
+  /** Nothing here holds `other.md`'s thread `a` as a card; `starter`'s retry starts a run on it. */
+  async function retryOnClosedDocument(starter: AgentWorkingCard) {
+    history = [
+      failedCard("earlier", { origin: { kind: "comment", path: "other.md", threadId: "a" } }),
+      starter,
+    ];
+    render(panel({ commentThreads: [], commentPath: "doc.md" }));
+    await waitFor(() => expect(retryButtons()).toHaveLength(2));
+
+    fireEvent.click(retryButtons()[1]);
+    await waitFor(() => expect(runCards()).toHaveLength(3));
+  }
+
+  it("withholds the retry on a closed document's thread once a comment run's retry starts a run there", async () => {
+    await retryOnClosedDocument(failedCard("starter", {
+      origin: { kind: "comment", path: "other.md", threadId: "a" },
+    }));
+
+    await waitFor(() => expect(retryButtons()).toEqual([]));
+  });
+
+  it("withholds the retry on a closed document's thread once a batch run's retry starts a run there", async () => {
+    await retryOnClosedDocument(batchCard(["a"], "other.md"));
+
+    await waitFor(() => expect(retryButtons()).toEqual([]));
   });
 
   it("offers the retry after a reopen, and not for a resolved comment", async () => {

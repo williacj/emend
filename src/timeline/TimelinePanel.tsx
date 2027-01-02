@@ -1989,6 +1989,10 @@ export function TimelinePanel({
 
   const showLatestThreads = useCallback((documentRoot: string, path: string, latest: CommentThread[]) => {
     const activeContext = commentContextRef.current;
+    // A closed document with no card here is judged for a retry from this copy alone.
+    if (activeContext.root === documentRoot) {
+      setRetryThreads((previous) => ({ ...previous, [path]: latest }));
+    }
     if (activeContext.root === documentRoot && activeContext.commentPath === path) {
       activeContext.handleThreadsChange(latest);
     } else {
@@ -2563,17 +2567,9 @@ export function TimelinePanel({
           threads: result.threads,
         };
         recordBatchOutcome(root, path, outcome, result.run !== null);
-        if (result.threads.length > 0) {
-          const current = commentContextRef.current;
-          if (current.root === root && current.commentPath === path) {
-            current.handleThreadsChange(result.threads);
-          } else {
-            // App re-reads this document's sidecar when its tab becomes active again. Until then,
-            // update only its retained stream cards; the active tab's thread owner is different.
-            setCards((previous) => foldCommentThreads(previous, result.threads, root,
-              { kind: "path", path }, { mint: false }));
-          }
-        }
+        // For a document no longer active this updates only what the panel retains: App re-reads
+        // its sidecar when its tab becomes active again.
+        if (result.threads.length > 0) showLatestThreads(root, path, result.threads);
         // A queued run has no activity push until it dequeues; acknowledge it from the admission
         // result so the user can cancel it immediately.
         const admittedRun = result.run;
