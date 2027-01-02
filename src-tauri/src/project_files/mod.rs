@@ -11,6 +11,7 @@
 //! explicit `[Refresh]`, retry, and the later native-event fanout without competing transitions.
 
 mod automatic;
+mod image;
 mod recreate;
 #[cfg(windows)]
 mod windows_recreate;
@@ -19,6 +20,7 @@ pub use automatic::{
     AutomaticRefresh, NativeEventSink, ProjectFilesObserver, ProjectFilesRefreshNotice,
     QuietWindowScheduler, RefreshScheduler,
 };
+pub use image::{load_image, ImageReply};
 pub use recreate::{
     RecreateAdapter, RecreateAdapterError, RecreateCapability, RecreateCapabilityStatus,
     RecreateOutcome, RecreatePublishStatus, RecreateTransaction, UnavailableRecreateAdapter,
