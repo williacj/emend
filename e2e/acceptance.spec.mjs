@@ -5922,6 +5922,42 @@ test.describe("P2b-11c J4 — address a comment with AI (single, batch, defense,
     await expect(concludedPopover).toContainText("Address run failed — nothing proposed for this comment.");
   });
 
+  test("retrying a failed comment run adds a reply to the thread and starts a run", async ({ page }) => {
+    const content = "Hello background world.\n";
+    project = createFixtureProject(content);
+    await createComment(
+      project.root,
+      project.path,
+      "reviewer",
+      "Strengthen this wording.",
+      { content, utf16Offset: content.indexOf("background"), utf16Length: "background".length },
+      0,
+    );
+
+    await openDoc(page);
+    const clock = commentClock(page);
+    const popover = await openCommentThread(page, "background");
+    const runCards = page.locator('[data-card-kind="agent-working"]');
+    const priorRunCards = await runCards.count();
+    await clock.advance();
+    await popover.getByRole("button", { name: "Address with AI" }).click();
+    await expect(runCards).toHaveCount(priorRunCards + 1);
+    await expect(runCards.last()).toContainText("Agent stopped unexpectedly");
+    await popover.getByRole("button", { name: "Close" }).click();
+
+    await clock.advance();
+    const retry = runCards.last().getByRole("button", { name: "Retry from here" });
+    await retry.focus();
+    await page.keyboard.press("Enter");
+
+    await expect(runCards).toHaveCount(priorRunCards + 2);
+    await expect
+      .poll(async () => (await loadCommentThreads(project.root, project.path))[0].replies.map((reply) => reply.body))
+      .toEqual(["@agent"]);
+    const [retried] = await loadCommentThreads(project.root, project.path);
+    expect(retried.targeting_run_ids).toHaveLength(2);
+  });
+
   test("rejecting the linked change reopens the thread and [Try again — add guidance…] re-delegates (FR-CMT-2/3/7)", async ({
     page,
   }) => {

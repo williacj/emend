@@ -131,7 +131,9 @@ describe("timeline/CommentCard", () => {
       { openDocuments: NO_OPEN_DOCUMENTS },
     ));
     expect(await screen.findByText("Addressing with AI — you can edit or delete this comment once the run finishes.")).toBeTruthy();
-    expect(onAddressRunStarted).toHaveBeenCalledWith("/project", { id: "run-1", queuedPosition: null });
+    expect(onAddressRunStarted).toHaveBeenCalledWith("/project", {
+      id: "run-1", queuedPosition: null, origin: { kind: "comment", path: "doc.md", threadId: "c1" },
+    });
   });
 
   it("holds correction during atomic Address admission before a run ID exists", async () => {
