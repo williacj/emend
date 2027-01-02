@@ -782,7 +782,55 @@ test.describe("J8 welcome Recent list", () => {
 });
 
 test.describe("links in the formatted view", () => {
-  test("links read as their text in the link colour, open nothing, and leave the file's bytes alone (#328)", async ({ page }) => {
+  test("a modified click on a link to a project document opens it in a tab and a plain click opens nothing", async ({ page }) => {
+    const source = "Read [the other one](other%20notes.md#part).\n";
+    const project = createFixtureProject(source);
+    try {
+      project.addFile("other notes.md", "The other document.\n");
+      await page.goto("/");
+      await openDocument(page, project);
+      const link = visibleEditor(page).locator(".cm-link");
+      const tabs = page.getByRole("tab");
+
+      await link.click();
+      // The refusal a plain click would never raise, so an empty region alone proves little: the
+      // tab count is what shows that nothing opened.
+      await expect(tabs).toHaveCount(1);
+
+      await link.click({ modifiers: [mod] });
+      await expect(tabs).toHaveCount(2);
+      await expect(visibleEditor(page)).toContainText("The other document.");
+
+      await tabs.filter({ hasText: /^notes\.md/ }).click();
+      await link.click({ modifiers: [mod] });
+      await expect(tabs.filter({ hasText: "other notes.md" })).toHaveAttribute("aria-selected", "true");
+      await expect(tabs).toHaveCount(2);
+      expect(project.readSaved()).toBe(source);
+    } finally {
+      await project.cleanup(page);
+    }
+  });
+
+  test("a link to a missing document states the refusal and leaves the project's files unchanged", async ({ page }) => {
+    const source = "Read [what is not there](gone.md).\n";
+    const project = createFixtureProject(source);
+    try {
+      await page.goto("/");
+      await openDocument(page, project);
+
+      await visibleEditor(page).locator(".cm-link").click({ modifiers: [mod] });
+
+      await expect(page.getByRole("status").filter({ hasText: "Emend couldn’t find gone.md in this project." }))
+        .toBeVisible();
+      await expect(page.getByRole("tab")).toHaveCount(1);
+      expect(existsSync(join(project.root, "gone.md"))).toBe(false);
+      expect(project.readSaved()).toBe(source);
+    } finally {
+      await project.cleanup(page);
+    }
+  });
+
+  test("links read as their text in the link colour, open nothing on a plain click, and leave the file's bytes alone (#328)", async ({ page }) => {
     const address = `https://links.example.test/${"long-address-segment/".repeat(6)}end`;
     const source = `Read [the guide](${address}) and [the notes][n] at https://plain.example.test/a.\n\n[n]: notes.md\n`;
     const project = createFixtureProject(source);
@@ -805,13 +853,24 @@ test.describe("links in the formatted view", () => {
       await expect.poll(readable).toBe("Read the guide and the notes at https://plain.example.test/a.");
 
       const links = editor.locator(".cm-link");
-      await expect(links.filter({ hasText: "the guide" })).toHaveCSS("color", "rgb(67, 56, 202)");
+      const guide = links.filter({ hasText: "the guide" });
+      await expect(guide).toHaveCSS("color", "rgb(79, 70, 229)");
+      await expect(guide).toHaveCSS("text-decoration-line", "underline");
+      await guide.hover();
+      await expect(guide).toHaveCSS("background-color", "rgb(232, 231, 249)");
+      await expect(page.getByRole("tooltip")).toContainText(address);
       await chooseTheme(page, "Dark");
-      await expect(links.filter({ hasText: "the guide" })).toHaveCSS("color", "rgb(183, 192, 255)");
+      await expect(guide).toHaveCSS("color", "rgb(183, 192, 255)");
+      await guide.hover();
+      await expect(guide).toHaveCSS("background-color", "rgb(35, 40, 77)");
+      await page.keyboard.down(mod);
+      await expect(guide).toHaveCSS("cursor", "pointer");
+      await expect(guide).toHaveCSS("text-decoration-thickness", "2px");
+      await page.keyboard.up(mod);
 
       const pages = page.context().pages().length;
       const url = page.url();
-      await links.filter({ hasText: "the guide" }).click({ modifiers: [process.platform === "darwin" ? "Meta" : "Control"] });
+      await guide.click();
       await links.filter({ hasText: "plain.example" }).click();
       expect(page.context().pages()).toHaveLength(pages);
       expect(page.url()).toBe(url);

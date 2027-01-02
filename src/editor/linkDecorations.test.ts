@@ -246,14 +246,12 @@ describe("editor/linkDecorations — reveal, Markdown view and interaction (#328
     }
   });
 
-  it("opens nothing when a link is clicked", () => {
+  it("draws no anchor the window could follow, and opens nothing on a plain click", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const view = mount(`[a](https://x.example) https://y.example${END}`);
     for (const span of view.contentDOM.querySelectorAll<HTMLElement>(".cm-link")) {
-      for (const init of [{}, { ctrlKey: true }, { metaKey: true }]) {
-        span.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, ...init }));
-        span.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, ...init }));
-        span.dispatchEvent(new MouseEvent("click", { bubbles: true, ...init }));
+      for (const type of ["mousedown", "mouseup", "click"]) {
+        span.dispatchEvent(new MouseEvent(type, { bubbles: true }));
       }
     }
     expect(view.contentDOM.querySelector("a[href]")).toBeNull();
@@ -328,17 +326,24 @@ describe("editor/linkDecorations — tracked changes inside links (FR-ED-4, #328
   });
 });
 
-describe("editor/linkDecorations — link colour tokens (tokens.md, Accent family)", () => {
-  it("draws links in #4338CA light and #B7C0FF dark", () => {
+describe("editor/linkDecorations — link colour tokens (specs/formatted-view.md, `17f`)", () => {
+  it("draws links, their hover tint and their tip in the colours of 17f, light and dark", () => {
     const stylesheet = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), "..", "styles.css"),
       "utf8",
     );
-    const value = (selector: string) => {
+    const values = (selector: string) => {
       const start = stylesheet.indexOf(`\n${selector} {`);
       const body = stylesheet.slice(start, stylesheet.indexOf("\n}", start));
-      return /--color-editor-link:\s*([^;]+);/.exec(body)?.[1];
+      return Object.fromEntries(
+        [...body.matchAll(/--color-editor-link([\w-]*):\s*([^;]+);/g)].map(([, name, value]) => [name, value]),
+      );
     };
-    expect([value(":root"), value(':root[data-theme="dark"]')]).toEqual(["#4338ca", "#b7c0ff"]);
+    expect(values(":root")).toEqual({
+      "": "#4f46e5", "-hover": "#e8e7f9", "-tip-bg": "#1f1d1a", "-tip-fg": "#fcfbf8",
+    });
+    expect(values(':root[data-theme="dark"]')).toEqual({
+      "": "#b7c0ff", "-hover": "#23284d", "-tip-bg": "#e6e7ea", "-tip-fg": "#1e1f22",
+    });
   });
 });

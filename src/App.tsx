@@ -101,6 +101,8 @@ import { createAgentWorkingCard } from "./timeline/types";
 import type { ChangeSetTriageTarget, QuotedExcerpt, TimelineCard } from "./timeline/types";
 import { useRenderRecoveryAttempt } from "./renderRecovery/context";
 import { VoiceSettingsOpenContext } from "./voice/SharedDictationMic";
+import { LinkOpenerContext } from "./editor/linkOpening";
+import { openDocumentLink } from "./editor/openLink";
 
 interface OpenRequestQueueState {
   current: OpenRequest | null;
@@ -1448,6 +1450,21 @@ function AuthorWorkspace({
     setHasOpenTabs(hasOpenTabs);
   }
 
+  /** Opens a link clicked in a document (ux-design §2 "Links"). A document opens by the same
+   * request queue as every other route, so one that already has a tab is focused. */
+  const openLink = useCallback((documentPath: string | null, address: string) => {
+    const root = currentProjectRoot.current;
+    if (!root) return;
+    void openDocumentLink({
+      root,
+      documentPath,
+      address,
+      openDocument: (path) => enqueueOpenRequest(root, path),
+      isCurrent: () => currentProjectRoot.current === root,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reads only refs and state setters.
+  }, []);
+
   function enqueueOpenRequest(root: string, path: string | null) {
     const next = { root, path, id: nextRequestId.current++ };
     setOpenRequestQueue((current) =>
@@ -1605,6 +1622,7 @@ function AuthorWorkspace({
            * that opened it, closing the gap #495 named this card to reconcile.
            */}
           {request && (
+            <LinkOpenerContext.Provider value={openLink}>
             <TabbedEditor
               ref={tabbedEditorRef}
               request={request}
@@ -1683,6 +1701,7 @@ function AuthorWorkspace({
               onCommentRunLink={recordCommentRunLink}
               commentNow={commentNow}
             />
+            </LinkOpenerContext.Provider>
           )}
         </main>
         {/*

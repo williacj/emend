@@ -402,3 +402,24 @@ export async function setOpenTabs(
 ): Promise<void> {
   await callBackend("set_open_tabs", { root, paths, activePath });
 }
+
+/** Opens a document's web link in the user's browser; the backend takes only `http`/`https`. */
+export async function openWebLink(url: string): Promise<void> {
+  await callBackend("open_web_link", { url });
+}
+
+/** Where a link's file path leads — mirrors Rust `commands::document_link::DocumentLinkTarget`. */
+export type DocumentLinkTarget =
+  | { kind: "document"; path: string }
+  | { kind: "missing"; path: string }
+  | { kind: "not_document"; reason: string }
+  | { kind: "outside" };
+
+/** `document` is the linking document's project-relative path, `null` while it is untitled. */
+export async function resolveDocumentLink(
+  root: string,
+  document: string | null,
+  address: string,
+): Promise<DocumentLinkTarget> {
+  return callBackend<DocumentLinkTarget>("resolve_document_link", { root, document, address });
+}
