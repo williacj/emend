@@ -1164,7 +1164,11 @@ export function redlineExtensions(): Extension[] {
     decidedChangesField,
     redlineDecorationsField,
     trackedChangeSpans.compute([trackedChangesField], (state) =>
-      state.field(trackedChangesField).map((change) => change.full),
+      state.field(trackedChangesField).map(({ full, strike, underline }) => ({
+        ...full,
+        removed: strike,
+        added: underline,
+      })),
     ),
     EditorView.atomicRanges.of((view) => view.state.field(redlineDecorationsField).atomic),
     // `Prec.high` so triage wins over the default `Mod-Backspace`/`Mod-Enter` bindings when the

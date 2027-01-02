@@ -25,7 +25,8 @@ import {
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { isMac } from "./keymap";
-import { definedLabels, definitionCandidatesField, descendants, linkParts, WEB_ADDRESS } from "./linkDecorations";
+import { imageDocumentPathField, imageExtensions, imageParts, ImageWidget, setImageDocumentPath } from "./images";
+import { definitionCandidatesField, definitions, descendants, linkParts, WEB_ADDRESS } from "./linkDecorations";
 import { headingHighlightStyle, markdownLanguage } from "./markdownLanguage";
 import {
   decorationsEnabled,
@@ -53,8 +54,10 @@ const STRONG = Decoration.mark({ class: "cm-strong" });
 const LINK = Decoration.mark({ class: "cm-link" });
 
 /** The source ranges of the live tracked changes, provided by the redline layer. A link whose syntax
- * one of them partly covers is shown as written in Display: All, so the change can be seen. */
-export const trackedChangeSpans = Facet.define<readonly OffsetRange[], readonly OffsetRange[]>({
+ * one of them partly covers is shown as written in Display: All, so the change can be seen. An image
+ * one of them partly covers is shown as written in every display mode, and one inside a side the
+ * mode collapses is not drawn. */
+export const trackedChangeSpans = Facet.define<readonly ChangedRange[], readonly ChangedRange[]>({
   combine: (values) => values.flat(),
 });
 
@@ -420,6 +423,12 @@ interface OffsetRange {
   to: number;
 }
 
+/** A tracked change, with the text it removes and the text it adds. */
+interface ChangedRange extends OffsetRange {
+  removed?: OffsetRange;
+  added?: OffsetRange;
+}
+
 /**
  * Walks `state`'s `@lezer/markdown` parse (TD-13) once and collects both decoration sets above — a
  * pure function of the document string and its parse: it only ever *reads* `state`, never dispatches
@@ -455,8 +464,8 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const hidden: Range<Decoration>[] = [];
   const linkSyntax = new Set<Range<Decoration>>();
   const reviewed = redlineResolution(state) === "normal" ? state.facet(trackedChangeSpans) : [];
-  let labels: ReadonlySet<string> | undefined;
-  const defined = () => (labels ??= definedLabels(state, fmEnd));
+  let found: ReadonlyMap<string, string | null> | undefined;
+  const defined = () => (found ??= definitions(state, fmEnd));
   const blockquoteLineDepth = new Map<number, number>();
   // Quote lines whose bar is drawn where list markers hang: a quote that holds a list, or that
   // opens after a list marker.
@@ -526,6 +535,39 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     }
   };
 
+  const resolution = redlineResolution(state);
+  const changes = state.facet(trackedChangeSpans);
+  const documentPath = state.field(imageDocumentPathField, false) ?? null;
+  const drawnImages = new Set<number>();
+
+  // Draws an image in the place of its Markdown, unless the cursor reveals it, a tracked change
+  // partly covers it, or the display mode has collapsed it. Returns whether it did.
+  const decorateImage = (node: SyntaxNode): boolean => {
+    const { from, to } = node;
+    const firstLine = doc.lineAt(from).number;
+    const lastLine = doc.lineAt(to).number;
+    if (revealEnabled && firstLine <= activeLine && lastLine >= activeLine) return false;
+    for (const change of changes) {
+      if (change.from >= to || change.to <= from) continue;
+      if (change.from > from || change.to < to) return false;
+      const collapsed =
+        resolution === "accept" ? change.removed : resolution === "reject" ? change.added : undefined;
+      if (collapsed && collapsed.from <= from && collapsed.to >= to) return false;
+    }
+    const parts = imageParts(node, doc, defined);
+    if (!parts) return false;
+    // A long line can be split between two scopes.
+    if (drawnImages.has(from)) return true;
+    drawnImages.add(from);
+    const widget = new ImageWidget(parts, documentPath);
+    const syntax = HIDDEN.range(from, to);
+    hidden.push(syntax);
+    // A view plugin may not replace across a line break, so such an image is collapsed instead.
+    if (firstLine === lastLine) all.push(Decoration.replace({ widget }).range(from, to));
+    else all.push(Decoration.widget({ widget, side: -1 }).range(from), syntax);
+    return true;
+  };
+
   for (const { from, to } of scopes) {
     let blockquoteDepth = 0;
     let imageDepth = 0;
@@ -539,6 +581,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
 
         switch (node.name) {
           case "Image":
+            if (imageDepth === 0 && node.from >= fmEnd && decorateImage(node.node)) return false;
             imageDepth++;
             return;
           case "Link":
@@ -724,7 +767,12 @@ function structuralInputsChanged(update: ViewUpdate): boolean {
   if (activeLineNumber(update.startState) !== activeLineNumber(update.state)) return true;
   if (syntaxTree(update.startState) !== syntaxTree(update.state)) return true;
   if (update.startState.facet(trackedChangeSpans) !== update.state.facet(trackedChangeSpans)) return true;
-  return update.transactions.some((tr) => revealSuppressionChanged(tr) || viewModeChanged(tr));
+  return update.transactions.some(
+    (tr) =>
+      revealSuppressionChanged(tr)
+      || viewModeChanged(tr)
+      || tr.effects.some((effect) => effect.is(setImageDocumentPath)),
+  );
 }
 
 /**
@@ -910,6 +958,7 @@ export function structuralMarkdownExtensions(
     revealAtCursorEnabledField,
     ...frontmatterFoldExtensions(platform),
     definitionCandidatesField,
+    ...imageExtensions,
     structuralDecorationsPlugin,
     listLinesField,
     listMarkerRoom,

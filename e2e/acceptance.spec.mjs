@@ -9015,3 +9015,175 @@ test.describe("FR-ED-4 who made a change survives editing and a restart (#327)",
     await expectUnrecorded(page);
   });
 });
+
+test.describe("images in the formatted view (#491, TD-35)", () => {
+  let project;
+  test.afterEach(async ({ page }) => {
+    await project?.cleanup(page);
+    project = undefined;
+  });
+
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const svgOfSize = (width, height) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
+    `<rect width="100%" height="100%" fill="#00ff00"/></svg>`;
+
+  /** Every request the page makes for a web host, answered here so that none leaves the machine. */
+  async function watchWeb(page) {
+    const requested = [];
+    await page.context().route(/web\.invalid/, (route) => {
+      requested.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: "image/png", body: PNG });
+    });
+    return requested;
+  }
+
+  const drawn = (image) => expect.poll(() => image.evaluate((element) => element.naturalWidth));
+  const frame = (page, heading) => page.locator(".cm-imagePlaceholder:visible", { hasText: heading });
+
+  test("a project image is drawn and a web image sends no request", async ({ page }) => {
+    const filler = Array.from({ length: 400 }, (_, line) => `line ${line}`).join("\n\n");
+    const content =
+      "![dawn](../images/a.png)\n\n![chart](https://web.invalid/chart.png)\n\n" +
+      `![gone](gone.png)\n\n${filler}\n\n![far](../images/far.png)\n`;
+    project = createFixtureProject("# Notes\n");
+    mkdirSync(join(project.root, "docs"));
+    mkdirSync(join(project.root, "images"));
+    project.addFile("docs/a.md", content);
+    project.addFile("images/a.png", PNG);
+    project.addFile("images/far.png", PNG);
+    const web = await watchWeb(page);
+    const asked = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/load_image") && request.method() === "POST") {
+        asked.push(request.postDataJSON().address);
+      }
+    });
+
+    await page.goto("/");
+    await openDocument(page, project, "docs/a.md");
+    await drawn(page.getByRole("img", { name: "dawn" })).toBe(1);
+    await expect(frame(page, "Web image, not loaded")).toContainText("https://web.invalid/chart.png");
+    await expect(frame(page, "Web image, not loaded")).toContainText("“chart”");
+    await expect(frame(page, "Image not found")).toContainText("gone.png isn’t in the project.");
+    expect(asked).not.toContain("../images/far.png");
+
+    await visibleEditor(page).focus();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+    await drawn(page.getByRole("img", { name: "far" })).toBe(1);
+    expect(web).toEqual([]);
+    expect(project.readSaved("docs/a.md")).toBe(content);
+  });
+
+  test("an SVG with a script and a web reference is drawn, runs nothing and sends no request", async ({ page }) => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">' +
+      '<rect id="r" width="40" height="40" fill="#00ff00"/>' +
+      '<image href="https://web.invalid/inside.png" width="4" height="4" x="30" y="30"/>' +
+      '<script>document.getElementById("r").setAttribute("fill","#ff0000");' +
+      'window.parent.postMessage("svg script ran","*")</script></svg>';
+    project = createFixtureProject("![scripted](s.svg)\n");
+    project.addFile("s.svg", svg);
+    const web = await watchWeb(page);
+    await page.addInitScript(() => {
+      window.svgMessages = [];
+      window.addEventListener("message", (event) => {
+        if (event.data === "svg script ran") window.svgMessages.push(event.data);
+      });
+    });
+
+    await page.goto("/");
+    await openDocument(page, project);
+    const image = page.getByRole("img", { name: "scripted" });
+    await drawn(image).toBe(40);
+    const pixel = await image.evaluate(async (element) => {
+      await element.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 40;
+      const context = canvas.getContext("2d");
+      context.drawImage(element, 0, 0);
+      return Array.from(context.getImageData(5, 5, 1, 1).data);
+    });
+    expect(pixel).toEqual([0, 255, 0, 255]);
+    await expect(page.locator(".cm-content:visible :is(svg, object, embed, iframe)")).toHaveCount(0);
+    expect(web).toEqual([]);
+    expect(await page.evaluate(() => window.svgMessages)).toEqual([]);
+
+    // The control: the same bytes in a frame do both, so the silence above is the `<img>`'s.
+    await image.evaluate((element) => {
+      const frame = document.createElement("iframe");
+      frame.src = element.src;
+      document.body.append(frame);
+    });
+    await expect.poll(() => web.length).toBeGreaterThan(0);
+    await expect.poll(() => page.evaluate(() => window.svgMessages.length)).toBeGreaterThan(0);
+  });
+
+  test("large images fit the column, a tall one is centred, and placeholders follow the theme", async ({ page }) => {
+    project = createFixtureProject(
+      "![wide](wide.svg)\n\n![tall](tall.svg)\n\n![small](small.svg)\n\n![gone](gone.png)\n",
+    );
+    project.addFile("wide.svg", svgOfSize(4000, 400));
+    project.addFile("tall.svg", svgOfSize(100, 2000));
+    project.addFile("small.svg", svgOfSize(20, 10));
+
+    await page.goto("/");
+    await openDocument(page, project);
+    for (const name of ["wide", "tall", "small"]) await drawn(page.getByRole("img", { name })).toBeGreaterThan(0);
+    const box = (name) => page.getByRole("img", { name }).boundingBox();
+    const column = await visibleEditor(page).locator(".cm-line").first().evaluate((line) => line.clientWidth);
+    expect((await box("wide")).width).toBeLessThanOrEqual(column);
+    expect((await box("wide")).width).toBeGreaterThan(column - 20);
+    expect(await box("small")).toMatchObject({ width: 20, height: 10 });
+    const tall = await box("tall");
+    expect(tall.height).toBe(640);
+    expect(tall.width).toBe(32);
+    const block = page.locator(".cm-image-tall:visible");
+    await expect(block).toHaveCount(1);
+    const around = await block.boundingBox();
+    expect(Math.abs(tall.x + tall.width / 2 - (around.x + around.width / 2))).toBeLessThan(1);
+    await expect(page.getByRole("img", { name: "tall" })).toHaveCSS("border-radius", "4px");
+
+    const missing = frame(page, "Image not found");
+    await chooseTheme(page, "Light");
+    await expect(block).toHaveCSS("background-color", "rgb(245, 243, 237)");
+    await expect(missing).toHaveCSS("background-color", "rgb(250, 248, 243)");
+    await expect(missing).toHaveCSS("border-top", "1px dashed rgb(140, 135, 121)");
+    await chooseTheme(page, "Dark");
+    await expect(block).toHaveCSS("background-color", "rgb(38, 40, 44)");
+    await expect(missing).toHaveCSS("background-color", "rgb(38, 40, 44)");
+    await expect(missing).toHaveCSS("border-top", "1px dashed rgb(154, 160, 166)");
+    await chooseTheme(page, "System");
+  });
+
+  test("an untitled document's relative image is drawn once the document is saved", async ({ page }) => {
+    project = createFixtureProject("# Former file\n");
+    project.addFile("a.png", PNG);
+    const recoveryPath = "untitled:1:notes.md";
+    mkdirSync(join(project.root, ".emend"), { recursive: true });
+    writeFileSync(join(project.root, ".emend", "tab-session.json"), JSON.stringify({
+      schema_version: 1,
+      tabs: [{ path: recoveryPath, unsaved_content: "![dawn](a.png)\n", recovered_from: project.path }],
+      active_path: recoveryPath,
+    }));
+    await page.goto("/");
+    await page.evaluate(({ root, path }) => window.__EMEND_E2E__?.openProject(root, path), {
+      root: project.root, path: recoveryPath,
+    });
+    await expect(frame(page, "Image not found")).toContainText("a.png");
+
+    const boundRoot = await post("current_project", {});
+    const pickedRoot = process.platform === "win32"
+      ? boundRoot.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "").toLowerCase()
+      : boundRoot;
+    await page.evaluate(
+      (destination) => window.__EMEND_E2E__?.setNextSaveAsDialogResult(destination),
+      join(pickedRoot, "saved.md"),
+    );
+    await page.getByRole("button", { name: "Save As…" }).click();
+    await drawn(page.getByRole("img", { name: "dawn" })).toBe(1);
+  });
+});

@@ -385,6 +385,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       content,
       restoredAttribution: initialAttribution,
       revealMarkupAtCursor,
+      documentPath: adoptedPath,
       parseDocument: docId && root ? { root, docId } : null,
       parseGeneration: null,
       keyBindings: [
@@ -433,6 +434,10 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
   useEffect(() => {
     surfaceRef.current?.setRevealMarkupAtCursor(revealMarkupAtCursor);
   }, [revealMarkupAtCursor]);
+
+  useEffect(() => {
+    surfaceRef.current?.setDocumentPath(adoptedPath ?? null);
+  }, [adoptedPath]);
 
   useEffect(() => {
     if (root && (adoptedPath || docId)) {

@@ -97,6 +97,14 @@ export type ImageReply =
   | { outcome: "too_large" };
 
 /**
+ * The image that `address`, as written in the document at project-relative `documentPath`, names in
+ * the open project. The backend holds the project root, so the window cannot name another (TD-35).
+ */
+export async function loadImage(documentPath: string, address: string): Promise<ImageReply> {
+  return callBackend<ImageReply>("load_image", { documentPath, address });
+}
+
+/**
  * Loads `path` (relative to project `root`) and returns its exact text and revision. Thin: this
  * function does nothing but shape the backend call — validation, file I/O, and the
  * `textops::Document` wrapping all happen backend-side (§3.1, §3.5).
