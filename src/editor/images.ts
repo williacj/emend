@@ -4,7 +4,7 @@ import { type Extension, Facet, StateEffect, StateField, type Text } from "@code
 import { EditorView, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { type ImageReply, loadImage } from "./ipc";
-import { normalizeLabel } from "./linkDecorations";
+import { linkEnd, normalizeLabel } from "./linkDecorations";
 
 /** Asks the backend for the image `address`, as written in the document at `documentPath`. */
 export type ImageLoader = (documentPath: string, address: string) => Promise<ImageReply>;
@@ -32,54 +32,101 @@ export interface ImageParts {
   alt: string;
 }
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+/** A CommonMark named character reference, or `undefined` where `whole` is not one. The webview
+ * holds HTML's table of names. */
+function namedReference(whole: string): string | undefined {
+  const reader = document.createElement("textarea");
+  reader.innerHTML = whole;
+  const read = reader.value;
+  // HTML also reads a few names with no `;` off the front of a longer one, leaving the `;` behind.
+  return read === whole || (read.endsWith(";") && whole !== "&semi;") ? undefined : read;
+}
 
-/** CommonMark's backslash escapes and the common character references. */
+function numericReference(code: number): string {
+  const valid = code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+  return valid ? String.fromCodePoint(code) : "\uFFFD";
+}
+
+/** CommonMark's backslash escapes and character references. */
 function unescapeMarkdown(text: string): string {
   return text.replace(
-    /\\([!-/:-@[-`{-~])|&(?:#(\d{1,7})|#[xX]([\da-fA-F]{1,6})|(amp|lt|gt|quot|apos));/g,
-    (whole, escaped?: string, decimal?: string, hex?: string, name?: string) => {
+    /\\([!-/:-@[-`{-~])|&(?:#(\d{1,7})|#[xX]([\da-fA-F]{1,6})|[a-zA-Z][a-zA-Z\d]{1,31});/g,
+    (whole, escaped?: string, decimal?: string, hex?: string) => {
       if (escaped) return escaped;
-      if (name) return ENTITIES[name];
-      const code = decimal ? Number(decimal) : parseInt(hex!, 16);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      if (decimal) return numericReference(Number(decimal));
+      if (hex) return numericReference(parseInt(hex, 16));
+      return namedReference(whole) ?? whole;
     },
   );
 }
 
-/** The text between `from` and `to` less the Markdown syntax of anything inside it. */
-function plainText(node: SyntaxNode, doc: Text, from: number, to: number): string {
-  let text = "";
+type Definitions = () => ReadonlyMap<string, string | null>;
+
+/** The alternative text written between `from` and `to`: less the syntax of any formatting, link or
+ * image inside it, with escapes and references resolved outside code and autolinks. */
+function plainText(node: SyntaxNode, doc: Text, from: number, to: number, definitions: Definitions): string {
+  const pieces: { text: string; literal: boolean }[] = [];
   let at = from;
-  const skipSyntax = (parent: SyntaxNode) => {
-    for (let child = parent.firstChild; child; child = child.nextSibling) {
-      if (child.to <= from || child.from >= to) continue;
-      const syntax = /Mark$|^LinkTitle$|^LinkLabel$/.test(child.name)
-        // A web address written in the text is text; one a link points at is not.
-        || (child.name === "URL" && (parent.name === "Link" || parent.name === "Image"));
-      if (!syntax) {
-        skipSyntax(child);
-        continue;
+  const add = (text: string, literal: boolean) => {
+    const last = pieces[pieces.length - 1];
+    if (last?.literal === literal) last.text += text;
+    else pieces.push({ text, literal });
+  };
+  const take = (end: number, literal: boolean) => {
+    if (end <= at) return;
+    add(doc.sliceString(at, end), literal);
+    at = end;
+  };
+  const skip = (start: number, end: number, literal: boolean) => {
+    take(start, literal);
+    at = Math.max(at, end);
+  };
+  /** `bracketed` is set inside brackets that open no link or image, so that they stay as text. */
+  const walk = (parent: SyntaxNode, end: number, literal: boolean, bracketed: boolean) => {
+    for (let child = parent.firstChild; child && child.from < end; child = child.nextSibling) {
+      if (child.to <= at) continue;
+      if (bracketed && /^(?:LinkMark|LinkLabel|LinkTitle|URL)$/.test(child.name)) continue;
+      if (child.name === "Link") {
+        const linkTo = linkEnd(child, doc, definitions);
+        const [open, close] = child.getChildren("LinkMark");
+        if (linkTo === null) walk(child, child.to, literal, true);
+        else {
+          skip(open.from, open.to, literal);
+          walk(child, close.from, literal, false);
+          skip(close.from, linkTo, literal);
+        }
+      } else if (child.name === "Image") {
+        const parts = imageParts(child, doc, definitions);
+        if (parts) {
+          skip(child.from, child.to, literal);
+          add(parts.alt, true);
+        } else walk(child, child.to, literal, true);
+      } else if (child.name === "InlineCode" || child.name === "Autolink") {
+        take(child.from, literal);
+        walk(child, child.to, true, false);
+        take(child.to, true);
+      } else if (/Mark$/.test(child.name)) {
+        skip(child.from, child.to, literal);
+      } else {
+        walk(child, child.to, literal, false);
       }
-      text += doc.sliceString(at, Math.max(at, child.from));
-      at = Math.max(at, child.to);
     }
   };
-  skipSyntax(node);
-  text += doc.sliceString(at, to);
-  return unescapeMarkdown(text.replace(/\n[ \t>]*/g, " "));
+  walk(node, to, false, false);
+  take(to, false);
+  return pieces
+    .map(({ text, literal }) => {
+      const joined = text.replace(/\n[ \t>]*/g, " ");
+      return literal ? joined : unescapeMarkdown(joined);
+    })
+    .join("");
 }
 
 /** The address and alternative text of an `Image` node, or `null` where it is to be shown as
  * written: a reference the document does not define. */
-export function imageParts(
-  node: SyntaxNode,
-  doc: Text,
-  definitions: () => ReadonlyMap<string, string | null>,
-): ImageParts | null {
+export function imageParts(node: SyntaxNode, doc: Text, definitions: Definitions): ImageParts | null {
   const [open, close, paren] = node.getChildren("LinkMark");
   if (!open || !close) return null;
-  const alt = plainText(node, doc, open.to, close.from);
   let destination: string | null | undefined;
   if (paren && paren.from === close.to) {
     const url = node.getChild("URL");
@@ -90,7 +137,10 @@ export function imageParts(
     destination = definitions().get(normalizeLabel(named || doc.sliceString(open.to, close.from)));
   }
   if (destination === null || destination === undefined) return null;
-  return { address: unescapeMarkdown(destination.replace(/^<([\s\S]*)>$/, "$1")), alt };
+  return {
+    address: unescapeMarkdown(destination.replace(/^<([\s\S]*)>$/, "$1")),
+    alt: plainText(node, doc, open.to, close.from, definitions),
+  };
 }
 
 const WEB = /^(?:https?:|\/\/)/i;

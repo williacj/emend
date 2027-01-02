@@ -180,6 +180,35 @@ describe("editor/images — an image in the formatted view (FR-ED-1, TD-35)", ()
     expect(view.contentDOM.textContent).toContain("![none][nowhere] ![bare]");
   });
 
+  it("resolves character references in an image's address and alternative text", async () => {
+    const doc = "![Copyright &copy; &#233;&#x41; &hellip;](cover&copy;.png \"t\") ![b][pic]\n\n[pic]: <a&eacute;&#32;b.png>" + END;
+    const { view, load } = await mount(doc);
+    expect(load.mock.calls.map(([, address]) => address)).toEqual(["cover©.png", "aé b.png"]);
+    expect(images(view).map((image) => image.alt)).toEqual(["Copyright © éA …", "b"]);
+  });
+
+  it("leaves as written what is not a character reference", async () => {
+    const written = "\\&copy; &nosuch; &copyx; &copy &#12345678; `&copy; \\*`";
+    const { view } = await mount(`![${written} &semi; &#0;](a.png)${END}`);
+    expect(images(view)[0].alt).toBe("&copy; &nosuch; &copyx; &copy &#12345678; &copy; \\* ; \uFFFD");
+  });
+
+  it("keeps the brackets that are literal text in an image's alternative text", async () => {
+    const doc = [
+      "![a [chart] [x][nowhere]](a.png)",
+      "![see [the *map*](m.md) and [key][pic] [pic]](b.png)",
+      "![[[in](i.md)](o.md) ![dot](d.png)](c.png)",
+      "",
+      "[pic]: p.png",
+    ].join("\n") + END;
+    const { view } = await mount(doc);
+    expect(images(view).map((image) => image.alt)).toEqual([
+      "a [chart] [x][nowhere]",
+      "see the map and key pic",
+      "[in](o.md) dot",
+    ]);
+  });
+
   it("draws an image that is a link's text, and leaves code and frontmatter as written", async () => {
     const doc = "---\nk: ![f](f.png)\n---\n\n[![i](i.png)](to.md) `![c](c.png)`\n\n```\n![d](d.png)\n```" + END;
     const { view, load } = await mount(doc);
