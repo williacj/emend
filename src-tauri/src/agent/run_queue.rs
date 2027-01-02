@@ -19,8 +19,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::activity::ActivityLine;
 use super::delivery::LandedWork;
 use super::failure::{self, RunFailure};
+use super::quiet::{Now, QuietWatch};
 use super::session::{AgentSession, KillHandle, SessionError, SessionExit};
 use crate::store::log::{ErrorValue, FailedRun, FailureCause, RunEnd, RunOutcome};
 
@@ -139,6 +140,10 @@ pub struct RunStatus {
     /// The replies and defenses an ended run posted, whatever its phase, for `Address all`'s card.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<PostedReply>,
+    /// Whole minutes a running run's provider has sent no output, once that is five or more and
+    /// the run waits for no permission (J7, *A quiet run*).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_minutes: Option<u64>,
 }
 
 /// One reply a run posted on a thread; `defense` marks a reply-only defense (FR-CMT-4).
@@ -298,6 +303,10 @@ pub trait RunObserver: Send + Sync {
         claim();
         Ok(())
     }
+    /// Asks to hear, until the run ends, whether it waits for the user's permission. Called after
+    /// `begin_run`. `waiting` must not call back into the queue.
+    fn watch_permission(&self, _run_id: &str, _waiting: Box<dyn Fn(bool) + Send>) {}
+
     /// Revokes pending permission before the child kill can race a decision.
     fn stop_requested(&self, _run_id: &str) {}
 
@@ -389,6 +398,7 @@ struct ActiveRun {
     /// Set once the run resolves to a terminal phase — freezes [`RunStatus::elapsed_secs`] at that
     /// instant rather than letting it keep drifting forward on every later poll.
     finished_at: Option<Instant>,
+    quiet: Arc<QuietWatch>,
 }
 
 impl ActiveRun {
@@ -404,6 +414,9 @@ impl ActiveRun {
                 .as_secs(),
             landed: self.landed.clone(),
             replies: self.replies.clone(),
+            quiet_minutes: (self.phase == RunPhase::Running)
+                .then(|| self.quiet.minutes())
+                .flatten(),
         }
     }
 }
@@ -432,6 +445,9 @@ pub struct RunQueue {
     emitter: Arc<dyn ActivityEmitter>,
     observer: Arc<dyn RunObserver>,
     inner: Arc<Mutex<Inner>>,
+    now: Now,
+    /// Keeps a quiet push, read while a run was running, from landing after its terminal push.
+    push_order: Arc<Mutex<()>>,
 }
 
 impl RunQueue {
@@ -458,6 +474,45 @@ impl RunQueue {
             emitter,
             observer,
             inner: Arc::new(Mutex::new(Inner::default())),
+            now: Arc::new(Instant::now),
+            push_order: Arc::default(),
+        }
+    }
+
+    /// Times quiet runs by `now` instead of the system's clock.
+    pub fn with_clock(mut self, now: Now) -> RunQueue {
+        self.now = now;
+        self
+    }
+
+    /// Pushes the running run's status if its quiet line has appeared, gone or changed.
+    pub fn push_quiet_change(&self) {
+        push_quiet_change(&self.inner, &*self.emitter, &self.push_order);
+    }
+
+    /// Calls [`push_quiet_change`](Self::push_quiet_change) every `interval`, for as long as this
+    /// queue lives.
+    pub fn watch_for_quiet(&self, interval: Duration) {
+        let inner: Weak<Mutex<Inner>> = Arc::downgrade(&self.inner);
+        let emitter = Arc::clone(&self.emitter);
+        let push_order = Arc::clone(&self.push_order);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(interval);
+            let Some(inner) = inner.upgrade() else {
+                break;
+            };
+            push_quiet_change(&inner, &*emitter, &push_order);
+        });
+    }
+
+    fn drain_context(&self) -> DrainContext {
+        DrainContext {
+            spawner: Arc::clone(&self.spawner),
+            emitter: Arc::clone(&self.emitter),
+            observer: Arc::clone(&self.observer),
+            queue_inner: Arc::clone(&self.inner),
+            now: Arc::clone(&self.now),
+            push_order: Arc::clone(&self.push_order),
         }
     }
 
@@ -499,25 +554,11 @@ impl RunQueue {
                 request,
             });
             (
-                spawn_pending_until_running(
-                    &self.spawner,
-                    &self.emitter,
-                    &self.observer,
-                    &self.inner,
-                    &mut inner,
-                ),
+                spawn_pending_until_running(&self.drain_context(), &mut inner),
                 Some(position),
             )
         } else {
-            let status = spawn_and_track(
-                &self.spawner,
-                &self.emitter,
-                &self.observer,
-                &self.inner,
-                &mut inner,
-                id.clone(),
-                request,
-            );
+            let status = spawn_and_track(&self.drain_context(), &mut inner, id.clone(), request);
             if status.phase.is_terminal() {
                 record_finished(&mut inner, &status);
             }
@@ -642,17 +683,22 @@ fn record_finished(inner: &mut Inner, status: &RunStatus) {
 /// that lock (`ActivityEmitter`'s "never called while the lock is held" invariant — see the call
 /// sites in `start` and `drain_and_advance`).
 fn spawn_and_track(
-    spawner: &Arc<dyn Spawn>,
-    emitter: &Arc<dyn ActivityEmitter>,
-    observer: &Arc<dyn RunObserver>,
-    queue_inner: &Arc<Mutex<Inner>>,
+    context: &DrainContext,
     inner: &mut Inner,
     id: RunId,
     request: RunRequest,
 ) -> RunStatus {
+    let observer = &context.observer;
     observer.begin_run(&id, &request);
-    let active = match spawner.spawn(&request) {
-        Ok(session) => {
+    let quiet = Arc::new(QuietWatch::new(Arc::clone(&context.now)));
+    let waiting = Arc::clone(&quiet);
+    observer.watch_permission(
+        &id,
+        Box::new(move |is_waiting| waiting.waiting_for_permission(is_waiting)),
+    );
+    let active = match context.spawner.spawn(&request) {
+        Ok(mut session) => {
+            hear(&mut session, &quiet);
             observer.run_started(&id, &request, session.resume_attempted());
             let kill = session.kill_handle();
             let stop_requested = Arc::new(AtomicBool::new(false));
@@ -667,24 +713,11 @@ fn spawn_and_track(
                 replies: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: None,
+                quiet: Arc::clone(&quiet),
             };
-            let spawner = Arc::clone(spawner);
-            let emitter_for_thread = Arc::clone(emitter);
-            let observer_for_thread = Arc::clone(observer);
-            let queue_inner = Arc::clone(queue_inner);
+            let context = context.clone();
             std::thread::spawn(move || {
-                drain_and_advance(
-                    session,
-                    id,
-                    request,
-                    stop_requested,
-                    DrainContext {
-                        spawner,
-                        emitter: emitter_for_thread,
-                        observer: observer_for_thread,
-                        queue_inner,
-                    },
-                )
+                drain_and_advance(session, id, request, stop_requested, quiet, context)
             });
             active
         }
@@ -719,6 +752,7 @@ fn spawn_and_track(
                 replies: Vec::new(),
                 started_at: Instant::now(),
                 finished_at: Some(Instant::now()),
+                quiet,
             }
         }
     };
@@ -748,24 +782,10 @@ fn reaped(exit: std::io::Result<SessionExit>) -> (Option<RunFailure>, Option<i32
 /// Pops pending requests in order until one spawns successfully or none remain. A failed spawn is
 /// still installed and returned for emission as that run's honest terminal status (FR-X-3); when
 /// another request follows, it is recorded in the terminal ledger before that successor displaces it.
-fn spawn_pending_until_running(
-    spawner: &Arc<dyn Spawn>,
-    emitter: &Arc<dyn ActivityEmitter>,
-    observer: &Arc<dyn RunObserver>,
-    queue_inner: &Arc<Mutex<Inner>>,
-    inner: &mut Inner,
-) -> Vec<RunStatus> {
+fn spawn_pending_until_running(context: &DrainContext, inner: &mut Inner) -> Vec<RunStatus> {
     let mut statuses = Vec::new();
     while let Some(next) = inner.pending.pop_front() {
-        let status = spawn_and_track(
-            spawner,
-            emitter,
-            observer,
-            queue_inner,
-            inner,
-            next.id,
-            next.request,
-        );
+        let status = spawn_and_track(context, inner, next.id, next.request);
         let spawn_failed = status.phase.is_terminal();
         statuses.push(status.clone());
         if spawn_failed {
@@ -787,11 +807,32 @@ fn spawn_pending_until_running(
 /// [`RunObserver::delivery_landed`] and `RunPhase::Completed`'s own docs), records it against `id`
 /// if it's still the active run (pushing one final `emitter` update), and, if something is
 /// waiting, immediately starts the next queued run.
+#[derive(Clone)]
 struct DrainContext {
     spawner: Arc<dyn Spawn>,
     emitter: Arc<dyn ActivityEmitter>,
     observer: Arc<dyn RunObserver>,
     queue_inner: Arc<Mutex<Inner>>,
+    now: Now,
+    push_order: Arc<Mutex<()>>,
+}
+
+/// Everything `session`'s provider sends restarts the run's five minutes, shown on the card or not.
+fn hear(session: &mut AgentSession, quiet: &Arc<QuietWatch>) {
+    let quiet = Arc::clone(quiet);
+    session.on_output(Arc::new(move || quiet.heard()));
+}
+
+fn push_quiet_change(inner: &Mutex<Inner>, emitter: &dyn ActivityEmitter, push_order: &Mutex<()>) {
+    let _ordered = push_order.lock().unwrap_or_else(PoisonError::into_inner);
+    let status = lock(inner)
+        .active
+        .as_ref()
+        .filter(|active| active.phase == RunPhase::Running && active.quiet.take_change())
+        .map(ActiveRun::status);
+    if let Some(status) = status {
+        emitter.emit(&status);
+    }
 }
 
 fn drain_and_advance(
@@ -799,6 +840,7 @@ fn drain_and_advance(
     id: RunId,
     request: RunRequest,
     stop_requested: Arc<AtomicBool>,
+    quiet: Arc<QuietWatch>,
     context: DrainContext,
 ) {
     let DrainContext {
@@ -806,7 +848,9 @@ fn drain_and_advance(
         emitter,
         observer,
         queue_inner,
-    } = context;
+        push_order,
+        ..
+    } = context.clone();
     let started_at = Instant::now();
     let drain_session = |session: &mut AgentSession| loop {
         match session.next_event() {
@@ -897,6 +941,7 @@ fn drain_and_advance(
             Ok(()) => match spawner.spawn(&request) {
                 Err(error) => provider_error = Some(error.failure()),
                 Ok(mut fresh) => {
+                    hear(&mut fresh, &quiet);
                     let fresh_kill = fresh.kill_handle();
                     {
                         let mut inner = lock(&queue_inner);
@@ -1049,12 +1094,12 @@ fn drain_and_advance(
         record_finished(&mut inner, &status);
         final_status = Some(status);
     }
-    let spawn_statuses =
-        spawn_pending_until_running(&spawner, &emitter, &observer, &queue_inner, &mut inner);
+    let spawn_statuses = spawn_pending_until_running(&context, &mut inner);
     // Every push waits until here — after `inner` drops — so none can hold the lock open for a
     // slow `emitter` (`ActivityEmitter`'s doc invariant).
     drop(inner);
     if let Some(status) = final_status {
+        let _ordered = push_order.lock().unwrap_or_else(PoisonError::into_inner);
         emitter.emit(&status);
     }
     for status in spawn_statuses {
@@ -1127,6 +1172,7 @@ mod tests {
             elapsed_secs: 0,
             landed: Vec::new(),
             replies: Vec::new(),
+            quiet_minutes: None,
         }
     }
 
@@ -1481,6 +1527,7 @@ mod tests {
             replies: Vec::new(),
             started_at,
             finished_at: Some(started_at + Duration::from_secs(finished_after_secs)),
+            quiet: Arc::new(QuietWatch::new(Arc::new(Instant::now))),
         }
     }
 

@@ -93,6 +93,7 @@ pub fn run() {
             );
             app.manage(std::sync::Arc::clone(&registry));
             app.manage(std::sync::Arc::clone(&session));
+            queue.watch_for_quiet(std::time::Duration::from_secs(1));
             app.manage(queue);
             app.manage(commands::project::ClosingHistory::default());
             app.manage(commands::comments::ReconciledDocs::default());

@@ -627,6 +627,17 @@ impl RunObserver for OpenProjectRunObserver {
         }
     }
 
+    fn watch_permission(&self, run_id: &str, waiting: Box<dyn Fn(bool) + Send>) {
+        if let Some(project) = self
+            .session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            project.permissions().watch_waiting(run_id, waiting);
+        }
+    }
+
     fn stop_requested(&self, run_id: &str) {
         if let Some(project) = self
             .session
