@@ -1346,6 +1346,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
         const view = surface.mount({
           content: displayContent,
           revealMarkupAtCursor: revealMarkupAtCursorRef.current,
+          documentPath: path,
           parseDocument: { root, path },
           parseGeneration: displayContent === content ? revision : null,
           restoredAttribution: initialAttribution,

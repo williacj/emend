@@ -98,6 +98,11 @@
   --color-settings-model-track: #e3dfd6;
   --color-settings-model-held: #a39e92;
   --color-editor-toolbar-bg: #faf8f3;
+  --color-image-placeholder-bg: #faf8f3;
+  --color-image-placeholder-border: #8c8779;
+  --color-image-placeholder-fg: #33302a;
+  --color-image-placeholder-muted: #6b665c;
+  --color-image-tall-bg: #f5f3ed;
   --color-editor-toolbar-border: #e3dfd6;
   --color-editor-view-win-track-bg: #ffffff;
   --color-editor-view-track-border: #d5d0c4;
@@ -493,6 +498,11 @@
   --color-settings-model-track: var(--color-border);
   --color-settings-model-held: var(--color-muted);
   --color-editor-toolbar-bg: var(--color-surface);
+  --color-image-placeholder-bg: var(--color-surface);
+  --color-image-placeholder-border: #9aa0a6;
+  --color-image-placeholder-fg: #e6e7ea;
+  --color-image-placeholder-muted: var(--color-muted);
+  --color-image-tall-bg: var(--color-surface);
   --color-editor-toolbar-border: var(--color-border);
   --color-editor-view-win-track-bg: var(--color-bg);
   --color-editor-view-track-border: var(--color-border);

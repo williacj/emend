@@ -34,7 +34,7 @@ use emend_lib::commands::changes::{
 use emend_lib::commands::comments::{self, AnchorRange as CommentAnchorRange};
 use emend_lib::commands::diagnostics::{report_render_failure_on, RenderFailureDiagnosticInput};
 use emend_lib::commands::document::{
-    capture_anchor, open_document_on, recreate_missing_document_capability_on,
+    capture_anchor, load_image_on, open_document_on, recreate_missing_document_capability_on,
     recreate_missing_document_on, resolve_anchor, save_document_as_keeping_records_on,
     save_document_keeping_records_on, AnchorPosition, CommandError,
 };
@@ -74,6 +74,13 @@ use tempfile::TempDir;
 struct OpenArgs {
     root: String,
     path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoadImageArgs {
+    document_path: String,
+    address: String,
 }
 
 #[derive(Deserialize)]
@@ -2190,6 +2197,9 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
         }),
         "/open_document" => run(body, |a: OpenArgs| {
             open_document_on(session, a.root, a.path)
+        }),
+        "/load_image" => run(body, |a: LoadImageArgs| {
+            Ok::<_, String>(load_image_on(session, &a.document_path, &a.address))
         }),
         "/parse_changes" => run(body, |a: ParseChangesArgs| parse_changes(a.doc, a.content)),
         "/standing_changes" => run(body, |a: StandingChangesArgs| {

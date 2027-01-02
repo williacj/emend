@@ -38,6 +38,7 @@ import {
   setRevealAtCursorEnabled,
   structuralMarkdownExtensions,
 } from "./structuralDecorations";
+import { imageDocumentPathField, setImageDocumentPath } from "./images";
 import { spellcheckExtensions } from "./spellcheck";
 import {
   changeGeneration,
@@ -104,6 +105,9 @@ export interface DocumentSurfaceMountOptions {
   content: string;
   /** App-global presentation preference; false is the safe pre-hydration/default value (TD-26). */
   revealMarkupAtCursor?: boolean;
+  /** The document's project-relative path, which its images' addresses start from; absent while it
+   * has none. */
+  documentPath?: string;
   /** `null` is the canonical pathless CriticMarkup parse (TD-16/TD-24). */
   parseDocument: DocRef | DocIdRef | null;
   /** A file revision when the mounted parse corresponds to disk; pathless parses use `null`. */
@@ -148,6 +152,9 @@ export interface DocumentSurfaceHandle {
   setParseDocument(document: DocRef | DocIdRef | null, generation: string | null): void;
   /** Applies the app-global presentation preference without replacing the CM6 instance. */
   setRevealMarkupAtCursor(enabled: boolean): void;
+  /** Redraws images for a document that has just been given a path, without replacing the CM6
+   * instance. */
+  setDocumentPath(path: string | null): void;
   /** Captures the original target before Rust Start, after any first-use model download. */
   captureDictationTarget(): boolean;
   /** Retires an unaccepted target or the current ghost without changing source. */
@@ -621,6 +628,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
               ...formatCommandExtensions(),
               ...structuralMarkdownExtensions(),
               revealAtCursorEnabledField.init(() => options.revealMarkupAtCursor ?? false),
+              imageDocumentPathField.init(() => options.documentPath ?? null),
               ...redlineExtensions(),
               ...spellcheckExtensions(),
               ...commentHighlightExtensions(
@@ -724,6 +732,11 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
           const view = viewRef.current;
           if (!view || view.state.field(revealAtCursorEnabledField) === enabled) return;
           view.dispatch({ effects: setRevealAtCursorEnabled.of(enabled) });
+        },
+        setDocumentPath(path) {
+          const view = viewRef.current;
+          if (!view || view.state.field(imageDocumentPathField) === path) return;
+          view.dispatch({ effects: setImageDocumentPath.of(path) });
         },
         captureDictationTarget() {
           const view = viewRef.current;

@@ -41,11 +41,12 @@ function mount(doc: string, { cursor = doc.length, reveal = false } = {}): Edito
   return view;
 }
 
-/** The text a reader sees: every line, less whatever is collapsed. */
+/** The text a reader sees: every line, less whatever is collapsed, with `▣` for a drawn image. */
 function shown(view: EditorView): string {
   return Array.from(view.contentDOM.querySelectorAll(".cm-line"), (line) => {
     const copy = line.cloneNode(true) as HTMLElement;
     for (const collapsed of copy.querySelectorAll(".cm-markupHidden")) collapsed.remove();
+    for (const image of copy.querySelectorAll(".cm-image")) image.replaceWith("▣");
     return copy.textContent;
   }).join("\n");
 }
@@ -102,7 +103,7 @@ describe("editor/linkDecorations — what a link shows (#328)", () => {
       ["**[g]**", "g"],
       ["*~~**[g]**~~*", "~~g~~"],
       ["[a **[g]** b]", "[a g b]"],
-      ["![a [g]](i.png)", "![a [g]](i.png)"],
+      ["![a [g]](i.png)", "▣"],
       ["[a][g]", "a"],
       ["[g][]", "g"],
       ["[][g]", "[][g]"],
@@ -185,15 +186,6 @@ describe("editor/linkDecorations — what a link shows (#328)", () => {
     expect(coloured(view)).toEqual([]);
   });
 
-  it("draws an image as before, on its own or as a link's text", () => {
-    const view = mount(`![a chart](chart.png) ![w](https://x.example/c.png) [![i](i.png)](to.md)${END}`);
-    expect(shown(view)).toBe(`![a chart](chart.png) ![w](https://x.example/c.png) ![i](i.png)${END}`);
-    expect(coloured(view)).toEqual([]);
-
-    const wrapped = mount(`[**![a](a.png)** and *![b](b.png)![c](c.png)*](to.md)${END}`);
-    expect(shown(wrapped)).toBe(`![a](a.png) and ![b](b.png)![c](c.png)${END}`);
-    expect(coloured(wrapped)).toEqual([" and "]);
-  });
 });
 
 describe("editor/linkDecorations — reveal, Markdown view and interaction (#328)", () => {
