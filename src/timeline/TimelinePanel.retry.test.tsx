@@ -292,6 +292,74 @@ describe("J7 [Retry from here] on a chat run", () => {
   });
 });
 
+describe("J7 [Retry from here] after a reopen, however the run's failure arrived", () => {
+  const chat = async () => send("Draft it.");
+  const comment = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Address with AI" }));
+  };
+  const failOnceAdmitted = async (command: string) => {
+    await waitFor(() => expect(calls(command)).toHaveLength(1));
+    await act(async () => {});
+    push("run-1", failed);
+  };
+  const rejectAdmission = (command: string) => {
+    const answer = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((name: string, args: unknown) =>
+      name === command ? Promise.reject(new Error("no CLI")) : answer(name, args));
+  };
+
+  /** Fails a run, reopens the panel over what was saved, and expects the retry still offered. */
+  async function expectRetryAfterReopen(fail: () => Promise<void>) {
+    const view = render(panel());
+    await waitFor(() => expect(activityHandlers.length).toBeGreaterThan(0));
+    await fail();
+    await screen.findByRole("button", { name: RETRY });
+    await act(async () => {});
+
+    history = calls("append_transcript_event").map(({ event }) => event);
+    view.unmount();
+    render(panel());
+
+    await waitFor(() => expect(runCards()).toHaveLength(1));
+    await waitFor(() => expect(retryButtons()).toHaveLength(1));
+  }
+
+  it("keeps a chat run that fails once admitted retryable after reopening", async () => {
+    await expectRetryAfterReopen(async () => {
+      await chat();
+      await failOnceAdmitted("start_run");
+    });
+  });
+
+  it("keeps a chat run whose first activity is the failure retryable after reopening", async () => {
+    await expectRetryAfterReopen(async () => {
+      await chat();
+      push("run-1", failed);
+    });
+  });
+
+  it("keeps a chat run whose admission is rejected retryable after reopening", async () => {
+    await expectRetryAfterReopen(async () => {
+      rejectAdmission("start_run");
+      await chat();
+    });
+  });
+
+  it("keeps a comment run that fails once admitted retryable after reopening", async () => {
+    await expectRetryAfterReopen(async () => {
+      await comment();
+      await failOnceAdmitted("start_address_run");
+    });
+  });
+
+  it("keeps a comment run whose first activity is the failure retryable after reopening", async () => {
+    await expectRetryAfterReopen(async () => {
+      await comment();
+      push("run-1", failed);
+    });
+  });
+});
+
 describe("J7 [Retry from here] on an Address all run", () => {
   const dirty = (): OpenDocumentsSnapshot =>
     ({ active: { path: "doc.md", dirty: true, content: "unsaved words" }, alsoOpen: [] });

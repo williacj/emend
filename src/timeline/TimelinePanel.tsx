@@ -1841,10 +1841,14 @@ export function TimelinePanel({
       if (card.batchDelivery) unpersistedDeliveryRunIds.current.delete(card.runId);
       // Saved with the card before its account is read, which the app may close during.
       const batchRun = batchContextOf(card, batchRunsRef.current.get(card.runId));
-      void appendTranscriptEvent(root, { ...card, batchRun, batchDeliveryUnread: undefined }).catch(() => {});
+      // The card gets its origin in the same commit as this write, which still reads the card
+      // without it and settles the debt that would have appended it again.
+      const origin = card.origin ?? runOrigins.get(card.runId);
+      void appendTranscriptEvent(root, { ...card, origin, batchRun, batchDeliveryUnread: undefined })
+        .catch(() => {});
     }
     // `root` changes remount this panel; the ref is therefore scoped to exactly one project open.
-  }, [cards, root, running, separateAdmissionRevision]);
+  }, [cards, root, running, separateAdmissionRevision, runOrigins]);
 
   // A recovered provider turn contributes one ordinary successful run snapshot plus one durable
   // chat notice. Its stable run-derived id makes repeated terminal pushes idempotent.
