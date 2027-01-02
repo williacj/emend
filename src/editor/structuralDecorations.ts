@@ -1,6 +1,6 @@
 // ABOUTME: Structural markdown decorations (TD-13/TD-2/§3.3) — headings, emphasis, lists, links,
-// ABOUTME: blockquotes as CM6 range decorations over a `@lezer/markdown` (GFM) parse, plus the
-// ABOUTME: collapsed/expandable frontmatter projection and P2a-4 reveal-at-cursor polish. Every
+// ABOUTME: blockquotes and task boxes as CM6 decorations over a `@lezer/markdown` (GFM) parse, plus
+// ABOUTME: the collapsed/expandable frontmatter projection and P2a-4 reveal-at-cursor polish. Every
 // ABOUTME: view operation is effect/decorations only and never mutates the source document (P1).
 import { ensureSyntaxTree, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import {
@@ -27,6 +27,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { isMac } from "./keymap";
 import { definedLabels, definitionCandidatesField, descendants, linkParts, WEB_ADDRESS } from "./linkDecorations";
 import { headingHighlightStyle, markdownLanguage } from "./markdownLanguage";
+import { focusTaskBox, TaskCheckboxWidget, taskCheckboxTheme, taskName } from "./taskCheckboxes";
 import {
   decorationsEnabled,
   displayModeAllowsMarkupReveal,
@@ -55,6 +56,12 @@ const LINK = Decoration.mark({ class: "cm-link" });
 /** The source ranges of the live tracked changes, provided by the redline layer. A link whose syntax
  * one of them partly covers is shown as written in Display: All, so the change can be seen. */
 export const trackedChangeSpans = Facet.define<readonly OffsetRange[], readonly OffsetRange[]>({
+  combine: (values) => values.flat(),
+});
+
+/** The source ranges of tracked changes that the display mode shows nothing of, provided by the
+ * redline layer. A task box is neither drawn nor named from them. */
+export const trackedChangeHiddenSpans = Facet.define<readonly OffsetRange[], readonly OffsetRange[]>({
   combine: (values) => values.flat(),
 });
 
@@ -526,6 +533,29 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     }
   };
 
+  const unread = state.facet(trackedChangeHiddenSpans);
+  // Replaces `[ ]` or `[x]`, and the space after it, with a checkbox.
+  const drawTaskBox = (marker: SyntaxNode) => {
+    if (unread.some((span) => span.from < marker.to && span.to > marker.from)) return;
+    const task = marker.parent!;
+    const end = /[ \t]/.test(doc.sliceString(marker.to, marker.to + 1)) ? marker.to + 1 : marker.to;
+    const widget = new TaskCheckboxWidget(
+      doc.sliceString(marker.from + 1, marker.from + 2) !== " ",
+      state.readOnly,
+      // `17c` words this for Display: Original only.
+      state.readOnly && redlineResolution(state) === "reject"
+        ? "Ticks can't be changed in Display: Original"
+        : null,
+      taskName(state, task, unread),
+      taskBoxPositions,
+    );
+    all.push(Decoration.replace({ widget }).range(marker.from, end));
+    // One cursor step from the list marker to the text, so nothing can be typed between them.
+    const listMark = task.parent?.getChild("ListMark");
+    const sameLine = listMark && doc.lineAt(listMark.from).number === doc.lineAt(marker.from).number;
+    hidden.push(HIDDEN.range(sameLine ? listMark.from : marker.from, end));
+  };
+
   for (const { from, to } of scopes) {
     let blockquoteDepth = 0;
     let imageDepth = 0;
@@ -571,7 +601,8 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
             return;
           case "ListMark": {
             const to = hideMark(node.node, { trailingSpace: true });
-            if (isActiveAt(node.from)) return;
+            // A task item's checkbox takes the place of its bullet or number.
+            if (isActiveAt(node.from) || node.node.nextSibling?.name === "Task") return;
             const written = doc.sliceString(node.from, node.to);
             const text = /^\d/.test(written) ? written : "•";
             const lineFrom = doc.lineAt(node.from).from;
@@ -580,6 +611,9 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
             else listMarkerLines.set(lineFrom, { from: node.from, to, text });
             return;
           }
+          case "TaskMarker":
+            if (!isActiveAt(node.from)) drawTaskBox(node.node);
+            return;
           case "Blockquote": {
             blockquoteDepth++;
             const before = doc.sliceString(doc.lineAt(node.from).from, node.from);
@@ -624,6 +658,57 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   );
   return { all, hidden: joinAroundLinks(hidden, linkSyntax), markers };
 }
+
+/** Where every checkbox in the document is, including those outside the rendered range. */
+function taskBoxPositions(state: EditorState): number[] {
+  return buildStructural(state)
+    .all.filter((range) => range.value.spec.widget instanceof TaskCheckboxWidget)
+    .map((range) => range.from)
+    .sort((a, b) => a - b);
+}
+
+/** A line that could hold a task item, up to its text; the group ends where its list marker starts. */
+const TASK_LINE_START = /^([ \t>]*)(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\][ \t]/;
+
+/** Moves a cursor that a key or the pointer would leave inside a drawn task item's mark to the
+ * item's text. `atomicRanges` alone does not: `Home` and a click beside the box both land between
+ * the list marker and `[ ]`, where typing would stop the line being a task. */
+const keepCursorOutOfTaskMarks = EditorState.transactionFilter.of((tr) => {
+  if (!tr.selection || !tr.isUserEvent("select")) return tr;
+  const { state } = tr;
+  const revealed = state.field(revealAtCursorEnabledField) && displayModeAllowsMarkupReveal(state);
+  if (!decorationsEnabled(state) || revealed) return tr;
+
+  const outside = (pos: number) => {
+    const line = state.doc.lineAt(pos);
+    const match = TASK_LINE_START.exec(line.text);
+    if (!match) return pos;
+    const text = line.from + match[0].length;
+    if (pos <= line.from + match[1].length || pos >= text) return pos;
+    return syntaxTree(state).resolveInner(text - 2, 1).name === "TaskMarker" ? text : pos;
+  };
+  let moved = false;
+  const ranges = state.selection.ranges.map((range) => {
+    const anchor = outside(range.anchor);
+    const head = outside(range.head);
+    if (anchor === range.anchor && head === range.head) return range;
+    moved = true;
+    return EditorSelection.range(anchor, head);
+  });
+  return moved
+    ? [tr, { selection: EditorSelection.create(ranges, state.selection.mainIndex), sequential: true }]
+    : tr;
+});
+
+/** `Tab` from the text goes to the document's first checkbox, so that every one follows it in the
+ * Tab order. The browser's own order would start at the cursor, and see only what is rendered. */
+const tabToTaskBox = EditorView.domEventHandlers({
+  keydown(event, view) {
+    if (event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+    if (event.target !== view.contentDOM) return false;
+    return focusTaskBox(view, taskBoxPositions, -1, 1);
+  },
+});
 
 /** Joins link syntax to any hidden marker touching it (`[**`, `**](…)`), so that the cursor treats
  * the run as one unit and cannot stop between them. */
@@ -724,6 +809,8 @@ function structuralInputsChanged(update: ViewUpdate): boolean {
   if (activeLineNumber(update.startState) !== activeLineNumber(update.state)) return true;
   if (syntaxTree(update.startState) !== syntaxTree(update.state)) return true;
   if (update.startState.facet(trackedChangeSpans) !== update.state.facet(trackedChangeSpans)) return true;
+  if (update.startState.facet(trackedChangeHiddenSpans) !== update.state.facet(trackedChangeHiddenSpans)) return true;
+  if (update.startState.readOnly !== update.state.readOnly) return true;
   return update.transactions.some((tr) => revealSuppressionChanged(tr) || viewModeChanged(tr));
 }
 
@@ -918,5 +1005,8 @@ export function structuralMarkdownExtensions(
     ),
     EditorView.atomicRanges.of((view) => view.plugin(structuralDecorationsPlugin)?.atomic ?? Decoration.none),
     structuralTheme,
+    taskCheckboxTheme,
+    tabToTaskBox,
+    keepCursorOutOfTaskMarks,
   ];
 }

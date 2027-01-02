@@ -824,6 +824,183 @@ test.describe("links in the formatted view", () => {
   });
 });
 
+test.describe("task boxes in the formatted view", () => {
+  const source = "---\ntitle: Plan\n---\n\n- [ ] Draft the **outline**\n- [x] Agree it with Dana\n\nEnd.\n";
+  const ticked = source.replace("[ ] Draft", "[x] Draft");
+
+  async function withDocument(page, content, check) {
+    const project = createFixtureProject(content);
+    try {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      await page.goto("/");
+      await openDocument(page, project);
+      await check(project, visibleEditor(page));
+    } finally {
+      await project.cleanup(page);
+    }
+  }
+
+  async function expectSaved(page, project, bytes) {
+    await page.keyboard.press(`${mod}+s`);
+    await expect.poll(() => project.readSaved()).toBe(bytes);
+  }
+
+  test("a tick writes the mark to the saved file and one undo restores its first bytes (#488)", async ({ page }) => {
+    await withDocument(page, source, async (project, editor) => {
+      const draft = editor.getByRole("checkbox", { name: "Draft the outline" });
+      await expect(draft).not.toBeChecked();
+      await expect(editor.getByRole("checkbox", { name: "Agree it with Dana" })).toBeChecked();
+      await expect(editor).not.toContainText("[ ]");
+
+      await editor.getByText("End.").click();
+      await page.keyboard.press("End");
+      await draft.click();
+      await expect(draft).toBeChecked();
+      await expectSaved(page, project, ticked);
+      // The cursor is still at the end of the last line.
+      await page.keyboard.type("!");
+      await expectSaved(page, project, ticked.replace("End.", "End.!"));
+      await page.keyboard.press(`${mod}+z`);
+      await page.keyboard.press(`${mod}+z`);
+      await expect(draft).not.toBeChecked();
+      await expectSaved(page, project, source);
+
+      // A click on the item's text places the cursor there and ticks nothing.
+      await editor.getByText("Agree it with Dana").click();
+      await page.keyboard.press("Home");
+      await page.keyboard.type("Then ");
+      await expectSaved(page, project, source.replace("Agree", "Then Agree"));
+    });
+  });
+
+  test("Tab reaches each checkbox and Space ticks it, keeping focus (#488)", async ({ page }) => {
+    const prose = Array.from({ length: 300 }, (_, n) => `Paragraph ${n}.`).join("\n\n");
+    const long = `- [ ] first\n- [ ] second\n\n${prose}\n\n- [ ] far away\n\nEnd.\n`;
+    await withDocument(page, long, async (project, editor) => {
+      const first = editor.getByRole("checkbox", { name: "first" });
+      const second = editor.getByRole("checkbox", { name: "second" });
+      const far = editor.getByRole("checkbox", { name: "far away" });
+      await editor.getByText("Paragraph 0.").click();
+      await page.keyboard.press("Tab");
+      await expect(first).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(second).toBeFocused();
+      await expect(far).toHaveCount(0);
+      await page.keyboard.press("Tab");
+      await expect(far).toBeFocused();
+      await expect(far).toBeInViewport();
+
+      await page.keyboard.press("Space");
+      await expect(far).toBeChecked();
+      await expect(far).toBeFocused();
+      await expectSaved(page, project, long.replace("[ ] far", "[x] far"));
+      await page.keyboard.press("Space");
+      await expect(far).not.toBeChecked();
+      await expect(far).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(second).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(first).toBeFocused();
+
+      // From the text below every box, Tab starts again at the first.
+      await editor.getByText("Paragraph 0.").click();
+      await goToDocumentBoundary(page, "end");
+      await expect(first).toHaveCount(0);
+      await page.keyboard.press("Tab");
+      await expect(first).toBeFocused();
+      await expect(first).toBeInViewport();
+    });
+  });
+
+  test("checkboxes look as 17c draws them, and show but do not change where text cannot be typed (#488)", async ({ page }) => {
+    await withDocument(page, source, async (project, editor) => {
+      const draft = editor.getByRole("checkbox", { name: "Draft the outline" });
+      const agreed = editor.getByRole("checkbox", { name: "Agree it with Dana" });
+      const looks = (box) => box.evaluate((input) => {
+        const style = getComputedStyle(input);
+        const rect = input.getBoundingClientRect();
+        return [rect.width, rect.height, style.borderTopColor, style.backgroundColor, style.borderTopLeftRadius];
+      });
+      const tip = editor.getByRole("tooltip").filter({ visible: true });
+
+      await expect.poll(() => looks(draft)).toEqual([16, 16, "rgb(140, 135, 121)", "rgb(255, 255, 255)", "4px"]);
+      await expect.poll(() => looks(agreed)).toEqual([16, 16, "rgb(79, 70, 229)", "rgb(79, 70, 229)", "4px"]);
+      // The box hangs left of its text, unclipped, on its first line.
+      const box = await draft.boundingBox();
+      const text = await editor.getByText("Draft the").boundingBox();
+      const scroller = await visibleScrollHost(page).boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(scroller.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(text.x);
+      expect(Math.abs(box.y + box.height / 2 - (text.y + text.height / 2))).toBeLessThanOrEqual(3);
+
+      await draft.hover();
+      await expect.poll(() => looks(draft)).toEqual([16, 16, "rgb(51, 48, 42)", "rgb(240, 237, 230)", "4px"]);
+      await expect(tip).toHaveCount(0);
+      await editor.getByText("End.").click();
+      await page.keyboard.press("Tab");
+      await expect(draft).toBeFocused();
+      await expect(draft).toHaveCSS("outline", "rgb(79, 70, 229) solid 2px");
+      await expect(draft).toHaveCSS("outline-offset", "2px");
+
+      await chooseTheme(page, "Dark");
+      await expect.poll(() => looks(draft)).toEqual([16, 16, "rgb(154, 160, 166)", "rgb(30, 31, 34)", "4px"]);
+      await expect.poll(() => looks(agreed)).toEqual([16, 16, "rgb(165, 176, 255)", "rgb(165, 176, 255)", "4px"]);
+      await draft.hover();
+      await expect.poll(() => looks(draft)).toEqual([16, 16, "rgb(230, 231, 234)", "rgb(58, 61, 66)", "4px"]);
+      await chooseTheme(page, "Light");
+
+      const displayMode = page.getByRole("combobox", { name: "Display mode", exact: true });
+      await displayMode.selectOption("Simple");
+      await expect(draft).toBeEnabled();
+      for (const mode of ["None", "Original"]) {
+        await displayMode.selectOption(mode);
+        await expect(draft).toBeDisabled();
+        await expect(draft).not.toBeChecked();
+        await expect(agreed).toBeChecked();
+        await expect.poll(() => looks(draft)).toEqual([16, 16, "rgb(213, 208, 196)", "rgb(245, 243, 237)", "4px"]);
+        await expect.poll(() => looks(agreed)).toEqual([16, 16, "rgb(213, 208, 196)", "rgb(107, 102, 92)", "4px"]);
+        await draft.click({ force: true });
+        await expect(draft).not.toBeChecked();
+        await draft.hover({ force: true });
+        await expect(tip).toHaveText(
+          mode === "Original" ? ["Ticks can't be changed in Display: Original"] : [],
+        );
+        // Tab from the control before the editor passes over every box.
+        await displayMode.focus();
+        for (let step = 0; step < 12; step += 1) {
+          await page.keyboard.press("Tab");
+          await expect(editor.locator("input:focus")).toHaveCount(0);
+        }
+        await expectSaved(page, project, source);
+      }
+
+      await displayMode.selectOption("All");
+      await page.getByRole("button", { name: "Markdown", exact: true }).click();
+      await expect(editor.getByRole("checkbox")).toHaveCount(0);
+      await expect(editor).toContainText("- [ ] Draft the **outline**");
+      await expect(editor).toContainText("- [x] Agree it with Dana");
+    });
+  });
+
+  test("with Reveal markup at cursor on, a task item shows its Markdown at the cursor (#488)", async ({ page }) => {
+    await withDocument(page, source, async (_project, editor) => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Settings" });
+      await dialog.getByRole("checkbox", { name: "Reveal markup at cursor" }).check();
+      await expect(dialog.getByRole("status", { name: "Settings save status" })).toHaveText("Settings saved");
+      await dialog.getByRole("button", { name: "Close Settings" }).click();
+
+      await editor.getByText("Agree it with Dana").click();
+      await expect(editor).toContainText("- [x] Agree it with Dana");
+      await expect(editor.getByRole("checkbox")).toHaveCount(1);
+      // Leave the setting as it was found: it outlives the document.
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await dialog.getByRole("checkbox", { name: "Reveal markup at cursor" }).uncheck();
+      await expect(dialog.getByRole("status", { name: "Settings save status" })).toHaveText("Settings saved");
+    });
+  });
+});
+
 test.describe("B5 existing document projection", () => {
   async function checkRedlineInk(page, navigatorPlatform) {
     const project = createFixtureProject("Hello {--old--}{++new++} world\n");

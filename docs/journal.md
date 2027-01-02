@@ -924,6 +924,10 @@ Hand-picked cases did not find every difference in that evaluator. Comparing it 
 
 Vary the lines too, not only the patterns: a comparison over whole generated files (quoting, NUL escapes, macros, odd attribute names) found that Git reads a quoted name only up to a decoded NUL, takes `"[attr]x"` as a macro but a bare `[attr]` as a pattern, drops a line naming a `builtin_` attribute, and defines `binary` itself. Git older than the one compared may treat a `**` straight after a pattern's literal start differently; the Git here and on CI did not.
 
+## 2027-01-01 — #488: what jsdom did not show about a control inside the editor
+
+Three things passed in jsdom and failed in Chromium. Chromium starts `Tab` from a contenteditable's caret, not its start, so controls drawn above the cursor are skipped, and CodeMirror renders only what is near the viewport, so the rest are not there to reach. `Home` (CodeMirror's line-boundary motion) does not skip `atomicRanges`, so the cursor can stop between two hidden ranges that share one x position. Undo scrolls to the restored selection, which can remove the focused widget and drop focus to the page.
+
 ## 2027-01-01 — #479: a slow disk does make browser tests run out of time on the engine host
 
 **Answer.** Yes. On commit `5dced21`, with `TMPDIR` on ext4: five complete runs of `npm run test:e2e` without load all passed (192 tests each); five with a write load failed 16 tests in four runs (4, 4, 3, 0, 5), every one by running out of time. The load was one writer filling a 1 GiB file with random bytes, `fsync`, 5 s pause, repeat. A 4 KB `fsync` beside the test folders reached 23–43 s in loaded runs and 11–397 ms in unloaded ones. CPU is not the explanation: busy share was 3–4% loaded, 5% unloaded.
