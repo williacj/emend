@@ -283,8 +283,7 @@ export function AgentWorkingCard({
   const permissionRequests =
     running && permissionState?.runId === card.runId ? permissionState.requests : [];
   const waiting = permissionRequests.length > 0;
-  // A run that waits for permission is not quiet (J7), even before its next status says so.
-  const quietMinutes = running && !waiting ? card.quietMinutes : undefined;
+  const quietMinutes = running ? card.quietMinutes : undefined;
   const quiet = quietMinutes !== undefined;
   const [, setClockTick] = useState(0);
   const defaultCollapsed = isAgentWorkingCollapsedByDefault(card);

@@ -59,8 +59,9 @@ export interface VirtualListProps<T> {
    * scroll position instead of using ordinary tail-follow. #2429 supplies the permission FIFO. */
   preserveScrollKey?: string;
   /** While `true`, a row has grown by something the reader did not ask to be carried to (J7's quiet
-   * line). Turning it on keeps the scroll position; turning it off gives a reader who was at the
-   * tail and has not scrolled since their tail-follow back. */
+   * line). Turning it on keeps the scroll position, against a reveal already held too; turning it
+   * off resumes that reveal, and gives a reader who was at the tail and has not scrolled since
+   * their tail-follow back. A reveal requested while it is on is honoured. */
   holdPosition?: boolean;
 }
 
@@ -335,6 +336,8 @@ export function VirtualList<T>({
   // reader was held at is remembered until they scroll, so that turning it off can hand their
   // standing choice back before the tail-follow effect runs.
   const heldTailRef = useRef<number | null>(null);
+  // The request that was current when `holdPosition` turned on: its measured correction waits.
+  const parkedRevealRef = useRef<VirtualListScrollRequest | undefined>(undefined);
   const wasHoldingRef = useRef(holdPosition);
   useLayoutEffect(() => {
     if (holdPosition === wasHoldingRef.current) return;
@@ -342,8 +345,10 @@ export function VirtualList<T>({
     if (!holdPosition) {
       if (heldTailRef.current !== null) atTailRef.current = true;
       heldTailRef.current = null;
+      parkedRevealRef.current = undefined;
       return;
     }
+    parkedRevealRef.current = scrollRequest;
     const position = containerRef.current?.scrollTop ?? null;
     preservedScrollTop.current = position;
     heldTailRef.current = atTailRef.current ? position : null;
@@ -512,6 +517,7 @@ export function VirtualList<T>({
         && scrollRequest.reveal !== "bottom-with-clearance")
     ) return;
     if (appliedScrollRequest.current !== scrollRequest) return; // not applied (even provisionally) yet
+    if (parkedRevealRef.current === scrollRequest) return;
     // A held reveal is re-corrected on every measurement; any other applies once (#392/#504).
     if (scrollRequest.reveal === "bottom-with-clearance") {
       if (heldReveal.current?.readerMoved) return;

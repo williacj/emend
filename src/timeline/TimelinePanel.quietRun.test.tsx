@@ -108,11 +108,24 @@ describe("timeline/TimelinePanel — a quiet run (J7)", () => {
     expect(cardLine()).toBeUndefined();
     expect(announcement()).toHaveTextContent("");
     expect(screen.getByRole("heading", { name: "◔ Agent working…" })).toBeTruthy();
-    push("agent://activity", status());
+    // Answered before the backend's next push, which then arrives.
     push("emend://agent/permission", asking(2, false));
     expect(cardLine()).toBeUndefined();
+    expect(announcement()).toHaveTextContent("");
+    push("agent://activity", status());
 
+    // A quiet push read before the request, arriving after it.
+    push("emend://agent/permission", asking(3, true));
     push("agent://activity", status(5));
+    push("emend://agent/permission", asking(4, false));
+    expect(cardLine()).toBeUndefined();
+    expect(announcement()).toHaveTextContent("");
+
+    // Five new minutes after the answer.
+    push("agent://activity", status(5));
+    expect(cardLine()).toBe(line(5));
+    expect(announcement()).toHaveTextContent(line(5));
+
     push("agent://activity", status(undefined, { phase: { phase: "stopped", delivered: false } }));
     expect(cardLine()).toBeUndefined();
     expect(screen.queryByText(/no recent activity/)).toBeNull();
@@ -161,6 +174,43 @@ describe("timeline/TimelinePanel — a quiet run (J7)", () => {
         { verb: "Reading", detail: "a.md" }, { verb: "Reading", detail: "b.md" },
       ] }));
       expect(list.scrollTop).toBe(200);
+    } finally {
+      restoreClient();
+      restoreRows();
+    }
+  });
+
+  it("holds a submitted turn's landing still while its run is quiet, and resumes it after", async () => {
+    const heights: Record<string, number> = { "run-1": 200, earlier: 300 };
+    const restoreRows = mockRowHeights(heights);
+    const restoreClient = mockClientHeight(400);
+    try {
+      await panel({
+        initialCards: [{
+          kind: "chat-message", id: "earlier", timestamp: new Date().toISOString(),
+          author: "user", body: "Earlier message",
+        }],
+        runRevealRequest: { runId: "run-1", nonce: 1, landing: "submitted-turn" },
+      });
+      push("agent://activity", status());
+      const list = screen.getByTestId("virtual-list");
+      const landed = list.scrollTop;
+
+      heights["run-1"] = 260;
+      push("agent://activity", status(5));
+      expect(list.scrollTop).toBe(landed);
+      heights["run-1"] = 280;
+      push("agent://activity", status(6));
+      expect(list.scrollTop).toBe(landed);
+
+      heights["run-1"] = 200;
+      push("agent://activity", status(undefined, { activity: [{ verb: "Reading", detail: "a.md" }] }));
+      expect(list.scrollTop).toBe(landed);
+      heights["run-1"] = 240;
+      push("agent://activity", status(undefined, { activity: [
+        { verb: "Reading", detail: "a.md" }, { verb: "Reading", detail: "b.md" },
+      ] }));
+      expect(list.scrollTop).toBe(landed + 40);
     } finally {
       restoreClient();
       restoreRows();
