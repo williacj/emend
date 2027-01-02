@@ -58,6 +58,11 @@ export interface VirtualListProps<T> {
   /** Identity of a passive in-place content change whose measured growth must preserve the exact
    * scroll position instead of using ordinary tail-follow. #2429 supplies the permission FIFO. */
   preserveScrollKey?: string;
+  /** While `true`, a row has grown by something the reader did not ask to be carried to (J7's quiet
+   * line). Turning it on keeps the scroll position, against a reveal already held too; turning it
+   * off resumes that reveal, and gives a reader who was at the tail and has not scrolled since
+   * their tail-follow back. A reveal requested while it is on is honoured. */
+  holdPosition?: boolean;
 }
 
 const DEFAULT_OVERSCAN = 3;
@@ -137,6 +142,7 @@ export function VirtualList<T>({
   className,
   scrollRequest,
   preserveScrollKey,
+  holdPosition = false,
 }: VirtualListProps<T>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -325,6 +331,31 @@ export function VirtualList<T>({
   // measurement, which is what makes that first measurement re-read (any number differs from `null`)
   // without needing a separate "have we measured yet" flag.
   const lastReadScrollTopRef = useRef<number | null>(null);
+
+  // `holdPosition` turning on shares `preserveScrollKey`'s correction below. The position a tail
+  // reader was held at is remembered until they scroll, so that turning it off can hand their
+  // standing choice back before the tail-follow effect runs.
+  const heldTailRef = useRef<number | null>(null);
+  // The request that was current when `holdPosition` turned on: its measured correction waits.
+  const parkedRevealRef = useRef<VirtualListScrollRequest | undefined>(undefined);
+  const wasHoldingRef = useRef(holdPosition);
+  useLayoutEffect(() => {
+    if (holdPosition === wasHoldingRef.current) return;
+    wasHoldingRef.current = holdPosition;
+    if (!holdPosition) {
+      if (heldTailRef.current !== null) atTailRef.current = true;
+      heldTailRef.current = null;
+      parkedRevealRef.current = undefined;
+      return;
+    }
+    parkedRevealRef.current = scrollRequest;
+    const position = containerRef.current?.scrollTop ?? null;
+    preservedScrollTop.current = position;
+    heldTailRef.current = atTailRef.current ? position : null;
+    scheduledPreserveScrollRevision.current += 1;
+    setPreserveScrollRevision(scheduledPreserveScrollRevision.current);
+  }, [holdPosition]);
+
   useEffect(() => {
     if (containerHeight === 0) return; // no real measurement yet — leave the safe mount default.
     // A resize alone never relabels a standing choice, so an unchanged `scrollTop` stops here. A
@@ -486,6 +517,7 @@ export function VirtualList<T>({
         && scrollRequest.reveal !== "bottom-with-clearance")
     ) return;
     if (appliedScrollRequest.current !== scrollRequest) return; // not applied (even provisionally) yet
+    if (parkedRevealRef.current === scrollRequest) return;
     // A held reveal is re-corrected on every measurement; any other applies once (#392/#504).
     if (scrollRequest.reveal === "bottom-with-clearance") {
       if (heldReveal.current?.readerMoved) return;
@@ -539,6 +571,9 @@ export function VirtualList<T>({
       Math.abs(nextScrollTop - pendingTailFollowRef.current) > TAIL_EPSILON
     ) {
       pendingTailFollowRef.current = null;
+    }
+    if (heldTailRef.current !== null && Math.abs(nextScrollTop - heldTailRef.current) > TAIL_EPSILON) {
+      heldTailRef.current = null;
     }
     setScrollTop(nextScrollTop);
   };

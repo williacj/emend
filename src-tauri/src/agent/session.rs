@@ -103,7 +103,8 @@ pub struct StreamEvent {
 /// the mutex for the same reason: only the reader ever touches it, so it needs no synchronization.
 pub struct AgentSession {
     child: Arc<Mutex<GroupChild>>,
-    stdout: BufReader<ChildStdout>,
+    stdout: BufReader<Heard<ChildStdout>>,
+    pulse: OutputPulse,
     stderr: StderrReader,
     project_root: PathBuf,
     /// The provider's own session id, captured off the `system/init` event — the value a later
@@ -328,7 +329,8 @@ impl AgentSession {
             }
         };
         let redactions = stderr_redactions(args);
-        let stderr = match StderrReader::spawn(stderr, redactions.clone()) {
+        let pulse = OutputPulse::default();
+        let stderr = match StderrReader::spawn(stderr, redactions.clone(), pulse.clone()) {
             Ok(stderr) => stderr,
             Err(error) => {
                 let _ = child.kill();
@@ -356,7 +358,11 @@ impl AgentSession {
         };
         Ok(AgentSession {
             child,
-            stdout: BufReader::new(stdout),
+            stdout: BufReader::new(Heard {
+                pipe: stdout,
+                pulse: pulse.clone(),
+            }),
+            pulse,
             stderr,
             project_root: cwd.to_path_buf(),
             session_id: None,
@@ -376,6 +382,12 @@ impl AgentSession {
             completed_successfully: false,
             stdin_result,
         })
+    }
+
+    /// Calls `listener` each time the provider sends bytes on stdout or stderr, whether or not
+    /// they parse or make an activity line.
+    pub fn on_output(&mut self, listener: Arc<dyn Fn() + Send + Sync>) {
+        self.pulse.listen(listener);
     }
 
     /// A cheap, cloneable handle that can kill this session's whole process group from any thread
@@ -755,6 +767,48 @@ impl StderrTail {
     }
 }
 
+type OutputListener = Arc<dyn Fn() + Send + Sync>;
+
+/// Who hears that the provider sent something, on either pipe.
+#[derive(Clone, Default)]
+struct OutputPulse(Arc<Mutex<Option<OutputListener>>>);
+
+impl OutputPulse {
+    fn listen(&self, listener: OutputListener) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+    }
+
+    fn beat(&self) {
+        let listener = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(listener) = listener {
+            listener();
+        }
+    }
+}
+
+/// A provider pipe that reports every read that returns bytes.
+struct Heard<R> {
+    pipe: R,
+    pulse: OutputPulse,
+}
+
+impl<R: Read> Read for Heard<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.pipe.read(buf)?;
+        if read > 0 {
+            self.pulse.beat();
+        }
+        Ok(read)
+    }
+}
+
 /// Owns a cancellable reader: every finish/drop requests a bounded final drain and joins it.
 /// A surviving inherited writer must never keep a session or an abandoned reader alive.
 struct StderrReader {
@@ -763,8 +817,15 @@ struct StderrReader {
 }
 
 impl StderrReader {
-    fn spawn(stderr: ChildStderr, redactions: Vec<String>) -> std::io::Result<Self> {
-        let stderr = StderrPipe::new(stderr)?;
+    fn spawn(
+        stderr: ChildStderr,
+        redactions: Vec<String>,
+        pulse: OutputPulse,
+    ) -> std::io::Result<Self> {
+        let stderr = Heard {
+            pipe: StderrPipe::new(stderr)?,
+            pulse,
+        };
         let (finish, receiver) = mpsc::channel();
         let thread = std::thread::spawn(move || drain_stderr(stderr, &redactions, Some(&receiver)));
         Ok(Self {
@@ -1153,7 +1214,10 @@ mod tests {
     #[test]
     fn stderr_finish_is_bounded_with_a_real_open_empty_pipe() {
         let tail = with_open_stderr_writer("", "finish must return within two seconds while the real stderr writer remains open and empty", |stderr| {
-            StderrReader::spawn(stderr, vec![]).unwrap().finish().unwrap()
+            StderrReader::spawn(stderr, vec![], OutputPulse::default())
+                .unwrap()
+                .finish()
+                .unwrap()
         });
         assert!(tail.bytes.is_empty());
     }
@@ -1161,7 +1225,7 @@ mod tests {
     #[test]
     fn stderr_drop_is_bounded_with_a_real_open_empty_pipe() {
         with_open_stderr_writer("", "Drop must return within two seconds while the real stderr writer remains open and empty", |stderr| {
-            drop(StderrReader::spawn(stderr, vec![]).unwrap());
+            drop(StderrReader::spawn(stderr, vec![], OutputPulse::default()).unwrap());
         });
     }
 
@@ -1171,7 +1235,7 @@ mod tests {
             "buffered fatal diagnostic",
             "finish must return within two seconds while buffered stderr has an open writer",
             |stderr| {
-                StderrReader::spawn(stderr, vec![])
+                StderrReader::spawn(stderr, vec![], OutputPulse::default())
                     .unwrap()
                     .finish()
                     .unwrap()

@@ -276,6 +276,8 @@ export interface AgentWorkingCard extends TimelineCardBase {
   phase: RunPhase | ClientRunPhase;
   activity: ActivityLine[];
   elapsedSecs: number;
+  /** [`RunStatus.quietMinutes`](./agentActivity); only a running run carries it. */
+  quietMinutes?: number;
   /** [`RunStatus.landed`](./agentActivity); persisted with the terminal card. */
   landed?: LandedWork[];
   /** [`RunStatus.replies`](./agentActivity). */
@@ -304,6 +306,8 @@ export interface AgentRunCardStatus {
   phase: AgentWorkingCard["phase"];
   activity: ActivityLine[];
   elapsedSecs: number;
+  quietMinutes?: number;
+  quietPermissionRevision?: number;
   landed?: LandedWork[];
   replies?: PostedReply[];
 }
@@ -528,6 +532,7 @@ export function createAgentWorkingCard(
     phase: status.phase,
     activity: status.activity,
     elapsedSecs: status.elapsedSecs,
+    quietMinutes: status.quietMinutes,
     landed: status.landed,
     replies: status.replies,
     timestamp: timestamp ?? new Date().toISOString(),

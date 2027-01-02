@@ -2357,6 +2357,54 @@ body {
   color: var(--color-warning-fg);
 }
 
+/* A run that has gone quiet (`22c`): the words carry the state; the grey dot is not a signal. */
+.agent-working-card__header[data-quiet] {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-timeline-chat-author);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.agent-working-card__quiet-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-muted);
+}
+
+.agent-working-card__quiet-elapsed {
+  margin-left: auto;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-working-card__quiet {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-timeline-chat-body);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.agent-working-card__quiet-mark {
+  color: var(--color-muted);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .agent-working-card__permission {
   display: flex;
   flex-direction: column;

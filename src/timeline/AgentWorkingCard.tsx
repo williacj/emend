@@ -125,6 +125,11 @@ function waitingLabel(requestedAtMs: number, nowMs: number): string {
   return `waiting ${minutes}m`;
 }
 
+/** J7's quiet line, in `docs/design/` `22c`'s words. */
+export function quietLine(minutes: number): string {
+  return `No activity for ${minutes} minutes. It may still be working, or it may be stuck. Stop it if you no longer want to wait.`;
+}
+
 interface PermissionRequestBlockProps {
   request: PermissionRequest;
   runId: string;
@@ -278,6 +283,8 @@ export function AgentWorkingCard({
   const permissionRequests =
     running && permissionState?.runId === card.runId ? permissionState.requests : [];
   const waiting = permissionRequests.length > 0;
+  const quietMinutes = running ? card.quietMinutes : undefined;
+  const quiet = quietMinutes !== undefined;
   const [, setClockTick] = useState(0);
   const defaultCollapsed = isAgentWorkingCollapsedByDefault(card);
   const [collapsedOverride, setCollapsedOverride] = useState<boolean | null>(initialCollapsed ?? null);
@@ -393,11 +400,19 @@ export function AgentWorkingCard({
             ref={statusHeadingRef}
             className="agent-working-card__header"
             data-phase={card.phase.phase}
+            data-quiet={quiet || undefined}
             role="heading"
             aria-level={3}
             tabIndex={-1}
           >
-            {waiting ? "◔ Agent working…" : headerLabel(card.phase, card.elapsedSecs)}
+            {quiet ? (
+              <>
+                <span className="agent-working-card__quiet-dot" aria-hidden="true" />
+                Agent · working, no recent activity
+                {" "}
+                <span className="agent-working-card__quiet-elapsed">{formatElapsed(card.elapsedSecs)}</span>
+              </>
+            ) : waiting ? "◔ Agent working…" : headerLabel(card.phase, card.elapsedSecs)}
           </span>
           {waiting && (
             <span className="agent-working-card__waiting">
@@ -510,6 +525,12 @@ export function AgentWorkingCard({
           />
         ))}
       </div>
+      {quiet && (
+        <div className="agent-working-card__quiet">
+          <span className="agent-working-card__quiet-mark" aria-hidden="true">··</span>
+          <span>{quietLine(quietMinutes)}</span>
+        </div>
+      )}
     </TimelineCard>
   );
 }

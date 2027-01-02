@@ -10,6 +10,7 @@ pub mod failure;
 pub mod mcp;
 pub mod project;
 pub mod providers;
+pub mod quiet;
 pub mod reply;
 pub mod run_queue;
 pub mod session;
