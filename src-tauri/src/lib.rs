@@ -200,6 +200,8 @@ pub fn run() {
             commands::comments::decide_linked_changes_by_id,
             commands::diagnostics::report_render_failure,
             commands::external_link::open_external_link,
+            commands::external_link::open_web_link,
+            commands::document_link::resolve_document_link,
             commands::log_folder::show_log_folder,
             commands::changes::parse_changes,
             commands::changes::parse_changes_by_id,
