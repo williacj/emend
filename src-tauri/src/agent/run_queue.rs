@@ -1415,6 +1415,7 @@ mod tests {
             replies: Vec::new(),
             started_at: Instant::now(),
             finished_at: None,
+            quiet: Arc::new(QuietWatch::new(Arc::new(Instant::now))),
         });
         let transition_ran = AtomicBool::new(false);
 

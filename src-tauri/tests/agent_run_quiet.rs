@@ -23,6 +23,9 @@ const FINISH: &str = "finish";
 #[test]
 #[ignore = "subprocess fixture for the quiet-run tests"]
 fn provider_that_sends_on_request_fixture() {
+    // Follows the test harness's own banner, so reading this means the banner has been read too.
+    println!("\n{{\"type\":\"system\",\"subtype\":\"ready\"}}");
+    io::stdout().flush().unwrap();
     loop {
         if let Ok(kind) = std::fs::read_to_string(SEND) {
             match kind.as_str() {
@@ -157,7 +160,18 @@ impl Harness {
         }
     }
 
+    /// Starts a run and waits until its child is up, so that nothing it sends unasked can land
+    /// after the test moves the clock.
     fn start(&self) -> String {
+        let seen = self.seen.load(Ordering::SeqCst);
+        let id = self.queue_run();
+        wait_until("the provider is ready", || {
+            self.seen.load(Ordering::SeqCst) > seen
+        });
+        id
+    }
+
+    fn queue_run(&self) -> String {
         self.queue.start(RunRequest {
             project_root: self.project.path().to_path_buf(),
             prompt: String::new(),
@@ -278,7 +292,7 @@ fn a_quiet_run_is_never_ended_by_emend() {
 fn a_run_waiting_for_permission_or_queued_is_not_quiet() {
     let run = Harness::new();
     let id = run.start();
-    let queued = run.start();
+    let queued = run.queue_run();
     run.clock.advance(300);
     run.queue.push_quiet_change();
     assert_eq!(run.pushes.take_quiet().last(), Some(&Some(5)));

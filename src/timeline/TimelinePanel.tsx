@@ -32,7 +32,7 @@ import {
   type RunStatus,
   type StartRunResult,
 } from "./agentActivity";
-import { AgentWorkingCard } from "./AgentWorkingCard";
+import { AgentWorkingCard, quietLine } from "./AgentWorkingCard";
 import { reviewTarget, type ReviewTarget } from "./landedWork";
 import { batchChangeSetCardFor, batchDeliveryFor, batchTargets } from "./batchChangeSetCard";
 import { forgetBatchRun, loadBatchRuns, saveBatchRun, type SavedBatchRun } from "./batchRunStore";
@@ -111,6 +111,7 @@ function foldRunStatus(prev: TimelineCard[], status: AgentRunCardStatus, timesta
       phase: status.phase,
       activity: status.activity,
       elapsedSecs: status.elapsedSecs,
+      quietMinutes: status.quietMinutes,
       landed: status.landed,
       replies: status.replies,
     };
@@ -1326,6 +1327,31 @@ export function TimelinePanel({
           .map(({ id }) => id)
           .join("\u0000")}`
       : "";
+  // J7's quiet run. A run that waits for permission is not quiet, whatever its last push said.
+  const quietRun = cards.find(
+    (card): card is AgentWorkingCardData =>
+      card.kind === "agent-working" && card.phase.phase === "running"
+      && card.quietMinutes !== undefined && card.runId !== permissionRunId,
+  );
+  const quietRunId = quietRun?.runId ?? null;
+  const quietMinutes = quietRun?.quietMinutes;
+  // The line is on the run card alone, so it appears only where that card can be seen. It is
+  // announced here, once per appearance: the card can be unmounted by virtualization, and a live
+  // region inside it would repeat each minute.
+  const quietShown = quietRunId !== null && (!collapsed || workshopMode)
+    && filteredCards.some((card) => card.kind === "agent-working" && card.runId === quietRunId);
+  const announcedQuietRun = useRef<string | null>(null);
+  const [quietAnnouncement, setQuietAnnouncement] = useState("");
+  useEffect(() => {
+    if (quietRunId === null) {
+      announcedQuietRun.current = null;
+      setQuietAnnouncement("");
+      return;
+    }
+    if (!quietShown || quietMinutes === undefined || announcedQuietRun.current === quietRunId) return;
+    announcedQuietRun.current = quietRunId;
+    setQuietAnnouncement(quietLine(quietMinutes));
+  }, [quietRunId, quietShown, quietMinutes]);
   const cardItemHeight = (card: TimelineCard) => itemHeightFor(card, effectiveCollapsedIds, itemHeight, liveRunIds, terminalRunIds);
   // Stable identity for the same reason `handleStopRun` has one (PR #477 round 1, Minor): it is
   // reached through `renderItem`'s closure. Both setters are themselves stable, so this has no deps.
@@ -2590,6 +2616,10 @@ export function TimelinePanel({
           Agent is waiting for permission.
         </span>
       )}
+      {/* Always mounted, so a screen reader is already listening when the words arrive. */}
+      <span className="sr-only" data-testid="quiet-run-announcement" aria-live="polite" aria-atomic="true">
+        {quietAnnouncement}
+      </span>
       <FacetBar activeFacetId={activeFacetId} onSelect={handleFacetSelect} />
       {transcriptLoadState === "failed" && (
         <div className="timeline-panel__unavailable" role="status">
@@ -2617,6 +2647,7 @@ export function TimelinePanel({
             renderItem={renderTimelineCard}
             scrollRequest={scrollRequest}
             preserveScrollKey={permissionScrollKey}
+            holdPosition={quietRunId !== null}
           />
         )}
       </div>

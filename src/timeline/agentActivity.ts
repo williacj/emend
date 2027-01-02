@@ -52,6 +52,8 @@ export interface RunStatus {
   landed?: LandedWork[];
   /** The replies and defenses an ended run posted; absent when it posted none. */
   replies?: PostedReply[];
+  /** Whole minutes a running run's provider has sent no output, once five or more (J7). */
+  quietMinutes?: number;
 }
 
 /** Mirrors Rust `agent::run_queue::PostedReply`. */

@@ -64,7 +64,7 @@ impl QuietWatch {
 
     fn minutes_of(&self, silence: &Silence) -> Option<u64> {
         let quiet = (self.now)().saturating_duration_since(silence.since);
-        (!silence.waiting_for_permission && quiet >= QUIET_AFTER).then(|| quiet.as_secs() / 60)
+        (!silence.waiting_for_permission && quiet >= QUIET_AFTER).then_some(quiet.as_secs() / 60)
     }
 
     /// Whole minutes without output, once the run is quiet.
