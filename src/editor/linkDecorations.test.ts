@@ -180,7 +180,8 @@ describe("editor/linkDecorations — what a link shows (#328)", () => {
     const view = mount(doc);
     view.contentDOM.querySelector<HTMLButtonElement>(".cm-frontmatterFold")!.click();
     expect(shown(view)).toContain('k: "[g](h.md) http://i.example"');
-    expect(shown(view)).toContain("`[a](b.md) http://c.example`");
+    expect(shown(view)).toContain("[a](b.md) http://c.example");
+    expect(shown(view)).not.toContain("`");
     expect(shown(view)).toContain("[d](e.md) http://f.example");
     expect(coloured(view)).toEqual([]);
   });

@@ -16,6 +16,7 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import {
+  BlockWrapper,
   Decoration,
   type DecorationSet,
   EditorView,
@@ -24,6 +25,14 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
+import {
+  type CodeContext,
+  type CodeOutput,
+  codeBlockScroll,
+  codeTheme,
+  drawCodeBlock,
+  drawInlineCode,
+} from "./codeDecorations";
 import { isMac } from "./keymap";
 import { definedLabels, definitionCandidatesField, descendants, linkParts, WEB_ADDRESS } from "./linkDecorations";
 import { headingHighlightStyle, markdownLanguage } from "./markdownLanguage";
@@ -52,8 +61,9 @@ const EMPHASIS = Decoration.mark({ class: "cm-emphasis" });
 const STRONG = Decoration.mark({ class: "cm-strong" });
 const LINK = Decoration.mark({ class: "cm-link" });
 
-/** The source ranges of the live tracked changes, provided by the redline layer. A link whose syntax
- * one of them partly covers is shown as written in Display: All, so the change can be seen. */
+/** The source ranges of the live tracked changes, provided by the redline layer. A link or a piece of
+ * code whose syntax one of them partly covers is shown as written in Display: All, so the change can
+ * be seen. */
 export const trackedChangeSpans = Facet.define<readonly OffsetRange[], readonly OffsetRange[]>({
   combine: (values) => values.flat(),
 });
@@ -410,6 +420,8 @@ interface StructuralDecorationRanges {
   hidden: Range<Decoration>[];
   /** List stand-ins, kept apart because they must wrap the hidden marker (`outerDecorations`). */
   markers: Range<Decoration>[];
+  /** The boxes code blocks are drawn in (`blockWrappers`). */
+  wrappers: Range<BlockWrapper>[];
 }
 
 /** A half-open offset range — the shape both `EditorView.viewport`/`.visibleRanges` and this
@@ -443,7 +455,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   // Source view (P2a-8, §3.3 "Source view = decorations off"): raw markdown shown verbatim, no
   // marker hiding/reveal, no emphasis/strong styling, no blockquote lines — a pure early return, the
   // doc itself is never touched.
-  if (!decorationsEnabled(state)) return { all: [], hidden: [], markers: [] };
+  if (!decorationsEnabled(state)) return { all: [], hidden: [], markers: [], wrappers: [] };
   const { doc } = state;
   const tree = syntaxTree(state);
   const fmEnd = frontmatterEndFromState(state);
@@ -526,6 +538,23 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     }
   };
 
+  const codeContext: CodeContext = {
+    doc,
+    head: state.selection.main.head,
+    reveal: revealEnabled,
+    changes: state.facet(trackedChangeSpans),
+    showsChanges: redlineResolution(state) === "normal",
+  };
+  const codeOutput: CodeOutput = {
+    all,
+    hide: (from, to) => {
+      const range = HIDDEN.range(from, to);
+      all.push(range);
+      hidden.push(range);
+    },
+    wrappers: new Map(),
+  };
+
   for (const { from, to } of scopes) {
     let blockquoteDepth = 0;
     let imageDepth = 0;
@@ -538,6 +567,13 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
         if (node.to <= fmEnd) return false;
 
         switch (node.name) {
+          case "InlineCode":
+            if (node.from >= fmEnd) drawInlineCode(node.node, codeContext, codeOutput);
+            return;
+          case "FencedCode":
+          case "CodeBlock":
+            if (node.from >= fmEnd) drawCodeBlock(node.node, { from, to }, codeContext, codeOutput);
+            return;
           case "Image":
             imageDepth++;
             return;
@@ -622,7 +658,8 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const markers = Array.from(listMarkerLines.values(), ({ from, to, text }) =>
     listMarker(text).range(from, to),
   );
-  return { all, hidden: joinAroundLinks(hidden, linkSyntax), markers };
+  const wrappers = Array.from(codeOutput.wrappers.values());
+  return { all, hidden: joinAroundLinks(hidden, linkSyntax), markers, wrappers };
 }
 
 /** Joins link syntax to any hidden marker touching it (`[**`, `**](…)`), so that the cursor treats
@@ -671,6 +708,18 @@ function revealSuppressionChanged(tr: Transaction): boolean {
   return tr.effects.some((effect) => effect.is(setRevealAtCursorEnabled));
 }
 
+/** Where each inline code holding the cursor starts, as one comparable value. */
+function inlineCodeAtCursor(state: EditorState): string {
+  const { head } = state.selection.main;
+  const found = new Set<number>();
+  for (const side of [-1, 1] as const) {
+    let node: SyntaxNode | null = syntaxTree(state).resolveInner(head, side);
+    while (node && node.name !== "InlineCode") node = node.parent;
+    if (node) found.add(node.from);
+  }
+  return [...found].join();
+}
+
 /** `structuralDecorationsPlugin`'s value: the view-rendered set alongside the atomic-traversal subset
  * (SPIKE-3 residual) — computed together from one `buildStructural` walk so a transaction that needs
  * to rebuild one rebuilds both in the same viewport-scoped pass rather than walking the tree twice. */
@@ -683,6 +732,8 @@ interface StructuralDecorationState {
   atomic: DecorationSet;
   /** The list bullets and numbers, fed to `EditorView.outerDecorations`. */
   markers: DecorationSet;
+  /** The code blocks' boxes, fed to `EditorView.blockWrappers`. */
+  wrappers: RangeSet<BlockWrapper>;
 }
 
 /** Builds `StructuralDecorationState` scoped to `ranges` (defaults to the whole doc — see
@@ -691,11 +742,12 @@ function computeStructuralDecorationState(
   state: EditorState,
   ranges?: readonly OffsetRange[],
 ): StructuralDecorationState {
-  const { all, hidden, markers } = buildStructural(state, ranges);
+  const { all, hidden, markers, wrappers } = buildStructural(state, ranges);
   return {
     view: Decoration.set(all, true),
     atomic: Decoration.set(hidden, true),
     markers: Decoration.set(markers, true),
+    wrappers: BlockWrapper.set(wrappers, true),
   };
 }
 
@@ -723,6 +775,9 @@ function structuralInputsChanged(update: ViewUpdate): boolean {
   if (update.docChanged || update.viewportChanged) return true;
   if (activeLineNumber(update.startState) !== activeLineNumber(update.state)) return true;
   if (syntaxTree(update.startState) !== syntaxTree(update.state)) return true;
+  // Revealed backticks follow the cursor into and out of inline code within one line.
+  if (update.selectionSet && update.state.field(revealAtCursorEnabledField)
+    && inlineCodeAtCursor(update.startState) !== inlineCodeAtCursor(update.state)) return true;
   if (update.startState.facet(trackedChangeSpans) !== update.state.facet(trackedChangeSpans)) return true;
   return update.transactions.some((tr) => revealSuppressionChanged(tr) || viewModeChanged(tr));
 }
@@ -742,12 +797,14 @@ class StructuralDecorationsPluginValue {
   view: DecorationSet;
   atomic: DecorationSet;
   markers: DecorationSet;
+  wrappers: RangeSet<BlockWrapper>;
 
   constructor(editorView: EditorView) {
     const state = computeStructuralDecorationState(editorView.state, editorView.visibleRanges);
     this.view = state.view;
     this.atomic = state.atomic;
     this.markers = state.markers;
+    this.wrappers = state.wrappers;
   }
 
   update(update: ViewUpdate) {
@@ -756,6 +813,7 @@ class StructuralDecorationsPluginValue {
     this.view = state.view;
     this.atomic = state.atomic;
     this.markers = state.markers;
+    this.wrappers = state.wrappers;
   }
 }
 
@@ -917,6 +975,9 @@ export function structuralMarkdownExtensions(
       (view) => view.plugin(structuralDecorationsPlugin)?.markers ?? Decoration.none,
     ),
     EditorView.atomicRanges.of((view) => view.plugin(structuralDecorationsPlugin)?.atomic ?? Decoration.none),
+    EditorView.blockWrappers.of((view) => view.plugin(structuralDecorationsPlugin)?.wrappers ?? RangeSet.empty),
+    codeBlockScroll,
     structuralTheme,
+    codeTheme,
   ];
 }

@@ -24,6 +24,12 @@
   --color-accent-contrast: #ffffff;
   /* Links in the formatted view (tokens.md, "Accent family": link / hover-dark, dark accent ink). */
   --color-editor-link: #4338ca;
+  /* Inline code and code blocks in the formatted view (formatted-view.md, 17b). */
+  --color-editor-code-fg: #33302a;
+  --color-editor-inline-code-bg: #f0ede6;
+  --color-editor-code-block-bg: #f5f3ed;
+  --color-editor-code-block-border: #e3dfd6;
+  --color-editor-code-label: #6b665c;
   --color-comment-resolve-hover: #f0ede6;
   --color-app-titlebar-win-bg: #e8e4db;
   --color-app-titlebar-mac-bg: #edeae2;
@@ -419,6 +425,11 @@
   --color-accent-ring-soft: #a5b0ff;
   --color-accent-contrast: #10131a;
   --color-editor-link: #b7c0ff;
+  --color-editor-code-fg: #e6e7ea;
+  --color-editor-inline-code-bg: #2e3035;
+  --color-editor-code-block-bg: #26282c;
+  --color-editor-code-block-border: #3a3d42;
+  --color-editor-code-label: #9aa0a6;
   --color-comment-resolve-hover: var(--color-surface);
   --color-app-titlebar-win-bg: var(--color-surface);
   --color-app-titlebar-mac-bg: var(--color-surface);
