@@ -30,6 +30,15 @@ export function selectCommentThread(view: EditorView, threadId: string): void {
   view.dispatch({ effects: setSelectedCommentThread.of(threadId) });
 }
 
+export function selectedCommentThread(state: EditorState): string | null {
+  return state.field(selectedCommentThreadField, false) ?? null;
+}
+
+/** The classes of one anchor's mark: its state, and selected on top of it. */
+export function highlightClass(state: ThreadState, selected: boolean): string {
+  return `cm-commentHighlight cm-commentHighlight-${state}${selected ? " cm-commentHighlight-selected" : ""}`;
+}
+
 /**
  * One anchored thread's *live* position in the open document, plus the ux-design.md §2 state that
  * colours it. Distinct from `comments/types.ts`'s `Anchor` (the persisted shape: offset/length as of
@@ -371,9 +380,8 @@ const THREAD_ATTRIBUTE = "data-comment-thread";
  * (D19), and is styled ahead of that so the state it names renders when it arrives.
  */
 function highlightFor(anchor: CommentAnchor, selectedThreadId: string | null) {
-  const selected = anchor.threadId === selectedThreadId;
   return Decoration.mark({
-    class: `cm-commentHighlight cm-commentHighlight-${anchor.state}${selected ? " cm-commentHighlight-selected" : ""}`,
+    class: highlightClass(anchor.state, anchor.threadId === selectedThreadId),
     attributes: { [THREAD_ATTRIBUTE]: anchor.threadId },
   });
 }

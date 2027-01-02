@@ -12,7 +12,7 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, WidgetType } from "@codemirror/view";
-import { commentAnchors, selectCommentThread } from "./commentHighlights";
+import { commentAnchors, highlightClass, selectCommentThread, selectedCommentThread } from "./commentHighlights";
 import { tableSpans, tableTextSpans } from "./structuralDecorations";
 import { readTables, type TableCellModel, type TableModel, type TableRowModel } from "./tableModel";
 import { trackedChangesField } from "./trackedChanges";
@@ -34,6 +34,7 @@ interface CellHighlight {
   to: number;
   className: string;
   threadId: string;
+  selected: boolean;
 }
 
 /** The document offset under a click within `run`, as far as the browser can tell. */
@@ -47,8 +48,12 @@ function offsetInRun(event: MouseEvent, run: HTMLElement): number {
   return range && range.startContainer === run.firstChild ? range.startOffset : 0;
 }
 
+/** What each drawn table's DOM shows, apart from which thread is selected. */
+const drawnKeys = new WeakMap<HTMLElement, string>();
+
 class TableWidget extends WidgetType {
   private readonly key: string;
+  private readonly selection: string;
 
   constructor(
     readonly table: TableModel,
@@ -56,16 +61,31 @@ class TableWidget extends WidgetType {
   ) {
     super();
     const { from: _from, to: _to, ...drawn } = table;
-    this.key = JSON.stringify([drawn, highlights]);
+    this.key = JSON.stringify([drawn, highlights.map(({ selected: _selected, ...mark }) => mark)]);
+    this.selection = JSON.stringify(highlights.map(({ selected }) => selected));
   }
 
   eq(other: TableWidget): boolean {
-    return other.key === this.key;
+    return other.key === this.key && other.selection === this.selection;
+  }
+
+  /** A change of selected thread recolours the marks in place, so a scrolled table stays put. */
+  updateDOM(dom: HTMLElement): boolean {
+    if (drawnKeys.get(dom) !== this.key) return false;
+    for (const piece of dom.querySelectorAll<HTMLElement>("[data-comment-thread]")) {
+      const at = Number(piece.dataset.at);
+      piece.classList.toggle(
+        "cm-commentHighlight-selected",
+        this.highlights.some(({ from, to, selected }) => selected && from <= at && at < to),
+      );
+    }
+    return true;
   }
 
   toDOM(view: EditorView): HTMLElement {
     const block = document.createElement("div");
     block.className = "cm-tableBlock";
+    drawnKeys.set(block, this.key);
     if (this.table.quoteDepth > 0) block.dataset.quoteDepth = String(this.table.quoteDepth);
     if (this.table.marker) {
       const marker = block.appendChild(document.createElement("span"));
@@ -146,6 +166,7 @@ class TableWidget extends WidgetType {
         for (const highlight of this.highlights) {
           if (highlight.from > from || highlight.to < to) continue;
           classes.push(highlight.className);
+          if (highlight.selected) classes.push("cm-commentHighlight-selected");
           piece.dataset.commentThread = highlight.threadId;
         }
         piece.className = classes.filter(Boolean).join(" ");
@@ -211,13 +232,15 @@ function tablesAsText(state: EditorState, tables: readonly TableModel[]): number
 }
 
 function highlightsIn(state: EditorState, table: TableModel): CellHighlight[] {
+  const selected = selectedCommentThread(state);
   return commentAnchors(state)
     .filter((anchor) => anchor.from < table.to && anchor.to > table.from)
     .map((anchor) => ({
       from: anchor.from - table.from,
       to: anchor.to - table.from,
-      className: `cm-commentHighlight cm-commentHighlight-${anchor.state}`,
+      className: highlightClass(anchor.state, false),
       threadId: anchor.threadId,
+      selected: anchor.threadId === selected,
     }));
 }
 
@@ -260,7 +283,8 @@ const tablesField = StateField.define<TablesState>({
     if (contentChanged(tr)) return build(tr.state);
     const asText = tablesAsText(tr.state, value.tables);
     const moved = asText.length !== value.asText.length || asText.some((index, at) => value.asText[at] !== index);
-    const commented = commentAnchors(tr.startState) !== commentAnchors(tr.state);
+    const commented = commentAnchors(tr.startState) !== commentAnchors(tr.state)
+      || selectedCommentThread(tr.startState) !== selectedCommentThread(tr.state);
     return moved || commented ? decorate(tr.state, value.tables, asText) : value;
   },
   provide: (field) => [

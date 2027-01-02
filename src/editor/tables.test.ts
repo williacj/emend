@@ -5,7 +5,7 @@ import { forceParsing } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
-import { commentHighlightExtensions, placeCommentAnchor } from "./commentHighlights";
+import { commentHighlightExtensions, placeCommentAnchor, setSelectedCommentThread } from "./commentHighlights";
 import { setRevealAtCursorEnabled, structuralMarkdownExtensions } from "./structuralDecorations";
 import { tableClickHandler, tableExtensions } from "./tables";
 import { decideChange, type ParsedChange, redlineExtensions, seedTrackedChanges } from "./trackedChanges";
@@ -226,8 +226,35 @@ describe("a comment on a table's text", () => {
     const mark = drawn(view)!.querySelector<HTMLElement>("[data-comment-thread='t1']")!;
     expect(mark.textContent).toBe("120");
     expect(mark.className).toContain("cm-commentHighlight-open");
+
+    // Selecting and clearing changes the fill in place, so a scrolled table stays where it was.
+    const table = drawn(view);
+    view.dispatch({ effects: setSelectedCommentThread.of("t1") });
+    expect(mark.className).toBe("cm-commentHighlight cm-commentHighlight-open cm-commentHighlight-selected");
+    view.dispatch({ effects: setSelectedCommentThread.of(null) });
+    expect(mark.className).toBe("cm-commentHighlight cm-commentHighlight-open");
+    expect(drawn(view)).toBe(table);
+
     mark.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
     expect(selected).toEqual(["t1"]);
+    expect(mark.className).toContain("cm-commentHighlight-selected");
+  });
+
+  it("draws an already selected thread's mark as selected", () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [...structuralMarkdownExtensions(), ...tableExtensions(), ...commentHighlightExtensions()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    const from = DOC.indexOf("120");
+    view.dispatch({ effects: setSelectedCommentThread.of("t1") });
+    view.dispatch({ effects: placeCommentAnchor.of({ threadId: "t1", state: "resolved", from, to: from + 3 }) });
+
+    expect(drawn(view)!.querySelector("[data-comment-thread='t1']")!.className)
+      .toBe("cm-commentHighlight cm-commentHighlight-resolved cm-commentHighlight-selected");
   });
 });
 
