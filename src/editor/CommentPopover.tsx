@@ -220,7 +220,10 @@ export function CommentPopover({
       setAdmittingRun(false);
     }
     if (admittedRun) {
-      onAddressRunStarted?.(root, withOutboundContext(admittedRun, submittedDocuments));
+      onAddressRunStarted?.(root, withOutboundContext(
+        { ...admittedRun, origin: { kind: "comment", path: owner.path, threadId: activeThread.id } },
+        submittedDocuments,
+      ));
       onCommentRunLink?.(root, owner, activeThread.id, {
         runId: admittedRun.id,
         sentText: activeDocumentContentSent(submittedDocuments),

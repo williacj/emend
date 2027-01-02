@@ -16,8 +16,8 @@ import {
   type CommentThread,
   type CommentDocumentOwner,
 } from "../comments";
-import { buildBatchAddressPrompt } from "../comments/addressPrompt";
-import { concludeAddressRun, loadRunLinkedComments } from "../comments/ipc";
+import { buildAddressPrompt, buildBatchAddressPrompt } from "../comments/addressPrompt";
+import { concludeAddressRun, loadRunLinkedComments, replyToComment } from "../comments/ipc";
 import { mintRunId } from "../comments/runId";
 import { type RunConclusionOutcome } from "../comments/types";
 import {
@@ -33,6 +33,7 @@ import {
   type StartRunResult,
 } from "./agentActivity";
 import { AgentWorkingCard } from "./AgentWorkingCard";
+import { AGENT_MENTION, batchRetryTargets, isRetryTarget, retryPlan } from "./runRetry";
 import { reviewTarget, type ReviewTarget } from "./landedWork";
 import { batchChangeSetCardFor, batchDeliveryFor, batchTargets } from "./batchChangeSetCard";
 import { forgetBatchRun, loadBatchRuns, saveBatchRun, type SavedBatchRun } from "./batchRunStore";
@@ -59,6 +60,7 @@ import {
 import { ProjectGroundingCard } from "./ProjectGroundingCard";
 import { TimelineHostAction } from "./TimelineHostAction";
 import {
+  activeDocumentContentSent,
   activeDocumentOutboundDisclosure,
   NO_OPEN_DOCUMENTS_READER,
   withOutboundContext,
@@ -70,12 +72,14 @@ import {
   createCommentCard,
   type AgentWorkingCard as AgentWorkingCardData,
   type AgentRunCardStatus,
+  type BatchDelivery,
   type BatchRunContext,
   type ChangeSetCard as ChangeSetCardData,
   type ChangeSetDecision,
   type ChangeSetTriageTarget,
   type CommentCard as CommentCardData,
   type QuotedExcerpt,
+  type RunOrigin,
   type TimelineCard,
 } from "./types";
 import { VirtualList, type VirtualListScrollRequest } from "./VirtualList";
@@ -736,6 +740,8 @@ interface RenderCardOptions {
   onRetryDelivery: (runId: string) => void;
   onCommentRunLink: TimelinePanelProps["onCommentRunLink"];
   onStopRun: (runId: string) => void;
+  /** Present on a run card that offers J7's [Retry from here]. */
+  onRetryRun: ((runId: string) => void) | undefined;
   onReviewLanded: (landed: LandedWork[]) => void;
   permissionState: PermissionState | null;
   onPermissionDecision: (runId: string, requestId: string, decision: PermissionDecision) => Promise<void>;
@@ -825,6 +831,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
     onRetryGrouping,
     onRetryDelivery,
     onStopRun,
+    onRetryRun,
     onReviewLanded,
     initialCollapsed,
     onCollapsedChange,
@@ -952,6 +959,7 @@ function renderCard(card: TimelineCard, options: RenderCardOptions) {
           batchAccounting={batchAccounting}
           onRetryDelivery={onRetryDelivery}
           onStop={onStopRun}
+          onRetry={onRetryRun}
           onReviewLanded={onReviewLanded}
           permissionState={permissionState}
           onPermissionDecision={onPermissionDecision}
@@ -1211,10 +1219,25 @@ export function TimelinePanel({
   const persistedContinuityNoticeIds = useRef(
     new Set(initialCards.filter(isContinuityNoticeCard).map((card) => card.id)),
   );
-  // Runs given J13's line at admission whose stored snapshot does not hold it yet. A run can end,
+  // Runs given J13's line or a retry fact whose stored snapshot does not hold it yet. A run can end,
   // and be persisted, before its admission answers; it is then appended again, and rehydrate keeps
   // the later snapshot.
   const unpersistedLineRunIds = useRef(new Set<string>());
+  // What each run was started with, by run id. An activity push can raise the run's card before the
+  // start answers, so it is held here until there is a card to carry it.
+  const [runOrigins, setRunOrigins] = useState<ReadonlyMap<string, RunOrigin>>(new Map());
+  const rememberRunOrigin = useCallback((runId: string, origin: RunOrigin) => {
+    setRunOrigins((previous) => new Map(previous).set(runId, origin));
+  }, []);
+  useEffect(() => {
+    const owes = (card: TimelineCard): card is AgentWorkingCardData =>
+      card.kind === "agent-working" && !card.origin && runOrigins.has(card.runId);
+    const owed = cards.filter(owes);
+    if (owed.length === 0) return;
+    owed.forEach((card) => unpersistedLineRunIds.current.add(card.runId));
+    setCards((prev) => prev.map((card) =>
+      owes(card) ? { ...card, origin: runOrigins.get(card.runId) } : card));
+  }, [cards, runOrigins]);
 
   const filteredCards = useMemo(() => filterCardsByFacet(cards, activeFacetId), [cards, activeFacetId]);
 
@@ -1336,6 +1359,53 @@ export function TimelinePanel({
       setPinnedCollapsedIds((prev) => (prev[id] === collapsed ? prev : { ...prev, [id]: collapsed }));
     }
   }, []);
+
+  // Threads of documents with a retryable run that no card here holds: a reopened app has loaded
+  // none of the documents the user has not opened again.
+  const [retryThreads, setRetryThreads] = useState<Record<string, CommentThread[]>>({});
+  const retryPathsKey = useMemo(() => JSON.stringify([...new Set(cards.flatMap((card) => {
+    const plan = card.kind === "agent-working" ? retryPlan(card) : undefined;
+    return plan && plan.kind !== "chat" && plan.path !== commentPath ? [plan.path] : [];
+  }))]), [cards, commentPath]);
+  useEffect(() => {
+    if (!root) return;
+    let cancelled = false;
+    for (const path of JSON.parse(retryPathsKey) as string[]) {
+      void loadCommentThreads(root, path).then((latest) => {
+        if (!cancelled) setRetryThreads((previous) => ({ ...previous, [path]: latest }));
+      }).catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [root, retryPathsKey, commentRevision]);
+  const retryRunRef = useRef<(runId: string) => void>(() => {});
+  const handleRetry = useCallback((runId: string) => retryRunRef.current(runId), []);
+  const retryableRunIdsKey = useMemo(() => {
+    const threadsOf = (path: string): CommentThread[] => {
+      if (path === commentPath) return threads;
+      const held = cards.flatMap((card) =>
+        card.kind === "comment" && card.root === root && card.path === path ? [card.thread] : []);
+      return held.length > 0 ? held : retryThreads[path] ?? [];
+    };
+    return JSON.stringify(cards.flatMap((card) => {
+      if (!root || card.kind !== "agent-working") return [];
+      const plan = retryPlan(card);
+      if (!plan) return [];
+      const offered = plan.kind === "chat"
+        ? cards.some((item) => item.id === plan.messageId && item.kind === "chat-message")
+        : plan.kind === "comment"
+          ? isRetryTarget(threadsOf(plan.path).find((item) => item.id === plan.threadId),
+            liveRunIds, terminalRunIds)
+          // One admission at a time: the header's own batch trigger waits the same way.
+          : !running && batchRetryTargets(plan.delivery, threadsOf(plan.path), liveRunIds, terminalRunIds)
+            .length > 0;
+      return offered ? [card.runId] : [];
+    }));
+  }, [cards, threads, retryThreads, root, commentPath, running, liveRunIds, terminalRunIds]);
+  const retryableRunIds = useMemo(
+    () => new Set(JSON.parse(retryableRunIdsKey) as string[]), [retryableRunIdsKey],
+  );
 
   // [Review what landed] (J7): the delivered card to bring into view, held until the stream has it.
   // A comment's card arrives only once its document has been opened.
@@ -1661,12 +1731,13 @@ export function TimelinePanel({
   );
   const handleAddressRunStarted = useCallback((_root: string, run: AdmittedCommentRun) => {
     if (run.outboundContext) unpersistedLineRunIds.current.add(run.id);
+    if (run.origin) rememberRunOrigin(run.id, run.origin);
     if (batchAdmissionPending.current) {
       batchAdmissionPending.current.knownOtherRunIds.add(run.id);
       setSeparateAdmissionRevision((revision) => revision + 1);
     }
     setCards((prev) => acknowledgeAddressRun(prev, run, now?.()));
-  }, [now]);
+  }, [now, rememberRunOrigin]);
 
   // Merges each new `decidedChangeIds` batch into the running set every mounted `ChangeSetCard`
   // reconciles against. A fresh editor decision also clears dormant card/reach attribution for
@@ -1761,7 +1832,7 @@ export function TimelinePanel({
     if (!root) return;
     for (const card of cards) {
       if (!isTerminalAgentWorkingCard(card)) continue;
-      const owesLine = card.outboundContext !== undefined && unpersistedLineRunIds.current.has(card.runId);
+      const owesLine = unpersistedLineRunIds.current.has(card.runId);
       const owesDelivery = card.batchDelivery !== undefined && unpersistedDeliveryRunIds.current.has(card.runId);
       if (persistedTerminalRunIds.current.has(card.runId) && !owesLine && !owesDelivery) continue;
       if (batchAdmissionPending.current && !batchAdmissionPending.current.knownOtherRunIds.has(card.runId)) continue;
@@ -1770,10 +1841,14 @@ export function TimelinePanel({
       if (card.batchDelivery) unpersistedDeliveryRunIds.current.delete(card.runId);
       // Saved with the card before its account is read, which the app may close during.
       const batchRun = batchContextOf(card, batchRunsRef.current.get(card.runId));
-      void appendTranscriptEvent(root, { ...card, batchRun, batchDeliveryUnread: undefined }).catch(() => {});
+      // The card gets its origin in the same commit as this write, which still reads the card
+      // without it and settles the debt that would have appended it again.
+      const origin = card.origin ?? runOrigins.get(card.runId);
+      void appendTranscriptEvent(root, { ...card, origin, batchRun, batchDeliveryUnread: undefined })
+        .catch(() => {});
     }
     // `root` changes remount this panel; the ref is therefore scoped to exactly one project open.
-  }, [cards, root, running, separateAdmissionRevision]);
+  }, [cards, root, running, separateAdmissionRevision, runOrigins]);
 
   // A recovered provider turn contributes one ordinary successful run snapshot plus one durable
   // chat notice. Its stable run-derived id makes repeated terminal pushes idempotent.
@@ -1886,6 +1961,8 @@ export function TimelinePanel({
       ([latest, linked]) => {
         unpersistedDeliveryRunIds.current.add(runId);
         update({
+          // A retry reads the run's document from its card.
+          batchRun,
           batchDelivery: batchDeliveryFor({
             runId, threads: latest, linked, replies: runCard.replies ?? [], targets: batchRun.targets,
           }),
@@ -1912,6 +1989,10 @@ export function TimelinePanel({
 
   const showLatestThreads = useCallback((documentRoot: string, path: string, latest: CommentThread[]) => {
     const activeContext = commentContextRef.current;
+    // A closed document with no card here is judged for a retry from this copy alone.
+    if (activeContext.root === documentRoot) {
+      setRetryThreads((previous) => ({ ...previous, [path]: latest }));
+    }
     if (activeContext.root === documentRoot && activeContext.commentPath === path) {
       activeContext.handleThreadsChange(latest);
     } else {
@@ -2162,6 +2243,7 @@ export function TimelinePanel({
         batchAccounting: card.kind === "agent-working" ? batchAccountingByRun.get(card.runId) : undefined,
         onRetryDelivery: accountForDelivery,
         onStopRun: handleStopRun,
+        onRetryRun: card.kind === "agent-working" && retryableRunIds.has(card.runId) ? handleRetry : undefined,
         onReviewLanded: handleReviewLanded,
         permissionState,
         onPermissionDecision: handlePermissionDecision,
@@ -2223,6 +2305,8 @@ export function TimelinePanel({
       refreshBatchCard,
       accountForDelivery,
       handleStopRun,
+      handleRetry,
+      retryableRunIds,
       handleReviewLanded,
       batchAccountingByRun,
       permissionState,
@@ -2306,6 +2390,9 @@ export function TimelinePanel({
     }
     batchRunIds.forEach(refreshBatchCard);
     if (fresh.length === 0) return;
+    fresh.forEach((card) => {
+      if (card.kind === "agent-working" && card.origin) rememberRunOrigin(card.runId, card.origin);
+    });
     fresh.filter(isTerminalAgentWorkingCard).forEach((card) => {
       persistedTerminalRunIds.current.add(card.runId);
     });
@@ -2425,10 +2512,13 @@ export function TimelinePanel({
             batchAdmissionPending.current.knownOtherRunIds.add(id);
             setSeparateAdmissionRevision((revision) => revision + 1);
           }
+          rememberRunOrigin(id, { kind: "chat", messageId: card.id });
           setCards((prev) => acknowledgeQueuedRun(prev, { id, queuedPosition }, now?.()));
         })
         .catch((error: unknown) => {
-          setCards((prev) => foldRunStatus(prev, failedRunStatus(error), now?.()));
+          const status = failedRunStatus(error);
+          rememberRunOrigin(status.id, { kind: "chat", messageId: card.id });
+          setCards((prev) => foldRunStatus(prev, status, now?.()));
         });
     }
   };
@@ -2442,13 +2532,16 @@ export function TimelinePanel({
    * J4 Batch's one grouped-by-comment change-set card (`batchChangeSetCard.ts`) even if the webview
    * reloads before the answer. Admission itself raises none: nothing has been addressed yet.
    */
-  const handleAddressAll = (root: string, path: string) => (threadIds: string[], includeHeldThreadIds: string[] = []) => {
+  const handleAddressAll = (root: string, path: string, documentThreads: CommentThread[] = threads) =>
+  (threadIds: string[], includeHeldThreadIds: string[] = []) => {
     batchAdmissionPending.current = {
-      knownOtherRunIds: new Set(cards.flatMap((card) => card.kind === "agent-working" ? [card.runId] : [])),
+      knownOtherRunIds: new Set(commentContextRef.current.cards.flatMap(
+        (card) => card.kind === "agent-working" ? [card.runId] : [],
+      )),
     };
     setRunning(true);
     onBatchAddressRunningChange?.(true);
-    const targets = threads.filter((thread) => threadIds.includes(thread.id));
+    const targets = documentThreads.filter((thread) => threadIds.includes(thread.id));
     const prompt = buildBatchAddressPrompt(targets);
 
     const runId = mintRunId();
@@ -2474,17 +2567,9 @@ export function TimelinePanel({
           threads: result.threads,
         };
         recordBatchOutcome(root, path, outcome, result.run !== null);
-        if (result.threads.length > 0) {
-          const current = commentContextRef.current;
-          if (current.root === root && current.commentPath === path) {
-            current.handleThreadsChange(result.threads);
-          } else {
-            // App re-reads this document's sidecar when its tab becomes active again. Until then,
-            // update only its retained stream cards; the active tab's thread owner is different.
-            setCards((previous) => foldCommentThreads(previous, result.threads, root,
-              { kind: "path", path }, { mint: false }));
-          }
-        }
+        // For a document no longer active this updates only what the panel retains: App re-reads
+        // its sidecar when its tab becomes active again.
+        if (result.threads.length > 0) showLatestThreads(root, path, result.threads);
         // A queued run has no activity push until it dequeues; acknowledge it from the admission
         // result so the user can cancel it immediately.
         const admittedRun = result.run;
@@ -2525,6 +2610,109 @@ export function TimelinePanel({
 
     void run();
   };
+
+  /** Runs whose retry is being acted on, so a second press before the card changes does nothing. */
+  const retryingRunIds = useRef(new Set<string>());
+
+  const markRetried = (runId: string, retried: boolean) => {
+    unpersistedLineRunIds.current.add(runId);
+    setCards((prev) => prev.map((card) =>
+      card.kind === "agent-working" && card.runId === runId ? { ...card, retried } : card));
+  };
+
+  /** Frees the failed run's hold on the comments about to be retried, where its conclusion has not
+   * landed yet: admission refuses a comment that still reads as pending. */
+  const releaseFailedRun = async (root: string, path: string, runId: string, targets: CommentThread[]) => {
+    let latest: CommentThread[] | undefined;
+    for (const target of targets.filter((item) => isHeldBy(item, runId))) {
+      latest = await concludeAddressRun(
+        root, path, target.id, author, (commentNow?.() ?? Date.now()) + 1, runId, "failed",
+      );
+    }
+    return latest;
+  };
+
+  // A comment run's retry posts a reply naming the agent, then starts the run that reply asks for.
+  const retryCommentRun = async (
+    root: string, runId: string, origin: Extract<RunOrigin, { kind: "comment" }>,
+  ) => {
+    const { path, threadId } = origin;
+    try {
+      const current = await loadCommentThreads(root, path);
+      const thread = current.find((item) => item.id === threadId);
+      // What the card showed may be out of date: refresh it rather than post on this thread.
+      if (!isRetryTarget(thread, liveRunIds, terminalRunIds)) {
+        showLatestThreads(root, path, current);
+        return;
+      }
+      await releaseFailedRun(root, path, runId, [thread]);
+      const timestamp = commentNow?.() ?? Date.now();
+      showLatestThreads(root, path, await replyToComment(
+        root, path, threadId, author, AGENT_MENTION, false, false, timestamp,
+      ));
+      const submittedDocuments = openDocuments();
+      const { threads: updated, run } = await startAddressRun(
+        root, path, [threadId], author, timestamp, buildAddressPrompt(thread, null), false, null,
+        { openDocuments: submittedDocuments },
+      );
+      if (run) {
+        handleAddressRunStarted(root, withOutboundContext({ ...run, origin }, submittedDocuments));
+        onCommentRunLink?.(root, { kind: "path", path }, threadId, {
+          runId: run.id, sentText: activeDocumentContentSent(submittedDocuments),
+        });
+      }
+      showLatestThreads(root, path, updated);
+    } catch (error: unknown) {
+      // The failure has its own card, which offers the retry again (FR-X-5).
+      const status = failedRunStatus(error);
+      rememberRunOrigin(status.id, origin);
+      setCards((prev) => foldRunStatus(prev, status, now?.()));
+    }
+  };
+
+  // A batch run's retry is one new batch run over what the failed one did not reach. Posts nothing.
+  const retryBatchRun = async (root: string, runId: string, path: string, delivery: BatchDelivery) => {
+    try {
+      let current = await loadCommentThreads(root, path);
+      const ids = batchRetryTargets(delivery, current, liveRunIds, terminalRunIds);
+      current = await releaseFailedRun(root, path, runId, current.filter((item) => ids.includes(item.id)))
+        ?? current;
+      showLatestThreads(root, path, current);
+      // Another admission may have started while this one was reading.
+      if (ids.length === 0 || batchAdmissionPending.current) {
+        markRetried(runId, false);
+        return;
+      }
+      handleAddressAll(root, path, current)(ids);
+    } catch (error: unknown) {
+      markRetried(runId, false);
+      setCards((prev) => foldRunStatus(prev, failedRunStatus(error), now?.()));
+    }
+  };
+
+  const handleRetryRun = (runId: string) => {
+    if (!root || retryingRunIds.current.has(runId)) return;
+    const card = cards.find(
+      (item): item is AgentWorkingCardData => item.kind === "agent-working" && item.runId === runId,
+    );
+    const plan = card && retryPlan(card);
+    if (!plan) return;
+    retryingRunIds.current.add(runId);
+    const done = () => { retryingRunIds.current.delete(runId); };
+    if (plan.kind === "comment") {
+      void retryCommentRun(root, runId, plan).finally(done);
+    } else if (plan.kind === "batch") {
+      markRetried(runId, true);
+      void retryBatchRun(root, runId, plan.path, plan.delivery).finally(done);
+    } else {
+      const message = cards.find((item) => item.id === plan.messageId);
+      if (message?.kind !== "chat-message") return done();
+      markRetried(runId, true);
+      handleSubmit(message.body, message.quote ?? null);
+    }
+  };
+  // The card renderer keeps a stable identity, so it reaches this render's handler through a ref.
+  retryRunRef.current = handleRetryRun;
 
   useLayoutEffect(() => {
     if (!root || !commentPath) {

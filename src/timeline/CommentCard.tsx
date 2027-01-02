@@ -207,7 +207,10 @@ export function CommentCard({
       setAdmittingRun(false);
     }
     if (admittedRun) {
-      onAddressRunStarted?.(card.root, withOutboundContext(admittedRun, submittedDocuments));
+      onAddressRunStarted?.(card.root, withOutboundContext(
+        { ...admittedRun, origin: { kind: "comment", path: card.path, threadId: thread.id } },
+        submittedDocuments,
+      ));
       onRunLink?.({ runId: admittedRun.id, sentText: activeDocumentContentSent(submittedDocuments) });
     }
     applyUpdated(updated);
