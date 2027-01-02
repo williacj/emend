@@ -1946,6 +1946,7 @@ export const EditorShell = forwardRef<EditorShellHandle, EditorShellProps>(funct
       <DocumentSurface
         ref={surfaceRef}
         platform={statusPlatform}
+        documentPath={path}
         timelineReturn={timelineReturn}
         batchAddressControl={batchAddressControl}
         hidden={comparing}

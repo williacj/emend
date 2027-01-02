@@ -38,6 +38,7 @@ use emend_lib::commands::document::{
     recreate_missing_document_on, resolve_anchor, save_document_as_keeping_records_on,
     save_document_keeping_records_on, AnchorPosition, CommandError,
 };
+use emend_lib::commands::document_link::resolve_document_link;
 use emend_lib::commands::project::{
     close_project_on, current_project_on, list_recent_projects_on, new_session, open_project_on,
     project_path_is_enumerable_on, refresh_project_files_on, PROJECT_FILES_EVENT,
@@ -69,6 +70,13 @@ use emend_lib::voice::settings::{production_runtime, ProductionVoiceRuntime, Voi
 use emend_lib::{OPEN_DOCUMENT_EVENT, SAVE_DOCUMENT_AS_EVENT};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
+
+#[derive(Deserialize)]
+struct DocumentLinkArgs {
+    root: String,
+    document: Option<String>,
+    address: String,
+}
 
 #[derive(Deserialize)]
 struct OpenArgs {
@@ -2187,6 +2195,9 @@ fn dispatch(path: &str, body: &str, state: &DriverState) -> (u16, String) {
                 a.content,
                 a.normalize_line_endings,
             ))
+        }),
+        "/resolve_document_link" => run(body, |a: DocumentLinkArgs| {
+            resolve_document_link(a.root, a.document, a.address)
         }),
         "/open_document" => run(body, |a: OpenArgs| {
             open_document_on(session, a.root, a.path)

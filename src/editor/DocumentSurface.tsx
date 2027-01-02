@@ -3,6 +3,7 @@
 import {
   forwardRef,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -39,6 +40,7 @@ import {
   structuralMarkdownExtensions,
 } from "./structuralDecorations";
 import { spellcheckExtensions } from "./spellcheck";
+import { LinkOpenerContext, linkOpeningExtension } from "./linkOpening";
 import {
   changeGeneration,
   decisionSource,
@@ -164,6 +166,8 @@ export interface DocumentSurfaceHandle {
 
 export interface DocumentSurfaceProps {
   platform: DocumentStatusBarPlatform;
+  /** The project-relative path relative link addresses start from; absent while untitled. */
+  documentPath?: string | null;
   timelineReturn?: import("./ViewModeToolbar").TimelineReturnControl;
   batchAddressControl?: ReactNode;
   hidden?: boolean;
@@ -199,6 +203,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
   function DocumentSurface(
     {
       platform,
+      documentPath = null,
       timelineReturn,
       batchAddressControl,
       hidden = false,
@@ -258,6 +263,9 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
     const onCommentSelectionRef = useRef(onCommentSelection);
     onCommentSelectionRef.current = onCommentSelection;
     const commentSelectionAvailable = Boolean(onCommentSelection);
+    const openLink = useContext(LinkOpenerContext);
+    const openLinkRef = useRef<((address: string) => void) | null>(null);
+    openLinkRef.current = openLink && ((address) => openLink(documentPath, address));
 
     const handleDictationRetire = useCallback(() => {
       dictationCaptureEpochRef.current += 1;
@@ -622,6 +630,7 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
               ...structuralMarkdownExtensions(),
               revealAtCursorEnabledField.init(() => options.revealMarkupAtCursor ?? false),
               ...redlineExtensions(),
+              linkOpeningExtension(platform, () => openLinkRef.current),
               ...spellcheckExtensions(),
               ...commentHighlightExtensions(
                 (threadId) => options.onCommentThreadSelected?.(threadId),

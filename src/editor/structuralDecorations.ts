@@ -25,7 +25,14 @@ import {
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { isMac } from "./keymap";
-import { definedLabels, definitionCandidatesField, descendants, linkParts, WEB_ADDRESS } from "./linkDecorations";
+import {
+  definedLabels,
+  definitionCandidatesField,
+  type Definitions,
+  descendants,
+  linkParts,
+  WEB_ADDRESS,
+} from "./linkDecorations";
 import { headingHighlightStyle, markdownLanguage } from "./markdownLanguage";
 import {
   decorationsEnabled,
@@ -51,6 +58,8 @@ const REVEALED = Decoration.mark({ class: "cm-markupRevealed" });
 const EMPHASIS = Decoration.mark({ class: "cm-emphasis" });
 const STRONG = Decoration.mark({ class: "cm-strong" });
 const LINK = Decoration.mark({ class: "cm-link" });
+/** An image standing as a link's text keeps its own look, and still opens the link. */
+const LINK_IMAGE = Decoration.mark({ class: "cm-linkImage" });
 
 /** The source ranges of the live tracked changes, provided by the redline layer. A link whose syntax
  * one of them partly covers is shown as written in Display: All, so the change can be seen. */
@@ -455,7 +464,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const hidden: Range<Decoration>[] = [];
   const linkSyntax = new Set<Range<Decoration>>();
   const reviewed = redlineResolution(state) === "normal" ? state.facet(trackedChangeSpans) : [];
-  let labels: ReadonlySet<string> | undefined;
+  let labels: Definitions | undefined;
   const defined = () => (labels ??= definedLabels(state, fmEnd));
   const blockquoteLineDepth = new Map<number, number>();
   // Quote lines whose bar is drawn where list markers hang: a quote that holds a list, or that
@@ -505,6 +514,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     for (const image of descendants(node)) {
       if (image.name !== "Image" || image.from < textFrom) continue;
       if (image.from > textFrom) all.push(LINK.range(textFrom, image.from));
+      all.push(LINK_IMAGE.range(image.from, image.to));
       textFrom = image.to;
     }
     if (parts.close.from > textFrom) all.push(LINK.range(textFrom, parts.close.from));
@@ -544,6 +554,15 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
           case "Link":
             if (imageDepth === 0 && node.from >= fmEnd) decorateLink(node.node);
             return;
+          case "Autolink": {
+            // `<mailto:…>` or `<a@b.c>`; a web address among these is coloured as its `URL` below.
+            const url = node.node.getChild("URL");
+            if (url && imageDepth === 0 && node.from >= fmEnd
+              && !WEB_ADDRESS.test(doc.sliceString(url.from, Math.min(url.to, url.from + 8)))) {
+              all.push(LINK.range(url.from, url.to));
+            }
+            return;
+          }
           case "URL":
             if (imageDepth === 0 && node.from >= fmEnd
               && WEB_ADDRESS.test(doc.sliceString(node.from, Math.min(node.to, node.from + 8)))) {
@@ -834,7 +853,13 @@ const structuralTheme = EditorView.baseTheme({
   },
   ".cm-emphasis": { fontStyle: "italic" },
   ".cm-strong": { fontWeight: "bold" },
-  ".cm-link": { color: "var(--color-editor-link)" },
+  ".cm-link": {
+    color: "var(--color-editor-link)",
+    textDecorationLine: "underline",
+    textDecorationThickness: "1px",
+    textUnderlineOffset: "2px",
+  },
+  ".cm-link:hover": { backgroundColor: "var(--color-editor-link-hover)", borderRadius: "2px" },
   ".cm-markupHidden, .cm-markupRevealed": {
     display: "inline-block",
     overflow: "hidden",

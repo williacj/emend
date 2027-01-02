@@ -55,23 +55,47 @@ function normalizeLabel(label: string): string {
   return label.replace(/\n[ \t>]*/g, " ").trim().replace(/\s+/g, " ").toLowerCase().toUpperCase();
 }
 
+/** A stretch of the document's source. */
+export interface Span {
+  from: number;
+  to: number;
+}
+
+/** Each defined label with where its address is written, `null` if the definition holds none. */
+export type Definitions = ReadonlyMap<string, Span | null>;
+
 /** The labels the document defines, ignoring any before `from` (frontmatter). The parser decides
- * what is a definition; a line it cannot reach in time is read by its text alone. */
-export function definedLabels(state: EditorState, from: number): ReadonlySet<string> {
-  const labels = new Set<string>();
+ * what is a definition; a line it cannot reach in time is read by its text alone. The first
+ * definition of a label wins. */
+export function definedLabels(state: EditorState, from: number): Definitions {
+  const labels = new Map<string, Span | null>();
+  const define = (label: string, address: Span | null) => {
+    const name = normalizeLabel(label);
+    if (!labels.has(name)) labels.set(name, address);
+  };
   const candidates = state.field(definitionCandidatesField);
   for (const cursor = candidates.iter(from); cursor.value; cursor.next()) {
     const line = state.doc.lineAt(cursor.from);
     const tree = ensureSyntaxTree(state, line.to, 20);
     if (!tree) {
-      const match = /^\[((?:\\.|[^\\[\]])+)\]:/.exec(state.doc.sliceString(cursor.from, line.to));
-      if (match) labels.add(normalizeLabel(match[1]));
+      const text = state.doc.sliceString(cursor.from, line.to);
+      const match = /^(\[((?:\\.|[^\\[\]])+)\]:[ \t]*)(<[^>]*>|\S*)/.exec(text);
+      if (match) {
+        const address = cursor.from + match[1].length;
+        define(match[2], match[3] ? { from: address, to: address + match[3].length } : null);
+      }
       continue;
     }
     let node: SyntaxNode | null = tree.resolveInner(cursor.from, 1);
     while (node && node.name !== "LinkReference") node = node.parent;
     const label = node?.getChild("LinkLabel");
-    if (label) labels.add(normalizeLabel(state.doc.sliceString(label.from + 1, label.to - 1)));
+    if (label) {
+      const url = node!.getChild("URL");
+      define(
+        state.doc.sliceString(label.from + 1, label.to - 1),
+        url && { from: url.from, to: url.to },
+      );
+    }
   }
   return labels;
 }
@@ -98,14 +122,14 @@ function reference(node: SyntaxNode, doc: Text) {
   };
 }
 
-function isDefined(label: string, defined: () => ReadonlySet<string>): boolean {
+function isDefined(label: string, defined: () => Definitions): boolean {
   // A footnote (`[^1]`) is not a link.
   return !label.startsWith("^") && defined().has(normalizeLabel(label));
 }
 
 /** Whether a reference link before this pair takes its brackets as the label. As in CommonMark,
  * adjacent pairs are read from the left. */
-function isTakenAsLabel(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): boolean {
+function isTakenAsLabel(node: SyntaxNode, doc: Text, defined: () => Definitions): boolean {
   const run = [node];
   for (let before = node.prevSibling; before?.name === "Link"; before = before.prevSibling) {
     const { close, address } = linkMarks(before);
@@ -129,10 +153,10 @@ export function* descendants(node: SyntaxNode): Generator<SyntaxNode> {
 
 /** `ownLinkEnd` answers by where a pair starts, kept for as long as one reading of the definitions
  * is, so that nested brackets are not judged again at every level around them. */
-const ownEnds = new WeakMap<() => ReadonlySet<string>, Map<number, number | null>>();
+const ownEnds = new WeakMap<() => Definitions, Map<number, number | null>>();
 
 /** `linkEnd`, for a pair known not to be the label of an earlier one. */
-function ownLinkEnd(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): number | null {
+function ownLinkEnd(node: SyntaxNode, doc: Text, defined: () => Definitions): number | null {
   let known = ownEnds.get(defined);
   if (!known) ownEnds.set(defined, (known = new Map()));
   let end = known.get(node.from);
@@ -140,7 +164,7 @@ function ownLinkEnd(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<stri
   return end;
 }
 
-function judgeLinkEnd(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): number | null {
+function judgeLinkEnd(node: SyntaxNode, doc: Text, defined: () => Definitions): number | null {
   const { open, close, address } = linkMarks(node);
   if (!open || !close) return null;
   // Links do not nest: brackets around a link, however deep it sits, are ordinary text.
@@ -156,16 +180,34 @@ function judgeLinkEnd(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<st
  * Where the link a `Link` node opens ends, or `null` if it is none: the parser calls any bracketed
  * text one, so a reference form counts only when the document defines its label.
  */
-export function linkEnd(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): number | null {
+export function linkEnd(node: SyntaxNode, doc: Text, defined: () => Definitions): number | null {
   return isTakenAsLabel(node, doc, defined) ? null : ownLinkEnd(node, doc, defined);
 }
 
 /** The syntax parts of a `Link` node, or `null` where it must be shown as written: it is no link, or
  * it has no text, so that hiding its syntax would leave nothing to see. */
-export function linkParts(node: SyntaxNode, doc: Text, defined: () => ReadonlySet<string>): LinkParts | null {
+export function linkParts(node: SyntaxNode, doc: Text, defined: () => Definitions): LinkParts | null {
   const to = linkEnd(node, doc, defined);
   if (to === null) return null;
   const { open, close } = linkMarks(node);
   if (close.from === open.to) return null;
   return { open: { from: open.from, to: open.to }, close: { from: close.from, to } };
+}
+
+/** Where the link a `Link` node opens ends, and where its address is written (`null` where it is
+ * empty). The whole answer is `null` where the node is no link. */
+export function linkDestination(
+  node: SyntaxNode,
+  doc: Text,
+  defined: () => Definitions,
+): { to: number; url: Span | null } | null {
+  const to = linkEnd(node, doc, defined);
+  if (to === null) return null;
+  const { close, address } = linkMarks(node);
+  if (address) {
+    // The text may hold a written address of its own, which comes before the closing bracket.
+    const url = node.getChildren("URL").find((child) => child.from >= close.to);
+    return { to, url: url ? { from: url.from, to: url.to } : null };
+  }
+  return { to, url: defined().get(normalizeLabel(reference(node, doc).label)) ?? null };
 }

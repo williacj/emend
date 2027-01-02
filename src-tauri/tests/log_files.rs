@@ -14,7 +14,9 @@ use emend_lib::commands::diagnostics::{
 };
 #[cfg(unix)]
 use emend_lib::commands::document::save_document_keeping_records_on;
-use emend_lib::commands::external_link::{open_external_link_logging, ALLOWED_ADDRESSES};
+use emend_lib::commands::external_link::{
+    open_external_link_logging, open_web_link_logging, ALLOWED_ADDRESSES,
+};
 use emend_lib::commands::project::{list_recent_projects_logging, new_session, open_project_on};
 use emend_lib::instances::{route_startup_intent, InstanceRegistry, StartupIntent};
 use emend_lib::store::log::AppLog;
@@ -378,6 +380,22 @@ fn backend_failures_that_were_printed_reach_the_app_log() {
     assert_eq!(named(data.path(), "render.failed")[0]["fields"], printed);
     for (path, text) in log_files(data.path()) {
         assert!(!text.contains(ALLOWED_ADDRESSES[0]), "{path:?}");
+    }
+}
+
+#[test]
+fn a_web_link_that_cannot_be_opened_is_recorded_without_its_address() {
+    let data = TempDir::new().unwrap();
+    let log = AppLog::open(data.path());
+
+    let _ = open_web_link_logging("https://private.example/token", &log, |_| {
+        Err(std::io::Error::other("no browser"))
+    });
+    log.flush(WAIT);
+
+    assert_eq!(named(data.path(), "external_link.open_failed").len(), 1);
+    for (path, text) in log_files(data.path()) {
+        assert!(!text.contains("private.example"), "{path:?}");
     }
 }
 

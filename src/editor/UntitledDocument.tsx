@@ -993,6 +993,7 @@ export const UntitledDocument = forwardRef<EditorShellHandle, UntitledDocumentPr
       <DocumentSurface
         ref={surfaceRef}
         platform={platform}
+        documentPath={adoptedPath}
         timelineReturn={timelineReturn}
         hostClassName={adoptedPath ? "editor-shell__host" : "untitled-document__buffer"}
         onQuoteSelection={onQuoteSelection}

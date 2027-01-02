@@ -7,6 +7,7 @@ pub mod changes;
 pub mod comments;
 pub mod diagnostics;
 pub mod document;
+pub mod document_link;
 pub mod external_link;
 pub mod log_folder;
 pub mod path_confine;
