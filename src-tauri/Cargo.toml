@@ -86,6 +86,10 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 # rather than hand-rolled per-OS signal/job-object code.
 command-group = "5.0.1"
 tauri-plugin-dialog = "2.7.1"
+# The image route (TD-35) decodes an address's percent-encoding and replies with a `data:` URL.
+# Both were already in the dependency tree.
+percent-encoding = "2"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 # TD-18's Windows-only Recreate adapter uses native handle-relative opens, non-delete-sharing

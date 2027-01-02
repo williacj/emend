@@ -87,6 +87,16 @@ export type RecreateOutcome =
   | { status: "failed"; message: string };
 
 /**
+ * Mirrors `project_files::ImageReply` (`#[serde(tag = "outcome", rename_all = "snake_case")]`) —
+ * what the `load_image` command answers for one image in a document (TD-35).
+ */
+export type ImageReply =
+  | { outcome: "served"; dataUrl: string }
+  | { outcome: "missing" }
+  | { outcome: "unreadable" }
+  | { outcome: "too_large" };
+
+/**
  * Loads `path` (relative to project `root`) and returns its exact text and revision. Thin: this
  * function does nothing but shape the backend call — validation, file I/O, and the
  * `textops::Document` wrapping all happen backend-side (§3.1, §3.5).
