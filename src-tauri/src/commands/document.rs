@@ -21,7 +21,10 @@ use crate::store::changes::{
 use crate::store::service::{SidecarError, SidecarStore};
 use crate::{
     agent::{project::SharedOpenProject, watchdog::Watchdog},
-    project_files::{ProjectFiles, RecreateCapability, RecreateCapabilityStatus, RecreateOutcome},
+    project_files::{
+        self, ImageReply, ProjectFiles, RecreateCapability, RecreateCapabilityStatus,
+        RecreateOutcome,
+    },
     store::log::{ProjectEvent, ProjectLog},
 };
 
@@ -146,6 +149,35 @@ pub fn open_document_on(
     let mut payload = open_document(root, path)?;
     payload.agent_write_pending = watchdog.awaits_conversion(&identity, &payload.content);
     Ok(payload)
+}
+
+/// The image that `address`, as written in the document at `document_path`, names in the open
+/// project (§3.3b, TD-35). The session lock is held only to read the project's root.
+pub fn load_image_on(
+    session: &SharedOpenProject,
+    document_path: &str,
+    address: &str,
+) -> ImageReply {
+    let root = super::project::lock(session)
+        .as_ref()
+        .map(|project| project.root().to_path_buf());
+    match root {
+        Some(root) => project_files::load_image(&root, document_path, address),
+        None => ImageReply::Missing,
+    }
+}
+
+/// `async` + `spawn_blocking` keeps a slow disk off Tauri's main thread.
+#[tauri::command]
+pub async fn load_image(
+    session: State<'_, SharedOpenProject>,
+    document_path: String,
+    address: String,
+) -> Result<ImageReply, CommandError> {
+    let session = Arc::clone(session.inner());
+    tauri::async_runtime::spawn_blocking(move || load_image_on(&session, &document_path, &address))
+        .await
+        .map_err(|_| CommandError::Io("the image read stopped unexpectedly".to_string()))
 }
 
 /// Refuses a save that would replace an agent's direct write before it is converted, unless the

@@ -208,6 +208,7 @@ pub fn run() {
             commands::changes::standing_changes,
             commands::changes::reconcile_change_decisions,
             commands::tabs::open_document,
+            commands::document::load_image,
             commands::document::save_document,
             commands::document::save_document_as,
             commands::document::recreate_missing_document_capability,
