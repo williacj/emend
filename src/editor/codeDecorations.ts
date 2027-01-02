@@ -1,7 +1,17 @@
 // ABOUTME: Code in the formatted view (FR-ED-1/TD-2, docs/design 17b): which backticks and fences are
 // ABOUTME: hidden, the box a code block is drawn in, and its sideways scroll. Reads only, never edits.
-import { BlockWrapper, Decoration, EditorView, type Rect, ViewPlugin, type ViewUpdate } from "@codemirror/view";
-import type { Range, Text } from "@codemirror/state";
+import { cursorLineEnd, cursorLineStart, selectLineEnd, selectLineStart } from "@codemirror/commands";
+import { Prec, type Range, type Text } from "@codemirror/state";
+import {
+  BlockWrapper,
+  type Command,
+  Decoration,
+  EditorView,
+  keymap,
+  type Rect,
+  ViewPlugin,
+  type ViewUpdate,
+} from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
 interface Span {
@@ -179,6 +189,23 @@ function defineCodeBlock() {
 
 if (typeof customElements !== "undefined" && !customElements.get(CODE_BLOCK_TAG)) defineCodeBlock();
 
+/** The box holding the cursor, if it is in a code block. */
+function blockAtCursor(view: EditorView): CodeBlockElement | null {
+  const at = view.domAtPos(view.state.selection.main.head).node;
+  return (at instanceof Element ? at : at.parentElement)?.closest<CodeBlockElement>(CODE_BLOCK_TAG) ?? null;
+}
+
+const inCodeBlock = (command: Command): Command => (view) => blockAtCursor(view) !== null && command(view);
+
+/** The editor takes a line's ends to be where it wraps, which for a line that scrolls instead is the
+ * edge of what is showing. Inside a code block, Home and End go to the ends of the line itself. */
+export const codeKeymap = Prec.high(keymap.of([
+  { key: "Home", run: inCodeBlock(cursorLineStart), shift: inCodeBlock(selectLineStart) },
+  { key: "End", run: inCodeBlock(cursorLineEnd), shift: inCodeBlock(selectLineEnd) },
+  { mac: "Cmd-ArrowLeft", run: inCodeBlock(cursorLineStart), shift: inCodeBlock(selectLineStart) },
+  { mac: "Cmd-ArrowRight", run: inCodeBlock(cursorLineEnd), shift: inCodeBlock(selectLineEnd) },
+]));
+
 /** The editor scrolls only its own scroller to the cursor, so this brings it into view inside a code
  * block, and keeps each block's fade right as its text changes. */
 export const codeBlockScroll = ViewPlugin.fromClass(class {
@@ -191,8 +218,7 @@ export const codeBlockScroll = ViewPlugin.fromClass(class {
         const blocks = Array.from(view.contentDOM.querySelectorAll<CodeBlockElement>(CODE_BLOCK_TAG));
         if (!moved || blocks.length === 0) return { blocks };
         const { head, assoc } = view.state.selection.main;
-        const at = view.domAtPos(head).node;
-        const block = (at instanceof Element ? at : at.parentElement)?.closest<CodeBlockElement>(CODE_BLOCK_TAG);
+        const block = blockAtCursor(view);
         return { blocks, block, cursor: block ? view.coordsAtPos(head, assoc || 1) : null };
       },
       write: ({ blocks, block, cursor }) => {

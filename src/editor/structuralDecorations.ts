@@ -29,6 +29,7 @@ import {
   type CodeContext,
   type CodeOutput,
   codeBlockScroll,
+  codeKeymap,
   codeTheme,
   drawCodeBlock,
   drawInlineCode,
@@ -977,6 +978,7 @@ export function structuralMarkdownExtensions(
     EditorView.atomicRanges.of((view) => view.plugin(structuralDecorationsPlugin)?.atomic ?? Decoration.none),
     EditorView.blockWrappers.of((view) => view.plugin(structuralDecorationsPlugin)?.wrappers ?? RangeSet.empty),
     codeBlockScroll,
+    codeKeymap,
     structuralTheme,
     codeTheme,
   ];
