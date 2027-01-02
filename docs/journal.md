@@ -917,6 +917,18 @@ Hand-picked cases did not find every difference in that evaluator. Comparing it 
 
 Vary the lines too, not only the patterns: a comparison over whole generated files (quoting, NUL escapes, macros, odd attribute names) found that Git reads a quoted name only up to a decoded NUL, takes `"[attr]x"` as a macro but a bare `[attr]` as a pattern, drops a line naming a `builtin_` attribute, and defines `binary` itself. Git older than the one compared may treat a `**` straight after a pattern's literal start differently; the Git here and on CI did not.
 
+## 2027-01-01 — #479: a slow disk does make browser tests run out of time on the engine host
+
+**Answer.** Yes. On commit `5dced21`, with `TMPDIR` on ext4: five complete runs of `npm run test:e2e` without load all passed (192 tests each); five with a write load failed 16 tests in four runs (4, 4, 3, 0, 5), every one by running out of time. The load was one writer filling a 1 GiB file with random bytes, `fsync`, 5 s pause, repeat. A 4 KB `fsync` beside the test folders reached 23–43 s in loaded runs and 11–397 ms in unloaded ones. CPU is not the explanation: busy share was 3–4% loaded, 5% unloaded.
+
+**Operation.** `rename()` in `store::atomic::write`, replacing `.emend/tab-session.json`. A temporary timing of `write` and `rename` in one extra loaded run gave `write 0ms, rename 16614ms`. The test driver answers commands one at a time, so the commands behind it (`load_comment_threads`, `close_project`) waited as long, and their tests timed out. That ext4 starts writing the new file out when a rename replaces one (`auto_da_alloc`) is the likely reason; it was not observed.
+
+**Test folders on tmpfs.** Same load, `TMPDIR=/tmp`: five runs, 3 tests failed (0, 1, 0, 2, 0), each by running out of time. A 4 KB `fsync` beside the folders never passed 8 ms, while one on the loaded ext4 disk reached 21–38 s. So moving the folders off the disk removes most of it, not all. Driver commands still stalled for up to 15 s (`close_project` 11.7 s), so a quick `fsync` beside the folders does not rule out a stalled driver. What they waited for was not found.
+
+**To reproduce a disk stall.** A continuous writer is too much: Vite missed Playwright's 30 s server limit and no test ran. A 30 s pause between files gave no `fsync` over 1 s in 90 s. Five seconds gave 11–15 s stalls in calibration.
+
+**Not settled.** Whether this is what failed the runs in #464: its `page.goto` timeouts with unanswered Vite requests did not occur. The script and every timeout are in the #479 pull request.
+
 ## 2026-12-31 — #443: a fixture folder removal stalls in `unlink`, waiting for the disk
 
 **Cause.** On ext4, an `unlink` that drops a file's last reference does not return until the kernel has finished any writeback of that file already under way. The name is gone first. So a busy or slow disk holds the fixture's `rm` past 5 s while the folder lists as empty, with no error, an idle event loop and a fast write-and-delete beside it (a new small file need not reach the disk to be written and deleted). That is the signature in the judges' reports. Nothing in Emend is involved.
