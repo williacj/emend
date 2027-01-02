@@ -923,7 +923,7 @@ Vary the lines too, not only the patterns: a comparison over whole generated fil
 
 **Operation.** `rename()` in `store::atomic::write`, replacing `.emend/tab-session.json`. A temporary timing of `write` and `rename` in one extra loaded run gave `write 0ms, rename 16614ms`. The test driver answers commands one at a time, so the commands behind it (`load_comment_threads`, `close_project`) waited as long, and their tests timed out. That ext4 starts writing the new file out when a rename replaces one (`auto_da_alloc`) is the likely reason; it was not observed.
 
-**Test folders on tmpfs.** Same load, `TMPDIR=/tmp`: five runs, 3 tests failed (0, 1, 1, 1, 0) and no driver command took over 1 s. So moving the folders off the disk removes most of it, not all. What those three waited for was not found.
+**Test folders on tmpfs.** Same load, `TMPDIR=/tmp`: five runs, 3 tests failed (0, 1, 0, 2, 0), each by running out of time. A 4 KB `fsync` beside the folders never passed 8 ms, while one on the loaded ext4 disk reached 21–38 s. So moving the folders off the disk removes most of it, not all. Driver commands still stalled for up to 15 s (`close_project` 11.7 s), so a quick `fsync` beside the folders does not rule out a stalled driver. What they waited for was not found.
 
 **To reproduce a disk stall.** A continuous writer is too much: Vite missed Playwright's 30 s server limit and no test ran. A 30 s pause between files gave no `fsync` over 1 s in 90 s. Five seconds gave 11–15 s stalls in calibration.
 
