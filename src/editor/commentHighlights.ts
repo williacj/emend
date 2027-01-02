@@ -428,6 +428,13 @@ function paragraphStart(state: EditorState, pos: number): number {
   return state.doc.lineAt(pos).from;
 }
 
+/** Puts a margin icon `top` pixels below its line's top. Inside a code block the line is not the
+ * icon's containing block, so the theme there takes the offset from the property instead. */
+function placeIcon(icon: HTMLElement, top: number) {
+  icon.style.top = `${top}px`;
+  icon.style.setProperty("--comment-icon-top", `${top}px`);
+}
+
 class CommentGutterWidget extends WidgetType {
   constructor(
     readonly anchor: CommentAnchor,
@@ -450,7 +457,7 @@ class CommentGutterWidget extends WidgetType {
     button.className = `cm-commentGutterIcon cm-commentGutterIcon-${this.selected ? "selected" : this.anchor.state}`;
     button.setAttribute("data-comment-gutter-thread", this.anchor.threadId);
     button.setAttribute("aria-label", `Show comment thread ${this.ordinal} of ${this.total}`);
-    button.style.top = `${this.top}px`;
+    placeIcon(button, this.top);
     button.textContent = this.selected ? "+" : this.anchor.state === "resolved" ? "✓" : "";
     button.addEventListener("mousedown", (event) => {
       event.preventDefault();
@@ -480,7 +487,7 @@ class CommentGutterAddWidget extends WidgetType {
     button.className = "cm-commentGutterIcon cm-commentGutterIcon-selected cm-commentGutterIcon-add";
     button.setAttribute("data-comment-gutter-add", "");
     button.setAttribute("aria-label", "Add comment to selected text");
-    button.style.top = `${this.top}px`;
+    placeIcon(button, this.top);
     button.textContent = "+";
     button.addEventListener("mousedown", (event) => {
       event.preventDefault();

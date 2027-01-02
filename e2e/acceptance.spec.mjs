@@ -822,6 +822,156 @@ test.describe("links in the formatted view", () => {
       await project.cleanup(page);
     }
   });
+
+  test("code shows without backticks or fences, boxed as drawn, and a long line scrolls inside its block (#487)", async ({ page }) => {
+    const longLine = `curl -s https://example.com/api/${"drafts/".repeat(40)}end`;
+    const source = `Run \`make draft\` first.\n\n\`\`\`shell\n${longLine}\nshort\n\`\`\`\n\n\`\`\`\nDear reader,\n\`\`\`\n\nEnd.\n`;
+    const project = createFixtureProject(source);
+    try {
+      await createComment(project.root, project.path, "alice", "Is this the right reader?", {
+        content: source,
+        utf16Offset: source.indexOf("reader"),
+        utf16Length: "reader".length,
+      }, 0);
+      await page.setViewportSize({ width: 1400, height: 900 });
+      await page.goto("/");
+      await openDocument(page, project);
+      const editor = visibleEditor(page);
+      // What a reader sees is every text node that takes width.
+      const readable = () => editor.evaluate((content) =>
+        Array.from(content.querySelectorAll(".cm-line"), (line) => {
+          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          let text = "";
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const collapsed = node.parentElement.closest(".cm-markupHidden");
+            if (!collapsed || collapsed.getBoundingClientRect().width > 0) text += node.textContent;
+          }
+          return text;
+        }).join("\n"));
+      await expect.poll(readable).toBe(`Run make draft first.\n\n\n${longLine}\nshort\n\n\n\nDear reader,\n\n\nEnd.\n`);
+
+      const inline = editor.locator(".cm-inlineCode");
+      const blocks = editor.locator(".cm-codeBlock");
+      const longCode = blocks.first().locator(".cm-line").nth(1);
+      const label = () => blocks.first().evaluate((block) => {
+        const style = getComputedStyle(block, "::before");
+        return { content: style.content, color: style.color, size: style.fontSize, top: style.top, right: style.right };
+      });
+      await expect(inline).toHaveCSS("font-family", /IBM Plex Mono/);
+      for (const [property, value] of Object.entries({
+        "font-size": "13.5px", "border-radius": "4px", padding: "2px 5px",
+        color: "rgb(51, 48, 42)", "background-color": "rgb(240, 237, 230)",
+      })) await expect(inline).toHaveCSS(property, value);
+      for (const [property, value] of Object.entries({
+        "background-color": "rgb(245, 243, 237)", "border-top-color": "rgb(227, 223, 214)",
+        "border-top-width": "1px", "border-radius": "6px",
+      })) await expect(blocks.first()).toHaveCSS(property, value);
+      for (const [property, value] of Object.entries({
+        "font-family": /IBM Plex Mono/, "font-size": "13px", "line-height": "20.8px",
+        "padding-left": "14px", color: "rgb(51, 48, 42)",
+      })) await expect(longCode).toHaveCSS(property, value);
+      expect(await label()).toEqual(
+        { content: '"shell"', color: "rgb(107, 102, 92)", size: "10.5px", top: "6px", right: "10px" },
+      );
+      await expect.poll(() => blocks.nth(1).evaluate((block) => getComputedStyle(block, "::before").content)).toBe("none");
+
+      // The comment's margin icon sits beside its line, outside the box that scrolls.
+      const icon = page.locator("[data-comment-gutter-thread]");
+      await expect(icon).toBeVisible();
+      const iconBox = await icon.boundingBox();
+      const commented = await blocks.nth(1).boundingBox();
+      expect(iconBox.x).toBeGreaterThan(commented.x + commented.width);
+      expect(Math.abs(iconBox.y - commented.y)).toBeLessThan(20);
+
+      await chooseTheme(page, "Dark");
+      await expect(inline).toHaveCSS("color", "rgb(230, 231, 234)");
+      await expect(inline).toHaveCSS("background-color", "rgb(46, 48, 53)");
+      await expect(blocks.first()).toHaveCSS("background-color", "rgb(38, 40, 44)");
+      await expect(blocks.first()).toHaveCSS("border-top-color", "rgb(58, 61, 66)");
+      expect((await label()).color).toBe("rgb(154, 160, 166)");
+
+      await page.setViewportSize({ width: 900, height: 900 });
+      const scrollState = () => blocks.first().evaluate((block) => {
+        const scroller = block.shadowRoot.querySelector(".scroll");
+        return {
+          cut: getComputedStyle(block.shadowRoot.querySelector(".fade")).display !== "none",
+          over: scroller.scrollWidth - scroller.clientWidth,
+          left: scroller.scrollLeft,
+        };
+      });
+      await expect.poll(async () => (await scrollState()).over).toBeGreaterThan(0);
+      await expect.poll(async () => (await scrollState()).cut).toBe(true);
+      // One line, however long, and nothing outside the block is any wider for it.
+      expect((await longCode.boundingBox()).height).toBeCloseTo(20.8, 0);
+      expect(await page.evaluate(() => {
+        const wide = [document.documentElement, ...document.querySelectorAll(".cm-scroller, .cm-content")];
+        // The comment's margin icon hangs past the column beside any line, so it is set aside.
+        const icon = document.querySelector("[data-comment-gutter-thread]");
+        icon.style.display = "none";
+        const widened = wide.filter((element) => element.scrollWidth > element.clientWidth);
+        icon.style.display = "";
+        return widened.map((element) => element.className);
+      })).toEqual([]);
+      const column = await editor.boundingBox();
+      const box = await blocks.first().boundingBox();
+      expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width);
+
+      // The arrow keys and End bring the cursor into view, and Home brings the start back.
+      await editor.locator(".cm-line").first().click();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("End");
+      await expect.poll(async () => (await scrollState()).left).toBeGreaterThan(0);
+      await expect.poll(async () => (await scrollState()).cut).toBe(false);
+      await page.keyboard.press("Home");
+      await expect.poll(async () => (await scrollState()).left).toBe(0);
+      for (let presses = 0; presses < 150; presses++) await page.keyboard.press("ArrowRight");
+      await expect.poll(async () => (await scrollState()).left).toBeGreaterThan(0);
+      await page.keyboard.press("Home");
+      await expect.poll(async () => (await scrollState()).left).toBe(0);
+
+      await longCode.hover();
+      await page.keyboard.down("Shift");
+      await page.mouse.wheel(0, 200);
+      await page.keyboard.up("Shift");
+      await expect.poll(async () => (await scrollState()).left).toBeGreaterThan(0);
+
+      await page.keyboard.press(`${mod}+s`);
+      expect(readFileSync(join(project.root, project.path), "utf8")).toBe(source);
+    } finally {
+      await project.cleanup(page);
+    }
+  });
+
+  test("an inserted code block with markers on its fence lines is boxed and scrolls (#487)", async ({ page }) => {
+    const longLine = "x".repeat(400);
+    const source = `{++\`\`\`js\n${longLine}\n\`\`\`++}\n\nEnd.\n`;
+    const project = createFixtureProject(source);
+    try {
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.goto("/");
+      await openDocument(page, project);
+      const editor = visibleEditor(page);
+      const blocks = editor.locator(".cm-codeBlock");
+      const codeLine = editor.locator(".cm-line").filter({ hasText: longLine });
+      await expect(blocks).toHaveCount(1);
+      await expect(blocks).toHaveAttribute("data-language", "js");
+      await expect(codeLine).toHaveCSS("white-space", "pre");
+      expect((await codeLine.boundingBox()).height).toBeCloseTo(20.8, 0);
+      await expect.poll(() => blocks.evaluate((block) => {
+        const scroller = block.shadowRoot.querySelector(".scroll");
+        return scroller.scrollWidth - scroller.clientWidth;
+      })).toBeGreaterThan(0);
+      // Neither fence takes any width.
+      expect(await editor.locator(".cm-markupHidden").filter({ hasText: "```" }).evaluateAll(
+        (fences) => fences.map((fence) => fence.getBoundingClientRect().width),
+      )).toEqual([0, 0]);
+      expect(readFileSync(join(project.root, project.path), "utf8")).toBe(source);
+    } finally {
+      await project.cleanup(page);
+    }
+  });
 });
 
 test.describe("B5 existing document projection", () => {
