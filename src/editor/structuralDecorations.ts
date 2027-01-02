@@ -29,11 +29,12 @@ import {
   type CodeContext,
   type CodeOutput,
   codeBlockScroll,
+  codeBoxes,
   codeKeymap,
   codeTheme,
-  drawCodeBlock,
-  drawInlineCode,
+  drawCode,
 } from "./codeDecorations";
+import { changeTouchesFence, type TrackedSpan } from "./codeSource";
 import { isMac } from "./keymap";
 import { definedLabels, definitionCandidatesField, descendants, linkParts, WEB_ADDRESS } from "./linkDecorations";
 import { headingHighlightStyle, markdownLanguage } from "./markdownLanguage";
@@ -65,7 +66,7 @@ const LINK = Decoration.mark({ class: "cm-link" });
 /** The source ranges of the live tracked changes, provided by the redline layer. A link or a piece of
  * code whose syntax one of them partly covers is shown as written in Display: All, so the change can
  * be seen. */
-export const trackedChangeSpans = Facet.define<readonly OffsetRange[], readonly OffsetRange[]>({
+export const trackedChangeSpans = Facet.define<readonly TrackedSpan[], readonly TrackedSpan[]>({
   combine: (values) => values.flat(),
 });
 
@@ -544,7 +545,8 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     head: state.selection.main.head,
     reveal: revealEnabled,
     changes: state.facet(trackedChangeSpans),
-    showsChanges: redlineResolution(state) === "normal",
+    resolution: redlineResolution(state),
+    tree,
   };
   const codeOutput: CodeOutput = {
     all,
@@ -553,10 +555,11 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
       all.push(range);
       hidden.push(range);
     },
-    wrappers: new Map(),
+    boxes: new Map(),
   };
 
   for (const { from, to } of scopes) {
+    drawCode({ from, to }, fmEnd, codeContext, codeOutput);
     let blockquoteDepth = 0;
     let imageDepth = 0;
     const barMeetsMarker: boolean[] = [];
@@ -568,13 +571,6 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
         if (node.to <= fmEnd) return false;
 
         switch (node.name) {
-          case "InlineCode":
-            if (node.from >= fmEnd) drawInlineCode(node.node, codeContext, codeOutput);
-            return;
-          case "FencedCode":
-          case "CodeBlock":
-            if (node.from >= fmEnd) drawCodeBlock(node.node, { from, to }, codeContext, codeOutput);
-            return;
           case "Image":
             imageDepth++;
             return;
@@ -659,7 +655,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const markers = Array.from(listMarkerLines.values(), ({ from, to, text }) =>
     listMarker(text).range(from, to),
   );
-  const wrappers = Array.from(codeOutput.wrappers.values());
+  const wrappers = codeBoxes(codeOutput.boxes);
   return { all, hidden: joinAroundLinks(hidden, linkSyntax), markers, wrappers };
 }
 
@@ -778,7 +774,8 @@ function structuralInputsChanged(update: ViewUpdate): boolean {
   if (syntaxTree(update.startState) !== syntaxTree(update.state)) return true;
   // Revealed backticks follow the cursor into and out of inline code within one line.
   if (update.selectionSet && update.state.field(revealAtCursorEnabledField)
-    && inlineCodeAtCursor(update.startState) !== inlineCodeAtCursor(update.state)) return true;
+    && (changeTouchesFence(update.state.doc, update.state.facet(trackedChangeSpans))
+      || inlineCodeAtCursor(update.startState) !== inlineCodeAtCursor(update.state))) return true;
   if (update.startState.facet(trackedChangeSpans) !== update.state.facet(trackedChangeSpans)) return true;
   return update.transactions.some((tr) => revealSuppressionChanged(tr) || viewModeChanged(tr));
 }

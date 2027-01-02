@@ -12,7 +12,8 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
+import { type CodeSource, codeSource, type Resolution, type TrackedSpan } from "./codeSource";
 
 interface Span {
   from: number;
@@ -27,9 +28,11 @@ export interface CodeContext {
   /** Whether the reveal preference is on and the display mode lets it take effect. */
   reveal: boolean;
   /** The live tracked changes, whatever the display mode. */
-  changes: readonly Span[];
-  /** Whether the display mode shows both sides of a change, so that none may be hidden (All). */
-  showsChanges: boolean;
+  changes: readonly TrackedSpan[];
+  /** Which sides of a change the display mode shows. In All, none of a change may be hidden. */
+  resolution: Resolution;
+  /** The parse of the document as it is written. */
+  tree: Tree;
 }
 
 /** Where the drawing of code goes. */
@@ -38,7 +41,12 @@ export interface CodeOutput {
   /** Collapses a run of syntax. */
   hide(from: number, to: number): void;
   /** One box per code block, keyed by where it starts. */
-  wrappers: Map<number, Range<BlockWrapper>>;
+  boxes: Map<number, Box>;
+}
+
+interface Box {
+  to: number;
+  attributes: Record<string, string>;
 }
 
 const INLINE_CODE = Decoration.mark({ class: "cm-inlineCode" });
@@ -55,40 +63,75 @@ function partlyCovered(context: CodeContext, code: Span, syntax: readonly Span[]
   return context.changes.some((change) => !holds(change, code) && syntax.some((part) => overlaps(change, part)));
 }
 
-export function drawInlineCode(node: SyntaxNode, context: CodeContext, out: CodeOutput): void {
-  const [open, close] = node.getChildren("CodeMark");
+/** Draws the inline code and code blocks that fall inside `scope` and start at `after` or later. */
+export function drawCode(scope: Span, after: number, context: CodeContext, out: CodeOutput): void {
+  const source = codeSource(context.doc, context.tree, context.changes, context.resolution);
+  source.tree.iterate({
+    from: source.of(scope.from),
+    to: source.of(scope.to),
+    enter(node) {
+      // The top node holds everything, frontmatter included.
+      if (node.type.isTop) return;
+      if (source.at(node.to, -1) <= after) return false;
+      if (source.at(node.from, 1) < after) return;
+      if (node.name === "InlineCode") drawInlineCode(node.node, source, context, out);
+      else if (node.name === "FencedCode" || node.name === "CodeBlock") {
+        drawCodeBlock(node.node, source, scope, context, out);
+      }
+    },
+  });
+}
+
+const spanOf = (node: Span, source: CodeSource): Span =>
+  ({ from: source.at(node.from, 1), to: source.at(node.to, -1) });
+
+function drawInlineCode(node: SyntaxNode, source: CodeSource, context: CodeContext, out: CodeOutput): void {
+  const marks = node.getChildren("CodeMark").map((mark) => spanOf(mark, source));
+  const [open, close] = marks;
   if (!open || !close) return;
-  const revealed = context.reveal && context.head >= node.from && context.head <= node.to;
-  const shown = revealed || (context.showsChanges && partlyCovered(context, node, [open, close]));
-  out.all.push(shown ? INLINE_CODE.range(node.from, node.to) : INLINE_CODE.range(open.to, close.from));
+  const code = spanOf(node, source);
+  const revealed = context.reveal && context.head >= code.from && context.head <= code.to;
+  const shown = revealed || (context.resolution === "normal" && partlyCovered(context, code, marks));
+  out.all.push(shown ? INLINE_CODE.range(code.from, code.to) : INLINE_CODE.range(open.to, close.from));
   if (shown) return;
   out.hide(open.from, open.to);
   out.hide(close.from, close.to);
 }
 
 /** Draws a fenced or indented code block, as far as it falls inside `scope`. */
-export function drawCodeBlock(node: SyntaxNode, scope: Span, context: CodeContext, out: CodeOutput): void {
+function drawCodeBlock(
+  node: SyntaxNode,
+  source: CodeSource,
+  scope: Span,
+  context: CodeContext,
+  out: CodeOutput,
+): void {
   const { doc } = context;
-  // A change that starts outside the block and ends inside it holds what the parser took for the
-  // opening fence, such as the `` ```++} `` that closes an inserted block. That is no block to draw.
-  if (context.changes.some((c) => c.from < node.from && c.to > node.from && c.to < node.to)) return;
-
-  const first = doc.lineAt(node.from);
-  const last = doc.lineAt(node.to);
-  const [open, close] = node.name === "FencedCode" ? node.getChildren("CodeMark") : [];
+  const code = spanOf(node, source);
+  const first = doc.lineAt(code.from);
+  const last = doc.lineAt(code.to);
   // Each fence with the rest of its line, which for the opening one names the language.
-  const fences = [open, close].flatMap((mark) => (mark ? [{ from: mark.from, to: doc.lineAt(mark.from).to }] : []));
+  const marks = node.name === "FencedCode" ? node.getChildren("CodeMark").slice(0, 2) : [];
+  const fences = marks.map((mark) => {
+    const line = source.text.lineAt(mark.from);
+    return {
+      from: source.at(mark.from, 1),
+      to: source.at(line.to, -1),
+      // Only list and quote syntax comes before it.
+      alone: /^[ \t>]*$/.test(source.text.sliceString(line.from, mark.from)),
+    };
+  });
   const head = doc.lineAt(context.head).number;
   const shown = (context.reveal && head >= first.number && head <= last.number)
-    || (context.showsChanges && partlyCovered(context, node, fences));
+    || (context.resolution === "normal" && partlyCovered(context, code, fences));
 
   const hiddenFences = new Map<number, Decoration>();
   if (!shown) {
     for (const [index, fence] of fences.entries()) {
       out.hide(fence.from, fence.to);
       const line = doc.lineAt(fence.from);
-      // A line that also carries a list marker keeps its height, so that the marker shows.
-      if (/^[ \t>]*$/.test(doc.sliceString(line.from, fence.from))) {
+      // A line that also carries a list marker, or the other side of a change, keeps its height.
+      if (fence.alone && !source.breaks.some((pos) => pos >= line.from && pos <= line.to)) {
         hiddenFences.set(line.from, index === 0 ? OPENING_FENCE : CLOSING_FENCE);
       }
     }
@@ -105,17 +148,31 @@ export function drawCodeBlock(node: SyntaxNode, scope: Span, context: CodeContex
 
   const attributes: Record<string, string> = { class: "cm-codeBlock" };
   const info = node.name === "FencedCode" ? node.getChild("CodeInfo") : null;
-  if (info && !partlyCovered(context, node, [info])) {
-    const language = /^[^\s{}]+/.exec(doc.sliceString(info.from, info.to))?.[0];
+  if (info && !(context.resolution === "normal" && partlyCovered(context, code, [spanOf(info, source)]))) {
+    const language = /^[^\s{}]+/.exec(source.text.sliceString(info.from, info.to))?.[0];
     if (language) attributes["data-language"] = language;
   }
   // A hidden fence line is the box's padding on that side; without one the box pads itself.
   if (!hiddenFences.has(first.from)) attributes["data-pad-top"] = "true";
-  if (!close || !hiddenFences.has(doc.lineAt(close.from).from)) attributes["data-pad-bottom"] = "true";
-  out.wrappers.set(
-    first.from,
-    BlockWrapper.create({ tagName: CODE_BLOCK_TAG, attributes }).range(first.from, last.to),
-  );
+  if (fences.length < 2 || !hiddenFences.has(doc.lineAt(fences[1].from).from)) {
+    attributes["data-pad-bottom"] = "true";
+  }
+  out.boxes.set(first.from, { to: last.to, attributes });
+}
+
+/** The boxes as block wrappers. Blocks sharing a line, as the two sides of a change can, share one. */
+export function codeBoxes(boxes: ReadonlyMap<number, Box>): Range<BlockWrapper>[] {
+  const joined: (Box & { from: number })[] = [];
+  for (const [from, box] of [...boxes].sort(([a], [b]) => a - b)) {
+    const previous = joined[joined.length - 1];
+    if (previous && from <= previous.to) {
+      previous.to = Math.max(previous.to, box.to);
+      delete previous.attributes["data-pad-bottom"];
+      if (box.attributes["data-pad-bottom"]) previous.attributes["data-pad-bottom"] = "true";
+    } else joined.push({ from, to: box.to, attributes: { ...box.attributes } });
+  }
+  return joined.map(({ from, to, attributes }) =>
+    BlockWrapper.create({ tagName: CODE_BLOCK_TAG, attributes }).range(from, to));
 }
 
 const CODE_BLOCK_TAG = "emend-code-block";

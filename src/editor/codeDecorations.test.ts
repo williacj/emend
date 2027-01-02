@@ -14,7 +14,7 @@ import {
   trackedChanges,
   type ParsedChange,
 } from "./trackedChanges";
-import { setDisplayMode, setSourceView, viewModeExtensions } from "./viewMode";
+import { type DisplayMode, setDisplayMode, setSourceView, viewModeExtensions } from "./viewMode";
 
 const views: EditorView[] = [];
 afterEach(() => {
@@ -170,7 +170,6 @@ describe("editor/codeDecorations — tracked changes on code (FR-ED-4, #487)", (
     ["a closing backtick", "a `co{--de`--} z", "{--de`--}"],
     ["an opening fence", "```{~~js~>ts~~}\nx\n```", "{~~js~>ts~~}"],
     ["a closing fence", "```js\nx\n{~~```~>````~~}", "{~~```~>````~~}"],
-    ["a fence from outside the block", "{++```js\nx\n```++}\n\nafter", "{++```js\nx\n```++}"],
   ])("keeps a change covering %s visible, and decidable, in All", (_name, source, marker) => {
     for (const decision of ["accept", "reject"] as const) {
       const doc = source + END;
@@ -205,5 +204,107 @@ describe("editor/codeDecorations — tracked changes on code (FR-ED-4, #487)", (
     view.dispatch({ effects: seedTrackedChanges.of({ changes: [change(doc, "{++\n```js\nx\n```\n++}")] }) });
     expect(shown(view)).not.toContain("`");
     expect(blocks(view)[0].getAttribute("data-language")).toBe("js");
+  });
+});
+
+describe("editor/codeDecorations — markers on a block's fence lines (FR-ED-4, #487)", () => {
+  /** A document holding the changes `markers`, each seeded, shown in `mode`. */
+  function tracked(doc: string, markers: string[], mode: DisplayMode, options = {}): EditorView {
+    const view = mount(doc, options);
+    const changes = markers.map((marker, index) => ({ ...change(doc, marker), id: `c${index}` }));
+    view.dispatch({ effects: [seedTrackedChanges.of({ changes }), setDisplayMode.of(mode)] });
+    return view;
+  }
+
+  const languages = (view: EditorView) => blocks(view).map((block) => block.getAttribute("data-language"));
+  /** What a reader sees, less the lines left empty. */
+  const words = (view: EditorView) => shown(view).split("\n").filter(Boolean);
+
+  const ON_FENCE_LINES = [
+    ["inserted", "{++```js\nx\n```++}", ["All", "Simple", "None"]],
+    ["inserted, closing on its own line", "{++```js\nx\n```\n++}", ["All", "Simple", "None"]],
+    ["inserted, opening on its own line", "{++\n```js\nx\n```++}", ["All", "Simple", "None"]],
+    ["deleted", "{--```js\nx\n```--}", ["All", "Original"]],
+  ] as const;
+
+  it.each(ON_FENCE_LINES.flatMap(([name, marker, modes]) => modes.map((mode) => [name, mode, marker] as const)))(
+    "boxes a block %s with its fences hidden in %s, reveal off and on",
+    (_name, mode, marker) => {
+      for (const reveal of [false, true]) {
+        // In All, reveal shows the fences of the code at the cursor, which the next test covers.
+        const cursor = reveal && mode === "All" ? undefined : marker.indexOf("x");
+        const view = tracked(marker + END, [marker], mode, { cursor, reveal });
+        expect(words(view)).toEqual(["x", "End."]);
+        expect(languages(view)).toEqual(["js"]);
+      }
+    },
+  );
+
+  it("shows the fences of such a block at the cursor when reveal is on in All", () => {
+    const marker = "{++```js\nx\n```++}";
+    const view = tracked(marker + END, [marker], "All", { reveal: true });
+    expect(words(view)).toEqual(["x", "End."]);
+    view.dispatch({ selection: { anchor: marker.indexOf("x") } });
+    expect(shown(view)).toContain("```js");
+    expect(languages(view)).toEqual(["js"]);
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    expect(words(view)).toEqual(["x", "End."]);
+  });
+
+  it.each([
+    ["{++```js\nx\n```++}", "All"],
+    ["{--```js\nx\n```--}", "Original"],
+  ] as const)("reads what follows %j as prose again", (marker, mode) => {
+    const view = tracked(`${marker}\n\nRun \`it\`.`, [marker], mode);
+    expect(inline(view)).toEqual(["it"]);
+    expect(blocks(view)).toHaveLength(1);
+  });
+
+  it.each([
+    ["{++```js\nx\n```++}", "Original"],
+    ["{--```js\nx\n```--}", "None"],
+  ] as const)("draws no box for %j where the display mode leaves it out", (marker, mode) => {
+    const view = tracked(marker + END, [marker], mode);
+    expect(words(view)).toEqual(["End."]);
+    expect(blocks(view)).toEqual([]);
+  });
+
+  it("boxes both sides of a substituted block, with no fence showing", () => {
+    const marker = "{~~```js\nx\n```~>```sh\ny\n```~~}";
+    const view = tracked(marker + END, [marker], "All");
+    expect(words(view)).toEqual(["x", "y", "End."]);
+    expect(blocks(view)).toHaveLength(1);
+    view.dispatch({ effects: setDisplayMode.of("None") });
+    expect(words(view)).toEqual(["y", "End."]);
+    expect(languages(view)).toEqual(["sh"]);
+  });
+
+  it("boxes a deleted block and the block inserted in its place", () => {
+    const markers = ["{--```js\nx\n```--}", "{++```sh\ny\n```++}"];
+    const view = tracked(markers.join("") + END, markers, "All");
+    expect(words(view)).toEqual(["x", "y", "End."]);
+  });
+
+  it("keeps the prose that replaces a block visible", () => {
+    const marker = "{~~```js\nx\n```~>plain words~~}";
+    const view = tracked(marker + END, [marker], "All");
+    expect(words(view)).toEqual(["x", "plain words", "End."]);
+  });
+
+  it("draws the accepted language of a fence whose language changed", () => {
+    const view = tracked("```{~~js~>ts~~}\nx\n```" + END, ["{~~js~>ts~~}"], "None");
+    expect(words(view)).toEqual(["x", "End."]);
+    expect(languages(view)).toEqual(["ts"]);
+  });
+
+  it("decides a block inserted with markers on its fence lines, and changes no character before that", () => {
+    const marker = "{++```js\nx\n```++}";
+    for (const decision of ["accept", "reject"] as const) {
+      const view = tracked(marker + END, [marker], "None", { reveal: true });
+      view.dispatch({ effects: setDisplayMode.of("All"), selection: { anchor: marker.indexOf("x") } });
+      expect(view.state.doc.toString()).toBe(marker + END);
+      expect(decideChange(view, "c0", decision)).toBe(true);
+      expect(view.state.doc.toString()).toBe((decision === "accept" ? "```js\nx\n```" : "") + END);
+    }
   });
 });

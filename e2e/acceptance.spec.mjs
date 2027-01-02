@@ -943,6 +943,35 @@ test.describe("links in the formatted view", () => {
       await project.cleanup(page);
     }
   });
+
+  test("an inserted code block with markers on its fence lines is boxed and scrolls (#487)", async ({ page }) => {
+    const longLine = "x".repeat(400);
+    const source = `{++\`\`\`js\n${longLine}\n\`\`\`++}\n\nEnd.\n`;
+    const project = createFixtureProject(source);
+    try {
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.goto("/");
+      await openDocument(page, project);
+      const editor = visibleEditor(page);
+      const blocks = editor.locator(".cm-codeBlock");
+      const codeLine = editor.locator(".cm-line").filter({ hasText: longLine });
+      await expect(blocks).toHaveCount(1);
+      await expect(blocks).toHaveAttribute("data-language", "js");
+      await expect(codeLine).toHaveCSS("white-space", "pre");
+      expect((await codeLine.boundingBox()).height).toBeCloseTo(20.8, 0);
+      await expect.poll(() => blocks.evaluate((block) => {
+        const scroller = block.shadowRoot.querySelector(".scroll");
+        return scroller.scrollWidth - scroller.clientWidth;
+      })).toBeGreaterThan(0);
+      // Neither fence takes any width.
+      expect(await editor.locator(".cm-markupHidden").filter({ hasText: "```" }).evaluateAll(
+        (fences) => fences.map((fence) => fence.getBoundingClientRect().width),
+      )).toEqual([0, 0]);
+      expect(readFileSync(join(project.root, project.path), "utf8")).toBe(source);
+    } finally {
+      await project.cleanup(page);
+    }
+  });
 });
 
 test.describe("B5 existing document projection", () => {
