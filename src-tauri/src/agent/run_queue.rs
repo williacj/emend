@@ -144,6 +144,9 @@ pub struct RunStatus {
     /// the run waits for no permission (J7, *A quiet run*).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quiet_minutes: Option<u64>,
+    /// The permission revision `quiet_minutes` was read at; present with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_permission_revision: Option<u64>,
 }
 
 /// One reply a run posted on a thread; `defense` marks a reply-only defense (FR-CMT-4).
@@ -303,9 +306,9 @@ pub trait RunObserver: Send + Sync {
         claim();
         Ok(())
     }
-    /// Asks to hear, until the run ends, whether it waits for the user's permission. Called after
-    /// `begin_run`. `waiting` must not call back into the queue.
-    fn watch_permission(&self, _run_id: &str, _waiting: Box<dyn Fn(bool) + Send>) {}
+    /// Asks to hear, until the run ends, whether it waits for the user's permission, and at which
+    /// permission revision. Called after `begin_run`. `waiting` must not call back into the queue.
+    fn watch_permission(&self, _run_id: &str, _waiting: Box<dyn Fn(bool, u64) + Send>) {}
 
     /// Revokes pending permission before the child kill can race a decision.
     fn stop_requested(&self, _run_id: &str) {}
@@ -403,6 +406,9 @@ struct ActiveRun {
 
 impl ActiveRun {
     fn status(&self) -> RunStatus {
+        let quiet = (self.phase == RunPhase::Running)
+            .then(|| self.quiet.reading())
+            .flatten();
         RunStatus {
             id: self.id.clone(),
             phase: self.phase.clone(),
@@ -414,9 +420,8 @@ impl ActiveRun {
                 .as_secs(),
             landed: self.landed.clone(),
             replies: self.replies.clone(),
-            quiet_minutes: (self.phase == RunPhase::Running)
-                .then(|| self.quiet.minutes())
-                .flatten(),
+            quiet_minutes: quiet.map(|(minutes, _)| minutes),
+            quiet_permission_revision: quiet.map(|(_, revision)| revision),
         }
     }
 }
@@ -694,7 +699,7 @@ fn spawn_and_track(
     let waiting = Arc::clone(&quiet);
     observer.watch_permission(
         &id,
-        Box::new(move |is_waiting| waiting.waiting_for_permission(is_waiting)),
+        Box::new(move |is_waiting, revision| waiting.waiting_for_permission(is_waiting, revision)),
     );
     let active = match context.spawner.spawn(&request) {
         Ok(mut session) => {
@@ -1173,6 +1178,7 @@ mod tests {
             landed: Vec::new(),
             replies: Vec::new(),
             quiet_minutes: None,
+            quiet_permission_revision: None,
         }
     }
 

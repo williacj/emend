@@ -102,7 +102,7 @@ function isBackendRunStatus(status: AgentRunCardStatus): status is RunStatus {
 }
 
 /** A run that waits for permission is not quiet (J7). Its count is dropped, not hidden, so that the
- * answer cannot bring it back before the backend's next push. */
+ * answer cannot bring it back. */
 function dropQuiet(cards: TimelineCard[], runId: string): TimelineCard[] {
   return cards.map((card) =>
     card.kind === "agent-working" && card.runId === runId ? { ...card, quietMinutes: undefined } : card);
@@ -117,6 +117,8 @@ function foldRunStatus(prev: TimelineCard[], status: AgentRunCardStatus, timesta
   } else {
     next = [...prev];
     const existing = next[existingIndex] as AgentWorkingCardData;
+    // Activity only grows, so a quiet push with less of it was read before output since shown.
+    if (status.quietMinutes !== undefined && status.activity.length < existing.activity.length) return prev;
     next[existingIndex] = {
       ...existing,
       phase: status.phase,
@@ -1153,8 +1155,8 @@ export function TimelinePanel({
   // revision floor or request across projects.
   const [permissionState, setPermissionState] = useState<PermissionState | null>(null);
   const permissionRevision = useRef(-1);
-  // The run with a permission request waiting, for the activity listener that subscribes once.
-  const waitingRunRef = useRef<string | null>(null);
+  // The latest permission revision seen for a run, for the activity listener that subscribes once.
+  const runPermissionRef = useRef<{ runId: string; revision: number } | null>(null);
   // P2b-1b: which card ids a mounted card has actually reported as collapsed (or not) — see
   // `collapse.ts`'s `itemHeightFor`, which falls back to a purely data-driven default for any card
   // id absent here (never yet mounted, e.g. still off-screen in the virtualized window). Per-card
@@ -1652,7 +1654,7 @@ export function TimelinePanel({
   // project-local revisions can compete with the current project's revision floor.
   useEffect(() => {
     permissionRevision.current = -1;
-    waitingRunRef.current = null;
+    runPermissionRef.current = null;
     announcedPermissionHeads.current.clear();
     setPermissionAnnouncement(null);
     setFocusPermissionRequest(null);
@@ -1669,9 +1671,10 @@ export function TimelinePanel({
       if (cancelled || next.revision < permissionRevision.current) return;
       permissionRevision.current = next.revision;
       setPermissionState(next);
-      const waitingRunId = next.requests.length > 0 ? next.runId : null;
-      waitingRunRef.current = waitingRunId;
-      if (waitingRunId) setCards((prev) => dropQuiet(prev, waitingRunId));
+      const { runId, revision, requests } = next;
+      if (!runId) return;
+      runPermissionRef.current = { runId, revision };
+      if (requests.length > 0) setCards((prev) => dropQuiet(prev, runId));
     };
     const acceptEvent = (next: PermissionState) => {
       if (cancelled) return;
@@ -2226,12 +2229,11 @@ export function TimelinePanel({
     let unlisten: (() => void) | undefined;
     void listenToAgentActivity((status: AgentRunCardStatus) => {
       if (cancelled) return;
-      // A quiet push read before a request was raised can arrive after it.
-      const waiting = waitingRunRef.current === status.id;
-      setCards((prev) => {
-        const next = foldRunStatus(prev, status, now?.());
-        return waiting ? dropQuiet(next, status.id) : next;
-      });
+      // A quiet push read before a permission request can arrive after it, even after its answer.
+      const seen = runPermissionRef.current;
+      if (seen?.runId === status.id && status.quietPermissionRevision !== undefined
+        && status.quietPermissionRevision < seen.revision) return;
+      setCards((prev) => foldRunStatus(prev, status, now?.()));
       if (isBackendRunStatus(status)) concludeLostAddressRuns(status);
     }).then((fn) => {
       if (cancelled) fn();

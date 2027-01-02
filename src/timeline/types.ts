@@ -307,6 +307,7 @@ export interface AgentRunCardStatus {
   activity: ActivityLine[];
   elapsedSecs: number;
   quietMinutes?: number;
+  quietPermissionRevision?: number;
   landed?: LandedWork[];
   replies?: PostedReply[];
 }

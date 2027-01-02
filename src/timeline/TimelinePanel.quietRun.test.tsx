@@ -31,7 +31,10 @@ function push(eventName: string, payload: unknown) {
 }
 
 function status(quietMinutes?: number, extra: Partial<RunStatus> = {}): RunStatus {
-  return { id: "run-1", phase: { phase: "running" }, activity: [], elapsedSecs: 306, quietMinutes, ...extra };
+  return {
+    id: "run-1", phase: { phase: "running" }, activity: [], elapsedSecs: 306, quietMinutes,
+    quietPermissionRevision: quietMinutes === undefined ? undefined : 0, ...extra,
+  };
 }
 
 function asking(revision: number, pending: boolean): PermissionState {
@@ -98,11 +101,16 @@ describe("timeline/TimelinePanel — a quiet run (J7)", () => {
   it("the quiet line goes on output, on a permission request and when the run ends", async () => {
     await panel();
     push("agent://activity", status(5));
-    push("agent://activity", status(undefined, { activity: [{ verb: "Reading", detail: "a.md" }] }));
+    const activity = [{ verb: "Reading", detail: "a.md" }];
+    push("agent://activity", status(undefined, { activity }));
     expect(cardLine()).toBeUndefined();
     expect(screen.getByRole("heading", { name: "◔ Agent working… 5:06" })).toBeTruthy();
-
+    // A quiet push read before that output, arriving after it.
     push("agent://activity", status(5));
+    expect(cardLine()).toBeUndefined();
+    expect(announcement()).toHaveTextContent("");
+
+    push("agent://activity", status(5, { activity }));
     // Before the backend's next push says so.
     push("emend://agent/permission", asking(1, true));
     expect(cardLine()).toBeUndefined();
@@ -112,17 +120,22 @@ describe("timeline/TimelinePanel — a quiet run (J7)", () => {
     push("emend://agent/permission", asking(2, false));
     expect(cardLine()).toBeUndefined();
     expect(announcement()).toHaveTextContent("");
-    push("agent://activity", status());
+    push("agent://activity", status(undefined, { activity }));
 
-    // A quiet push read before the request, arriving after it.
+    // A quiet push read before the request, arriving while it waits.
     push("emend://agent/permission", asking(3, true));
-    push("agent://activity", status(5));
+    push("agent://activity", status(5, { activity, quietPermissionRevision: 2 }));
+    expect(cardLine()).toBeUndefined();
     push("emend://agent/permission", asking(4, false));
+    expect(cardLine()).toBeUndefined();
+    expect(announcement()).toHaveTextContent("");
+    // The same, arriving after the last answer.
+    push("agent://activity", status(5, { activity, quietPermissionRevision: 2 }));
     expect(cardLine()).toBeUndefined();
     expect(announcement()).toHaveTextContent("");
 
     // Five new minutes after the answer.
-    push("agent://activity", status(5));
+    push("agent://activity", status(5, { activity, quietPermissionRevision: 4 }));
     expect(cardLine()).toBe(line(5));
     expect(announcement()).toHaveTextContent(line(5));
 

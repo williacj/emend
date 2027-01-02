@@ -627,7 +627,7 @@ impl RunObserver for OpenProjectRunObserver {
         }
     }
 
-    fn watch_permission(&self, run_id: &str, waiting: Box<dyn Fn(bool) + Send>) {
+    fn watch_permission(&self, run_id: &str, waiting: Box<dyn Fn(bool, u64) + Send>) {
         if let Some(project) = self
             .session
             .lock()

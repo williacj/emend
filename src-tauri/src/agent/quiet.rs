@@ -13,6 +13,7 @@ pub type Now = Arc<dyn Fn() -> Instant + Send + Sync>;
 struct Silence {
     since: Instant,
     waiting_for_permission: bool,
+    permission_revision: u64,
     /// Counts the restarts of `since`, so a second quiet spell differs from the first.
     spell: u64,
     pushed: (u64, Option<u64>),
@@ -32,6 +33,7 @@ impl QuietWatch {
             silence: Mutex::new(Silence {
                 since,
                 waiting_for_permission: false,
+                permission_revision: 0,
                 spell: 0,
                 pushed: (0, None),
             }),
@@ -52,10 +54,11 @@ impl QuietWatch {
         self.restart(&mut self.lock());
     }
 
-    /// Whether the run now waits for the user's permission. The five minutes start again when the
-    /// last waiting request is answered.
-    pub fn waiting_for_permission(&self, waiting: bool) {
+    /// Whether the run now waits for the user's permission, as of the permission `revision`. The
+    /// five minutes start again when the last waiting request is answered.
+    pub fn waiting_for_permission(&self, waiting: bool, revision: u64) {
         let mut silence = self.lock();
+        silence.permission_revision = revision;
         if silence.waiting_for_permission && !waiting {
             self.restart(&mut silence);
         }
@@ -67,9 +70,12 @@ impl QuietWatch {
         (!silence.waiting_for_permission && quiet >= QUIET_AFTER).then_some(quiet.as_secs() / 60)
     }
 
-    /// Whole minutes without output, once the run is quiet.
-    pub fn minutes(&self) -> Option<u64> {
-        self.minutes_of(&self.lock())
+    /// Whole minutes without output, once the run is quiet, with the permission revision they were
+    /// read at: a reader who has since seen a later one holds an out-of-date count.
+    pub fn reading(&self) -> Option<(u64, u64)> {
+        let silence = self.lock();
+        self.minutes_of(&silence)
+            .map(|minutes| (minutes, silence.permission_revision))
     }
 
     /// Whether the quiet line has appeared, gone or changed its count since the last time this

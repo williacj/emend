@@ -102,7 +102,7 @@ impl RunObserver for Counting {
     fn begin_run(&self, run_id: &str, request: &RunRequest) {
         self.inner.begin_run(run_id, request);
     }
-    fn watch_permission(&self, run_id: &str, waiting: Box<dyn Fn(bool) + Send>) {
+    fn watch_permission(&self, run_id: &str, waiting: Box<dyn Fn(bool, u64) + Send>) {
         self.inner.watch_permission(run_id, waiting);
     }
     fn stop_requested(&self, run_id: &str) {
@@ -325,6 +325,10 @@ fn a_run_waiting_for_permission_or_queued_is_not_quiet() {
 fn the_five_minutes_restart_when_the_last_permission_request_is_answered() {
     let run = Harness::new();
     let id = run.start();
+    run.clock.advance(300);
+    // A push read now may arrive after the answers; its revision says it is out of date.
+    let before = run.queue.state().active.unwrap();
+    assert_eq!(before.quiet_minutes, Some(5));
     let first = run.ask(&id, "ls");
     let second = run.ask(&id, "pwd");
     run.clock.advance(600);
@@ -335,10 +339,14 @@ fn the_five_minutes_restart_when_the_last_permission_request_is_answered() {
     run.answer(&id);
     second.join().unwrap();
     assert_eq!(run.quiet(), None);
+    let answered = run.permissions.state().revision;
+    assert!(before.quiet_permission_revision.unwrap() < answered);
     run.clock.advance(299);
     assert_eq!(run.quiet(), None);
     run.clock.advance(1);
-    assert_eq!(run.quiet(), Some(5));
+    let after = run.queue.state().active.unwrap();
+    assert_eq!(after.quiet_minutes, Some(5));
+    assert_eq!(after.quiet_permission_revision, Some(answered));
     run.finish();
 }
 

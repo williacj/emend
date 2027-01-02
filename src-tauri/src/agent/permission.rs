@@ -87,14 +87,14 @@ struct Inner {
     revision: u64,
     exact_grants: Vec<(String, Value)>,
     script_grants: Vec<ScriptIdentity>,
-    waiting: Option<Box<dyn Fn(bool) + Send>>,
+    waiting: Option<Box<dyn Fn(bool, u64) + Send>>,
 }
 
 impl Inner {
     /// Told under the broker's lock, so that reports arrive in the order the requests changed.
     fn report_waiting(&self) {
         if let Some(waiting) = &self.waiting {
-            waiting(!self.pending.is_empty());
+            waiting(!self.pending.is_empty(), self.revision);
         }
     }
 }
@@ -143,15 +143,17 @@ impl PermissionBroker {
         inner.run_id = Some(run_id.to_owned());
     }
 
-    /// Tells `waiting`, until `run_id` ends, whether that run has a request waiting each time its
-    /// requests change. `waiting` must not call back into the broker.
-    pub fn watch_waiting(&self, run_id: &str, waiting: Box<dyn Fn(bool) + Send>) {
+    /// Tells `waiting`, at once and then until `run_id` ends each time its requests change, whether
+    /// that run has a request waiting and the revision that is true at. `waiting` must not call
+    /// back into the broker.
+    pub fn watch_waiting(&self, run_id: &str, waiting: Box<dyn Fn(bool, u64) + Send>) {
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner.run_id.as_deref() == Some(run_id) {
             inner.waiting = Some(waiting);
+            inner.report_waiting();
         }
     }
 
