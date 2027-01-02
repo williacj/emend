@@ -4,7 +4,7 @@
 // ABOUTME: `window.__EMEND_E2E__.openProject` mounts the real `TabbedEditor` for it (test-plan §4
 // ABOUTME: e2e walking skeleton: this is what the Playwright rig drives), and the real
 // ABOUTME: "Open a folder…" button drives the same project/request state through the native picker.
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import type { SelectionSnapshot } from "./editor/selectionWatcher";
@@ -249,6 +249,11 @@ vi.mock("./editor/autosave", async (importActual) => {
   const actual = await importActual<typeof import("./editor/autosave")>();
   return { ...actual, createAutosaveScheduler: vi.fn(actual.createAutosaveScheduler) };
 });
+
+const showLogFolderMock = vi.fn();
+vi.mock("./settings/logFolderIpc", () => ({
+  showLogFolder: () => showLogFolderMock(),
+}));
 
 const getSettingsMock = vi.fn();
 const patchSettingsMock = vi.fn();
@@ -4691,6 +4696,106 @@ describe("App", () => {
     );
     expect(saveDocumentMock).not.toHaveBeenCalled();
   });
+});
+
+describe("App — where Show log files is (ux-design §2, Log files control)", () => {
+  beforeEach(() => {
+    resetAppMocks();
+    showLogFolderMock.mockReset().mockResolvedValue({ kind: "shown" });
+  });
+
+  async function openSettings() {
+    const trigger = await screen.findByRole("button", { name: "Settings" });
+    fireEvent.click(trigger);
+    return { trigger, dialog: await screen.findByRole("dialog", { name: "Settings" }) };
+  }
+
+  async function useLogFiles(dialog: HTMLElement) {
+    showLogFolderMock.mockClear();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Show log files" }));
+    });
+    expect(showLogFolderMock).toHaveBeenCalledExactlyOnceWith();
+  }
+
+  /** Runs `body` on a freshly mounted app under each platform style in turn. */
+  async function onBothPlatforms(body: (platform: "mac" | "win") => Promise<void>) {
+    for (const platform of ["mac", "win"] as const) {
+      resetAppMocks();
+      await body(platform);
+      cleanup();
+    }
+  }
+
+  it("is reached from the welcome screen's Settings trigger with no project open", () =>
+    onBothPlatforms(async (platform) => {
+      render(<App platform={platform} />);
+
+      const { trigger, dialog } = await openSettings();
+
+      expect(screen.getByRole("button", { name: "Open a folder…" })).toBeInTheDocument();
+      expect(trigger.closest(".app-header__actions")).not.toBeNull();
+      expect(trigger).toHaveClass("app-header__settings");
+      expect(trigger).toHaveAttribute("data-platform", platform);
+      await useLogFiles(dialog);
+      expect(patchSettingsMock).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close Settings" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(trigger).toHaveFocus();
+    }));
+
+  it("is in Settings with a project open in workshop and in authoring mode", () =>
+    onBothPlatforms(async (platform) => {
+      render(<App platform={platform} />);
+      await act(async () => testHarness.openProjectFolder?.("/project"));
+      expect(document.querySelector(".app-body")).toHaveClass("app-body--workshop");
+      const workshop = await openSettings();
+      await useLogFiles(workshop.dialog);
+      fireEvent.click(within(workshop.dialog).getByRole("button", { name: "Close Settings" }));
+
+      await act(async () => testHarness.openProject?.("/project", "notes/outline.md"));
+      await waitFor(() =>
+        expect(document.querySelector(".app-body")).not.toHaveClass("app-body--workshop"),
+      );
+      await useLogFiles((await openSettings()).dialog);
+    }));
+
+  it("is absent from the app in reviewer mode", () =>
+    onBothPlatforms(async (platform) => {
+      render(<App platform={platform} />);
+      await openSettings();
+
+      act(() => testHarness.showReviewerWorkspace?.());
+
+      expect(screen.getByRole("main", { name: "Reviewer workspace" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Show log files" })).toBeNull();
+      expect(screen.queryByText(/Log files record/)).toBeNull();
+    }));
+
+  it("is usable from the app when Settings cannot load its values", () =>
+    onBothPlatforms(async (platform) => {
+      getSettingsMock.mockReset().mockRejectedValue(new Error("unreadable"));
+      render(<App platform={platform} />);
+
+      const { dialog } = await openSettings();
+      await within(dialog).findByRole("alert");
+
+      await useLogFiles(dialog);
+    }));
+
+  it("is usable from the app when Settings cannot save a value", () =>
+    onBothPlatforms(async (platform) => {
+      patchSettingsMock.mockReset().mockRejectedValue(new Error("disk full"));
+      render(<App platform={platform} />);
+      const { dialog } = await openSettings();
+      fireEvent.click(
+        await within(dialog).findByRole("checkbox", { name: "Reveal markup at cursor" }),
+      );
+      await within(dialog).findByText(/Settings weren’t saved\./);
+
+      await useLogFiles(dialog);
+    }));
 });
 
 describe("App — File > Save As… uses the active saved document's existing Save As seam (#1519)", () => {

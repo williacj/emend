@@ -52,17 +52,25 @@ export async function callBackend<T>(command: string, args: Record<string, unkno
  * Lives here because it is the transport's own error shape being read.
  */
 export function errorDetail(error: unknown, fallback = ""): string {
-  if (error instanceof Error) return error.message.trim();
-  if (typeof error === "string") return error.trim();
+  return errorMessage(error)?.trim() ?? fallback;
+}
+
+/**
+ * The message a rejected backend call carried, exactly as it arrived, or `undefined` where it
+ * carried none. For a surface that quotes a failure's own text verbatim; others use `errorDetail`.
+ */
+export function errorMessage(error: unknown): string | undefined {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
   if (
     typeof error === "object" &&
     error !== null &&
     "message" in error &&
     typeof error.message === "string"
   ) {
-    return error.message.trim();
+    return error.message;
   }
-  return fallback;
+  return undefined;
 }
 
 /**

@@ -5,6 +5,13 @@ ABOUTME: Searched before repeating research; decision changes are logged in the 
 
 > **Renamed 2026-11-08:** the app was Cowrite until D36 and TD-29. Entries dated before 2026-11-08 keep the old name, the old on-disk names (`.cowrite/`, `COWRITE_*`, `com.cowrite.desktop`) and bare `#NNNN` issue numbers, which refer to `williacj/cowrite`. They are left as written, because they record what was true then. Links to cowrite issues, PRs and runs were made relative by CJ's ruling of 2026-11-10 (#12), so they now resolve within `williacj/emend`.
 
+# 2027-01-01 — williacj/emend#343: Show log files
+
+- **Technical Insights: a Tauri IPC test belongs in `src-tauri/tests/`.** `build.rs` gives the Windows common-controls manifest to integration tests only, and the app page's origin on Windows is `http://tauri.localhost`.
+- **Technical Insights: the matrix checker cannot resolve `it.each` titles.** It matches literal titles only, so a case run on both platforms loops inside one `it`.
+- **Technical Insights: an always-mounted `role="status"` breaks `getByRole("status")` in Settings tests.** The log files message is a live region through `aria-live` instead.
+- **Deferred Fixes: one unexplained browser-suite timeout.** In one full run, `a deliberately opened document under backend-hidden tooling stays present and keeps autosaving` timed out clicking `Refresh project files`, while other suites were running. The next full run and 20 repeats of that test passed. The cause is not known.
+
 # 2026-12-31 — williacj/emend#331: running the D22 import when a project opens
 
 - **Technical Insights: an importer's "orphan" is not the loader's.** The importer refused a near match, then the comment loader ran `fuzzy_reanchor` on the same anchor and attached it to similar text. Orphaned v1 anchors are now placed by their quote alone (`import_v1::is_unplaced`).

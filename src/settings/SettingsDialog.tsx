@@ -12,6 +12,7 @@ import { errorDetail } from "../backend";
 import { isMac } from "../editor/keymap";
 import type { ThemeMode } from "../theme";
 import type { Settings, SettingsPatch } from "./ipc";
+import { LogFilesControl } from "./LogFilesControl";
 import { VoiceSettingsSection } from "./VoiceSettingsSection";
 import {
   getSettingsStoreSnapshot,
@@ -339,8 +340,12 @@ export function SettingsDialog({
                 {savedStatus && !saveError && (
                   <p role="status" aria-label="Settings save status">{savedStatus}</p>
                 )}
-                <VoiceSettingsSection />
               </>
+            )}
+            {/* Outside the blocks above: it depends on no stored setting. */}
+            <LogFilesControl />
+            {storeSnapshot.status === "ready" && draft && committed && (
+              <VoiceSettingsSection />
             )}
           </div>
         </div>

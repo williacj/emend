@@ -38,6 +38,7 @@ pub fn run() {
             log.record_panics();
             app.manage(log.clone());
             log.record(AppEvent::Started);
+            app.manage(commands::log_folder::LogFolder::new(&app_local_data_dir));
             let settings_path = store::settings::settings_file(&app.path().app_config_dir()?);
             let settings_observer: std::sync::Arc<dyn store::settings::SettingsObserver> =
                 std::sync::Arc::new(commands::settings::TauriSettingsEmitter(handle.clone()));
@@ -199,6 +200,7 @@ pub fn run() {
             commands::comments::decide_linked_changes_by_id,
             commands::diagnostics::report_render_failure,
             commands::external_link::open_external_link,
+            commands::log_folder::show_log_folder,
             commands::changes::parse_changes,
             commands::changes::parse_changes_by_id,
             commands::changes::standing_changes,
