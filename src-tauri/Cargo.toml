@@ -10,14 +10,6 @@ resolver = "2"
 [profile.dev]
 debug = 1
 
-# Temporary, with the timing test: optimize what a reply runs through.
-[profile.dev.package.emend]
-opt-level = 3
-[profile.dev.package.base64]
-opt-level = 3
-[profile.dev.package.serde_json]
-opt-level = 3
-
 [package]
 name = "emend"
 version = "0.1.0"

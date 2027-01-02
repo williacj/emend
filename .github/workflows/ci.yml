@@ -257,7 +257,6 @@ jobs:
           npm run test:e2e:ci -- --retries=0
 
       - name: Upload test-matrix results
-        if: ${{ !cancelled() }} # Temporary: read a failing transcript.
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: matrix-results-${{ matrix.label }}

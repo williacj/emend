@@ -521,33 +521,6 @@ fn image_route_reports_missing_when_the_system_cannot_say_where_the_open_file_is
     }
 }
 
-/// Temporary: times a reply at the limit for the pull request, and is removed once read.
-#[test]
-fn temporary_time_a_reply_at_the_limit() {
-    use std::io::Write as _;
-
-    let fixture = Fixture::new();
-    let mut bytes = PNG.to_vec();
-    bytes.resize(20_971_520, 7);
-    fixture.write("project/docs/limit.png", &bytes);
-    let mut millis: Vec<u128> = (0..7)
-        .map(|_| {
-            let started = std::time::Instant::now();
-            let json = serde_json::to_string(&fixture.load("limit.png")).unwrap();
-            assert!(json.len() > 27_000_000);
-            started.elapsed().as_millis()
-        })
-        .collect();
-    millis.sort_unstable();
-    // Written to the handle itself, which the test harness does not capture.
-    writeln!(
-        std::io::stderr(),
-        "IMAGE-REPLY-TIMING os={} sorted_ms={millis:?}",
-        std::env::consts::OS
-    )
-    .unwrap();
-}
-
 #[test]
 fn image_reply_crosses_ipc_as_an_outcome_and_a_data_url() {
     for (reply, json) in [
