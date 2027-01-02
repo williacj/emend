@@ -30,6 +30,8 @@ export interface AgentWorkingCardProps {
    * missing; every caller in this codebase passes it, but a bare render (e.g. a Storybook-style
    * smoke test) shouldn't have to. */
   onStop?: (runId: string) => void;
+  /** J7's [Retry from here], called with the card's `runId`. Given only while the card offers it. */
+  onRetry?: (runId: string) => void;
   /** Called when [Review what landed] is chosen on a stopped or failed run. */
   onReviewLanded?: (landed: LandedWork[]) => void;
   /** Ephemeral J7 permission state for this project. The card renders it only when its run id
@@ -258,6 +260,7 @@ export function AgentWorkingCard({
   batchAccounting,
   onRetryDelivery,
   onStop,
+  onRetry,
   onReviewLanded,
   permissionState,
   onPermissionDecision,
@@ -434,6 +437,18 @@ export function AgentWorkingCard({
         running || queued ? (
           <button type="button" className="agent-working-card__action" onClick={() => onStop?.(card.runId)}>
             {queued ? "Cancel" : "Stop"}
+          </button>
+        ) : onRetry ? (
+          <button
+            type="button"
+            className="agent-working-card__action"
+            onClick={() => {
+              // The control goes once used, so focus moves to the card's status first.
+              statusHeadingRef.current?.focus({ preventScroll: true });
+              onRetry(card.runId);
+            }}
+          >
+            Retry from here
           </button>
         ) : undefined
       }

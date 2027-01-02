@@ -259,6 +259,13 @@ export interface BatchRunContext {
   targets?: BatchTarget[];
 }
 
+/** How a comment or chat run was started: what J7's [Retry from here] sends again. An `Address all`
+ * run has none, since its `batchRun` and `batchDelivery` already say what it did not reach. */
+export type RunOrigin =
+  | { kind: "comment"; path: string; threadId: string }
+  /** `messageId` names the user's chat card, which holds the message and its quoted passage. */
+  | { kind: "chat"; messageId: string };
+
 /** A live-or-resolved agent run (P2a integration #345, J1 Phase A "Working" / ux-design §2 Agent
  * states) — the timeline's rendering of one `agent::run_queue::RunStatus`. `runId` doubles as
  * this card's own `id` by construction (see `createAgentWorkingCard`), so a later push for the
@@ -285,6 +292,11 @@ export interface AgentWorkingCard extends TimelineCardBase {
   /** J13 submit-time disclosure on a composer-less comment or batch run; persisted with its
    * terminal card. */
   outboundContext?: string;
+  /** Persisted with the terminal card, so a reopened app can still retry the run. */
+  origin?: RunOrigin;
+  /** [Retry from here] was chosen here and starts one run only, so the card no longer offers it.
+   * A comment run's card never sets it: its retry is withheld only while a run holds the thread. */
+  retried?: boolean;
 }
 
 /** The shared shape accepted by the agent card factory: a backend `RunStatus` push or the

@@ -1271,7 +1271,8 @@ function AuthorWorkspace({
       activity: [],
       elapsedSecs: 0,
     });
-    setIncomingCards((current) => [...current, { ...card, outboundContext: run.outboundContext }]);
+    setIncomingCards((current) => [...current,
+      { ...card, outboundContext: run.outboundContext, origin: run.origin }]);
   }
 
   /**
