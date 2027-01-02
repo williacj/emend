@@ -15,7 +15,7 @@ import { Decoration, type DecorationSet, EditorView, keymap, WidgetType } from "
 import { commentAnchors, selectCommentThread } from "./commentHighlights";
 import { tableSpans, tableTextSpans } from "./structuralDecorations";
 import { readTables, type TableCellModel, type TableModel, type TableRowModel } from "./tableModel";
-import { trackedChanges, trackedChangesField } from "./trackedChanges";
+import { trackedChangesField } from "./trackedChanges";
 import { decorationsEnabled, viewModeChanged } from "./viewMode";
 
 /** Told of a click that put the cursor into a table, and of the comment thread under it. */
@@ -282,16 +282,6 @@ function enterTable(view: EditorView, forward: boolean, extend: boolean): boolea
     ? value.tables.find(({ from }) => from > line.to && next.head >= from)
     : [...value.tables].reverse().find(({ to }) => to < line.from && next.head <= to);
   if (!table) return false;
-  // Only lines with nothing but hidden text may lie between; anything else is stepped onto first.
-  const between = forward
-    ? view.state.sliceDoc(line.to, table.from)
-    : view.state.sliceDoc(table.to, line.from);
-  if (between.trim() !== "" || between.length > 1) {
-    const covered = trackedChanges(view.state).some((change) =>
-      forward ? change.full.from < table.from && change.full.to > line.to
-        : change.full.from < line.from && change.full.to > table.to);
-    if (!covered) return false;
-  }
   const target = view.state.doc.lineAt(forward ? table.from : table.to);
   const head = Math.min(target.from + (range.head - line.from), target.to);
   view.dispatch({

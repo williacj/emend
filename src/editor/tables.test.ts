@@ -5,8 +5,9 @@ import { forceParsing } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
+import { commentHighlightExtensions, placeCommentAnchor } from "./commentHighlights";
 import { setRevealAtCursorEnabled, structuralMarkdownExtensions } from "./structuralDecorations";
-import { tableExtensions } from "./tables";
+import { tableClickHandler, tableExtensions } from "./tables";
 import { decideChange, type ParsedChange, redlineExtensions, seedTrackedChanges } from "./trackedChanges";
 import { type DisplayMode, setDisplayMode, setSourceView, viewModeExtensions } from "./viewMode";
 
@@ -107,9 +108,8 @@ describe("a table in the formatted view", () => {
     expect(table.querySelector(".cm-link")?.textContent).toBe("Drafted");
   });
 
-  it.each(["All", "Simple"] as const)(
-    "shows the whole table's pipe text while the cursor is in it, reveal on and off, in %s",
-    (displayMode) => {
+  it("shows the whole table's pipe text while the cursor is in it, with reveal on and off, in All and Simple", () => {
+    for (const displayMode of ["All", "Simple"] as const) {
       for (const reveal of [false, true]) {
         const view = mount(DOC);
         mode(view, displayMode);
@@ -120,8 +120,8 @@ describe("a table in the formatted view", () => {
         expect(view.dom.querySelector(".cm-tableSource .cm-markupHidden")).toBeNull();
         expect(caption(view)).toBe("Markdown table · shown as text while the cursor is in it");
       }
-    },
-  );
+    }
+  });
 
   it("draws the table again when the cursor leaves it", () => {
     const view = mount(DOC);
@@ -131,12 +131,14 @@ describe("a table in the formatted view", () => {
     expect(caption(view)).toBeUndefined();
   });
 
-  it.each(["None", "Original"] as const)("stays drawn wherever the cursor is in %s", (displayMode) => {
-    const view = mount(DOC);
-    mode(view, displayMode);
-    moveTo(view, "640");
-    expect(drawn(view)).not.toBeNull();
-    expect(pipeLines(view)).toEqual([]);
+  it("stays drawn wherever the cursor is in None and Original", () => {
+    for (const displayMode of ["None", "Original"] as const) {
+      const view = mount(DOC);
+      mode(view, displayMode);
+      moveTo(view, "640");
+      expect(drawn(view)).not.toBeNull();
+      expect(pipeLines(view)).toEqual([]);
+    }
   });
 
   // Reviewer mode has no document surface yet; what it shares with None and Original is that text
@@ -201,6 +203,34 @@ describe("a table in the formatted view", () => {
   });
 });
 
+describe("a comment on a table's text", () => {
+  it("keeps its mark in the drawn table, and a click on it selects the thread", () => {
+    const selected: (string | undefined)[] = [];
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [
+          ...structuralMarkdownExtensions(),
+          ...redlineExtensions(),
+          ...tableExtensions(),
+          ...commentHighlightExtensions(() => {}),
+          tableClickHandler.of(({ threadId }) => selected.push(threadId)),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    const from = DOC.indexOf("120");
+    view.dispatch({ effects: placeCommentAnchor.of({ threadId: "t1", state: "open", from, to: from + 3 }) });
+
+    const mark = drawn(view)!.querySelector<HTMLElement>("[data-comment-thread='t1']")!;
+    expect(mark.textContent).toBe("120");
+    expect(mark.className).toContain("cm-commentHighlight-open");
+    mark.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    expect(selected).toEqual(["t1"]);
+  });
+});
+
 describe("tracked changes in a drawn table", () => {
   const HEAD = "x\n\n| a | b |\n|---|---|\n";
   const marked = (view: EditorView, selector: string) =>
@@ -217,20 +247,22 @@ describe("tracked changes in a drawn table", () => {
     expect(rows(view)[1]).toEqual(["one", "three four"]);
   });
 
-  it.each([
-    ["marker before the row", "| 1 | 2 |\n{++| 3 | 4 |\n++}| 5 | 6 |\n"],
-    ["marker starting at the end of the row before", "| 1 | 2 |{++\n| 3 | 4 |++}\n| 5 | 6 |\n"],
-  ])("marks each cell of an inserted row as inserted (%s)", (_name, body) => {
-    const view = mountChanged(HEAD + body);
-    const inserted = drawn(view)!.tBodies[0].rows[1];
-    expect([...inserted.cells].map((cell) => cell.className)).toEqual([
-      "cm-tableCell-inserted",
-      "cm-tableCell-inserted",
-    ]);
-    expect(marked(view, "ins")).toEqual(["3", "4"]);
-    expect(rows(view)).toEqual([["a", "b"], ["1", "2"], ["3", "4"], ["5", "6"]]);
-    mode(view, "Original");
-    expect(rows(view)).toEqual([["a", "b"], ["1", "2"], ["5", "6"]]);
+  it("marks each cell of an inserted row as inserted, wherever the marker starts", () => {
+    for (const body of [
+      "| 1 | 2 |\n{++| 3 | 4 |\n++}| 5 | 6 |\n",
+      "| 1 | 2 |{++\n| 3 | 4 |++}\n| 5 | 6 |\n",
+    ]) {
+      const view = mountChanged(HEAD + body);
+      const inserted = drawn(view)!.tBodies[0].rows[1];
+      expect([...inserted.cells].map((cell) => cell.className)).toEqual([
+        "cm-tableCell-inserted",
+        "cm-tableCell-inserted",
+      ]);
+      expect(marked(view, "ins")).toEqual(["3", "4"]);
+      expect(rows(view)).toEqual([["a", "b"], ["1", "2"], ["3", "4"], ["5", "6"]]);
+      mode(view, "Original");
+      expect(rows(view)).toEqual([["a", "b"], ["1", "2"], ["5", "6"]]);
+    }
   });
 
   it("marks each cell of a deleted row as deleted, and drops the row in Simple", () => {

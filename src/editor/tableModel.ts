@@ -125,6 +125,8 @@ function changedRegions(state: EditorState, changes: readonly LiveChange[]): Spa
   const blank = (number: number) => doc.line(number).text.trim() === "";
   const regions: Span[] = [];
   for (const change of changes) {
+    const held = regions[regions.length - 1];
+    if (held && change.full.from >= held.from && change.full.to <= held.to) continue;
     let first = doc.lineAt(change.full.from).number;
     let last = doc.lineAt(change.full.to).number;
     while (first > 1 && !blank(first - 1)) first--;
@@ -374,13 +376,14 @@ export function readTables(state: EditorState): TableModel[] {
   };
 
   const tree = syntaxTree(state);
-  // The tree indexes the document itself, so this reading needs no copy of the text.
+  // The tree indexes the document itself, so this reading needs no copy of the text. No change
+  // touches a table read from it.
   const whole: Reading = {
     state,
     projection: { text: "", at: plain(0) },
     text: state.doc,
     tree,
-    changes,
+    changes: [],
     defined,
   };
   for (const node of tableNodes(tree)) {
@@ -392,7 +395,8 @@ export function readTables(state: EditorState): TableModel[] {
   for (const region of regions) {
     const projection = project(state, region, changes);
     const parsed = markdownLanguage.parser.parse(projection.text);
-    const reading = readingOf(state, projection, parsed, changes, defined);
+    const within = changes.filter(({ full }) => full.to > region.from && full.from < region.to);
+    const reading = readingOf(state, projection, parsed, within, defined);
     for (const node of tableNodes(parsed)) add(readTable(reading, node));
   }
   return tables.sort((a, b) => a.from - b.from);

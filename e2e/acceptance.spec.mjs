@@ -824,6 +824,144 @@ test.describe("links in the formatted view", () => {
   });
 });
 
+test.describe("tables in the formatted view", () => {
+  const TABLE = "| Section | Words |\n|:--------|------:|\n| Opening | 640 |\n| Close | 410 |";
+
+  const drawn = (page) => visibleEditor(page).locator("table.cm-table");
+  const pipeLines = (page) => visibleEditor(page).locator(".cm-line.cm-tableSource");
+  const caretLine = (page) => page.evaluate(() => {
+    const node = window.getSelection().anchorNode;
+    return (node.nodeType === Node.TEXT_NODE ? node.parentElement : node).closest(".cm-line")?.textContent;
+  });
+
+  test("a table is drawn, shows its pipe text while edited, and saves exactly what was typed (#489)", async ({ page }) => {
+    const project = createFixtureProject(`Before.\n\n${TABLE}\n\nAfter.\n`);
+    try {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      await page.goto("/");
+      await openDocument(page, project);
+      const table = drawn(page);
+      await expect(table.getByRole("columnheader")).toHaveText(["Section", "Words"]);
+      await expect(table.getByRole("cell", { name: "640" })).toHaveCSS("text-align", "right");
+      const header = table.getByRole("columnheader").first();
+      const cell = table.getByRole("cell", { name: "Opening" });
+      await expect(header).toHaveCSS("font-size", "13.5px");
+      await expect(header).toHaveCSS("font-weight", "600");
+      await expect(header).toHaveCSS("background-color", "rgb(245, 243, 237)");
+      await expect(cell).toHaveCSS("font-size", "14.5px");
+      await expect(cell).toHaveCSS("font-family", /Source Serif 4/);
+      await expect(cell).toHaveCSS("padding", "7px 12px");
+      await expect(cell).toHaveCSS("border-top-color", "rgb(220, 215, 204)");
+      await chooseTheme(page, "Dark");
+      await expect(header).toHaveCSS("background-color", "rgb(38, 40, 44)");
+      await expect(cell).toHaveCSS("border-top-color", "rgb(58, 61, 66)");
+      await chooseTheme(page, "Light");
+
+      // Down from the text before the table goes into it, and on down comes out after it.
+      await visibleEditor(page).getByText("Before.").click();
+      await page.keyboard.press("ArrowDown");
+      await expect(drawn(page)).toBeVisible();
+      await page.keyboard.press("ArrowDown");
+      await expect(pipeLines(page)).toHaveText(TABLE.split("\n"));
+      await expect(pipeLines(page).first()).toHaveCSS("border-left", "3px solid rgb(79, 70, 229)");
+      await expect(pipeLines(page).first()).toHaveCSS("font-size", "13px");
+      await expect(visibleEditor(page).locator(".cm-tableCaption"))
+        .toHaveText("Markdown table · shown as text while the cursor is in it");
+      for (let step = 0; step < 5; step += 1) await page.keyboard.press("ArrowDown");
+      await expect(drawn(page)).toBeVisible();
+      await expect.poll(() => caretLine(page)).toBe("After.");
+
+      // And back up.
+      await page.keyboard.press("ArrowUp");
+      await page.keyboard.press("ArrowUp");
+      await expect(pipeLines(page)).toHaveCount(4);
+      await expect.poll(() => caretLine(page)).toBe("| Close | 410 |");
+      for (let step = 0; step < 5; step += 1) await page.keyboard.press("ArrowUp");
+      await expect(drawn(page)).toBeVisible();
+      await expect.poll(() => caretLine(page)).toBe("Before.");
+
+      // Left and right cross the table's ends too.
+      await visibleEditor(page).getByText("After.").click();
+      await page.keyboard.press("Home");
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ArrowLeft");
+      await expect(pipeLines(page)).toHaveCount(4);
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowRight");
+      await expect(drawn(page)).toBeVisible();
+
+      // A click goes into the table, where its text is edited.
+      await table.getByRole("cell", { name: "640" }).click();
+      await expect(pipeLines(page)).toHaveCount(4);
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("| Coda | 12 |");
+      await visibleEditor(page).getByText("After.").click();
+      await expect(table.getByRole("cell", { name: "Coda" })).toBeVisible();
+      await page.keyboard.press(`${mod}+s`);
+      await expect.poll(() => project.readSaved()).toBe(
+        `Before.\n\n${TABLE.replace("| 640 |", "| 640 |\n| Coda | 12 |")}\n\nAfter.\n`,
+      );
+    } finally {
+      await project.cleanup(page);
+    }
+  });
+
+  test("a wide table scrolls inside itself and leaves the 900px page as it was (#489)", async ({ page }) => {
+    const wide = Array.from({ length: 12 }, (_, column) => `a long heading ${column}`);
+    const source = `Before.\n\n| ${wide.join(" | ")} |\n|${"---|".repeat(12)}\n| ${wide.join(" | ")} |\n`;
+    const project = createFixtureProject(source);
+    try {
+      await page.setViewportSize({ width: 900, height: 700 });
+      await page.goto("/");
+      await openDocument(page, project);
+      const scroll = visibleEditor(page).locator(".cm-tableScroll");
+      await expect(scroll).toBeVisible();
+      const overflow = (locator) => locator.evaluate((element) => element.scrollWidth - element.clientWidth);
+      await expect.poll(() => overflow(scroll)).toBeGreaterThan(100);
+      await expect.poll(() => overflow(visibleScrollHost(page))).toBeLessThanOrEqual(0);
+      await expect.poll(() => overflow(page.locator("html"))).toBeLessThanOrEqual(0);
+      const column = await visibleEditor(page).boundingBox();
+      const box = await scroll.boundingBox();
+      expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width + 1);
+      const frame = visibleEditor(page).locator(".cm-tableFrame");
+      await expect(frame).toHaveClass(/cm-tableFrame-cut/);
+      await scroll.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
+      await expect(frame).not.toHaveClass(/cm-tableFrame-cut/);
+      expect(project.readSaved()).toBe(source);
+    } finally {
+      await project.cleanup(page);
+    }
+  });
+
+  test("a tracked change in a drawn table is marked and can be accepted (#489)", async ({ page }) => {
+    const project = createFixtureProject(
+      "Before.\n\n| a | b |\n|---|---|\n| one {++two++} | 2 |\n{++| new | row |\n++}| last | 3 |\n",
+    );
+    try {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      await page.goto("/");
+      await openDocument(page, project);
+      await visibleEditor(page).getByText("Before.").click();
+      const table = drawn(page);
+      await expect(table.locator("ins")).toHaveText(["two", "new", "row"]);
+      await expect(table.locator("td.cm-tableCell-inserted")).toHaveText(["new", "row"]);
+
+      await table.locator("ins", { hasText: "two" }).click();
+      await expect(pipeLines(page)).toHaveCount(5);
+      await page.getByRole("dialog").getByRole("button", { name: "✓ Accept" }).click();
+      await visibleEditor(page).getByText("Before.").click();
+      await expect(table.locator("ins")).toHaveText(["new", "row"]);
+      await page.keyboard.press(`${mod}+s`);
+      await expect.poll(() => project.readSaved()).toBe(
+        "Before.\n\n| a | b |\n|---|---|\n| one two | 2 |\n{++| new | row |\n++}| last | 3 |\n",
+      );
+    } finally {
+      await project.cleanup(page);
+    }
+  });
+});
+
 test.describe("B5 existing document projection", () => {
   async function checkRedlineInk(page, navigatorPlatform) {
     const project = createFixtureProject("Hello {--old--}{++new++} world\n");
