@@ -58,6 +58,30 @@ export const trackedChangeSpans = Facet.define<readonly OffsetRange[], readonly 
   combine: (values) => values.flat(),
 });
 
+/** The lines of the document each table takes up, provided by the table layer. */
+export const tableSpans = Facet.define<readonly OffsetRange[], readonly OffsetRange[]>({
+  combine: (values) => values.flat(),
+});
+
+/** The tables shown as their pipe text, where this layer hides and styles nothing. */
+export const tableTextSpans = Facet.define<readonly OffsetRange[], readonly OffsetRange[]>({
+  combine: (values) => values.flat(),
+});
+
+/** Whether a tracked change covers part of a link's syntax without holding the whole link, which
+ * then has to show as written for the change to be seen. */
+export function linkSyntaxPartlyChanged(
+  changes: readonly OffsetRange[],
+  link: OffsetRange,
+  syntax: readonly OffsetRange[],
+): boolean {
+  return changes.some(
+    (change) =>
+      !(change.from <= link.from && change.to >= link.to)
+      && syntax.some((part) => change.from < part.to && change.to > part.from),
+  );
+}
+
 /** Wraps a collapsed list marker with the bullet or written number that stands in for it. The text
  * is CSS generated content outside the flow, so it is no part of the document, of a copy, or of the
  * horizontal positions vertical cursor motion reads. */
@@ -512,11 +536,7 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
     const revealed = revealEnabled
       && doc.lineAt(node.from).number <= activeLine
       && doc.lineAt(to).number >= activeLine;
-    const partlyChanged = reviewed.some(
-      (change) =>
-        !(change.from <= node.from && change.to >= to)
-        && [parts.open, parts.close].some((syntax) => change.from < syntax.to && change.to > syntax.from),
-    );
+    const partlyChanged = linkSyntaxPartlyChanged(reviewed, { from: node.from, to }, [parts.open, parts.close]);
     if (revealed || partlyChanged) return;
     for (const syntax of [parts.open, parts.close]) {
       const range = HIDDEN.range(syntax.from, syntax.to);
@@ -622,7 +642,14 @@ function buildStructural(state: EditorState, ranges?: readonly OffsetRange[]): S
   const markers = Array.from(listMarkerLines.values(), ({ from, to, text }) =>
     listMarker(text).range(from, to),
   );
-  return { all, hidden: joinAroundLinks(hidden, linkSyntax), markers };
+  const asText = state.facet(tableTextSpans);
+  const outsideText = (range: Range<Decoration>) =>
+    range.from === range.to || !asText.some((table) => range.from >= table.from && range.from <= table.to);
+  return {
+    all: all.filter(outsideText),
+    hidden: joinAroundLinks(hidden, linkSyntax).filter(outsideText),
+    markers: markers.filter(outsideText),
+  };
 }
 
 /** Joins link syntax to any hidden marker touching it (`[**`, `**](…)`), so that the cursor treats
@@ -724,6 +751,7 @@ function structuralInputsChanged(update: ViewUpdate): boolean {
   if (activeLineNumber(update.startState) !== activeLineNumber(update.state)) return true;
   if (syntaxTree(update.startState) !== syntaxTree(update.state)) return true;
   if (update.startState.facet(trackedChangeSpans) !== update.state.facet(trackedChangeSpans)) return true;
+  if (update.startState.facet(tableTextSpans) !== update.state.facet(tableTextSpans)) return true;
   return update.transactions.some((tr) => revealSuppressionChanged(tr) || viewModeChanged(tr));
 }
 

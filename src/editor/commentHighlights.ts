@@ -16,6 +16,19 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import { type CommentThread, type ThreadState, deriveThreadState } from "../comments/types";
 import { createDiskRangeProjector } from "./document";
 import { selectionSnapshot, type SelectionSnapshot } from "./selectionWatcher";
+import { tableSpans, tableTextSpans } from "./structuralDecorations";
+
+/** Where the drawn table holding `pos` starts, or `null` where `pos` is in none. */
+function drawnTableAt(state: EditorState, pos: number): number | null {
+  const holds = ({ from, to }: { from: number; to: number }) => pos >= from && pos <= to;
+  const table = state.facet(tableSpans).find(holds);
+  return !table || state.facet(tableTextSpans).some(holds) ? null : table.from;
+}
+
+/** Selects the thread whose mark was pressed, for a layer that draws its own marks. */
+export function selectCommentThread(view: EditorView, threadId: string): void {
+  view.dispatch({ effects: setSelectedCommentThread.of(threadId) });
+}
 
 /**
  * One anchored thread's *live* position in the open document, plus the ux-design.md §2 state that
@@ -534,11 +547,15 @@ function commentGutterPlugin(
         || Number("add" in a) - Number("add" in b)
         || (!("add" in a) && !("add" in b) ? a.index - b.index : 0));
       const icons = candidates.map((candidate) => {
-        const { from } = candidate;
+        let { from } = candidate;
+        const paragraphTop = view.lineBlockAt(from).top;
+        // A drawn table has no line to hold an icon, so the line above it does.
+        const table = drawnTableAt(view.state, from);
+        if (table !== null && table > 0) from = view.state.doc.lineAt(table - 1).from;
         const lineTop = view.lineBlockAt(from).top;
         // Keep the icon attached to its paragraph, then nudge any later icon below the preceding
         // target, even when the next paragraph starts before a same-paragraph stack has ended.
-        const top = Math.max(2, lastIconBottom + 4 - lineTop);
+        const top = Math.max(paragraphTop - lineTop + 2, lastIconBottom + 4 - lineTop);
         const isAdd = "add" in candidate;
         const isSelected = !isAdd && selected === candidate.anchor.threadId;
         lastIconBottom = lineTop + top + (isAdd || isSelected ? 22 : 20);
