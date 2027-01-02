@@ -39,6 +39,7 @@ import {
   structuralMarkdownExtensions,
 } from "./structuralDecorations";
 import { spellcheckExtensions } from "./spellcheck";
+import { tableClickHandler, tableExtensions } from "./tables";
 import {
   changeGeneration,
   decisionSource,
@@ -622,6 +623,11 @@ export const DocumentSurface = forwardRef<DocumentSurfaceHandle, DocumentSurface
               ...structuralMarkdownExtensions(),
               revealAtCursorEnabledField.init(() => options.revealMarkupAtCursor ?? false),
               ...redlineExtensions(),
+              ...tableExtensions(),
+              tableClickHandler.of(({ position, threadId }) => {
+                if (position !== undefined) redlineClickRef.current?.(position);
+                if (threadId) options.onCommentThreadSelected?.(threadId);
+              }),
               ...spellcheckExtensions(),
               ...commentHighlightExtensions(
                 (threadId) => options.onCommentThreadSelected?.(threadId),

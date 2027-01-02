@@ -22,6 +22,7 @@ import type { UnsavedAttribution } from "./sessionPersistence";
 import {
   revealAtCursorEnabledField,
   setRevealAtCursorEnabled,
+  tableSpans,
   trackedChangeSpans,
 } from "./structuralDecorations";
 import { decorationsEnabled, redlineResolution, viewModeChanged } from "./viewMode";
@@ -1051,7 +1052,9 @@ function buildRedline(state: EditorState): { view: Range<Decoration>[]; hidden: 
       && change.kind === "insertion"
       && change.full.from < change.full.to
       && change.full.from === paragraphLine.from
-      && change.full.to === paragraphLine.to;
+      && change.full.to === paragraphLine.to
+      // A table row takes the ordinary insertion mark, not a paragraph's rule (`17d`).
+      && !state.facet(tableSpans).some((table) => change.full.from >= table.from && change.full.to <= table.to);
     if (paragraphInsertion) view.push(PARAGRAPH.range(paragraphLine.from));
     if (change.strike && change.strike.to > change.strike.from) {
       if (hideStrike) {
@@ -1121,6 +1124,7 @@ function redlineInputsChanged(tr: Transaction): boolean {
     tr.docChanged
     || activeLine(tr.startState) !== activeLine(tr.state)
     || redlineChromeEffectsChanged(tr)
+    || tr.startState.facet(tableSpans) !== tr.state.facet(tableSpans)
     || tr.effects.some((effect) => effect.is(setRevealAtCursorEnabled))
   );
 }

@@ -113,6 +113,10 @@
   --color-redline-insert-border: #2e6b44;
   --color-redline-delete-fg: #a33a2e;
   --color-redline-paragraph-border: #b5871f;
+  /* Tables in the formatted view (`17d`). */
+  --color-table-grid: #dcd7cc;
+  --color-table-header-bg: #f5f3ed;
+  --color-table-fg: #33302a;
   --color-selection-popover-win-bg: #ffffff;
   --color-selection-popover-mac-bg: rgba(252, 251, 248, 0.92);
   --color-selection-popover-border: #d5d0c4;
@@ -508,6 +512,9 @@
   --color-redline-insert-border: #74a885;
   --color-redline-delete-fg: #e6958d;
   --color-redline-paragraph-border: var(--color-warning-fg);
+  --color-table-grid: #3a3d42;
+  --color-table-header-bg: #26282c;
+  --color-table-fg: #e6e7ea;
   --color-selection-popover-win-bg: var(--color-bg);
   --color-selection-popover-mac-bg: var(--color-bg);
   --color-selection-popover-border: var(--color-border);
