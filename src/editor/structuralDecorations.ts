@@ -667,12 +667,45 @@ function taskBoxPositions(state: EditorState): number[] {
     .sort((a, b) => a - b);
 }
 
-/** `Tab` from the text reaches the first checkbox even where none is rendered. Where one is, the
- * browser's own order reaches it. */
+/** A line that could hold a task item, up to its text; the group ends where its list marker starts. */
+const TASK_LINE_START = /^([ \t>]*)(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\][ \t]/;
+
+/** Moves a cursor that a key or the pointer would leave inside a drawn task item's mark to the
+ * item's text. `atomicRanges` alone does not: `Home` and a click beside the box both land between
+ * the list marker and `[ ]`, where typing would stop the line being a task. */
+const keepCursorOutOfTaskMarks = EditorState.transactionFilter.of((tr) => {
+  if (!tr.selection || !tr.isUserEvent("select")) return tr;
+  const { state } = tr;
+  const revealed = state.field(revealAtCursorEnabledField) && displayModeAllowsMarkupReveal(state);
+  if (!decorationsEnabled(state) || revealed) return tr;
+
+  const outside = (pos: number) => {
+    const line = state.doc.lineAt(pos);
+    const match = TASK_LINE_START.exec(line.text);
+    if (!match) return pos;
+    const text = line.from + match[0].length;
+    if (pos <= line.from + match[1].length || pos >= text) return pos;
+    return syntaxTree(state).resolveInner(text - 2, 1).name === "TaskMarker" ? text : pos;
+  };
+  let moved = false;
+  const ranges = state.selection.ranges.map((range) => {
+    const anchor = outside(range.anchor);
+    const head = outside(range.head);
+    if (anchor === range.anchor && head === range.head) return range;
+    moved = true;
+    return EditorSelection.range(anchor, head);
+  });
+  return moved
+    ? [tr, { selection: EditorSelection.create(ranges, state.selection.mainIndex), sequential: true }]
+    : tr;
+});
+
+/** `Tab` from the text goes to the document's first checkbox, so that every one follows it in the
+ * Tab order. The browser's own order would start at the cursor, and see only what is rendered. */
 const tabToTaskBox = EditorView.domEventHandlers({
   keydown(event, view) {
     if (event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
-    if (event.target !== view.contentDOM || view.contentDOM.querySelector(".cm-taskBox")) return false;
+    if (event.target !== view.contentDOM) return false;
     return focusTaskBox(view, taskBoxPositions, -1, 1);
   },
 });
@@ -974,5 +1007,6 @@ export function structuralMarkdownExtensions(
     structuralTheme,
     taskCheckboxTheme,
     tabToTaskBox,
+    keepCursorOutOfTaskMarks,
   ];
 }

@@ -136,6 +136,8 @@ export class TaskCheckboxWidget extends WidgetType {
       // Undo, redo, save and the other shortcuts work with focus on a box as they do in the text.
       if ((event.ctrlKey || event.metaKey) && runScopeHandlers(view, event, "editor")) {
         event.preventDefault();
+        // Undo can scroll to the cursor, far enough that this box is no longer rendered.
+        if (!input.isConnected) view.focus();
       }
     });
     this.updateDOM(box);
@@ -224,8 +226,7 @@ export const taskCheckboxTheme = EditorView.baseTheme({
   ".cm-taskBox-tip": {
     display: "none",
     position: "absolute",
-    // Starts at the box's left edge, and reaches the box so the pointer can move onto it.
-    right: "auto",
+    // Starts at the box's left edge, just under it.
     left: "-26px",
     top: "calc(50% + 14px)",
     zIndex: "10",

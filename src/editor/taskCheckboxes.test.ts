@@ -227,6 +227,17 @@ describe("task boxes in the formatted view", () => {
     expect(stops).toEqual([6, 7]);
   });
 
+  it("moves a selection that would fall inside a task mark to the item's text", () => {
+    const view = mount(DOC);
+    view.dispatch({ selection: { anchor: 2 }, userEvent: "select" });
+    expect(view.state.selection.main.head).toBe(6);
+    view.dispatch({ selection: { anchor: 0 }, userEvent: "select" });
+    expect(view.state.selection.main.head).toBe(0);
+    view.dispatch({ effects: setSourceView.of(true) });
+    view.dispatch({ selection: { anchor: 2 }, userEvent: "select" });
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
   it("names and draws boxes from what a tracked change lets the display mode read", () => {
     const doc = "- [ ] keep {--old--}{++new++}\n\n{--\n- [ ] gone\n--}\n\nElsewhere.\n";
     const view = mount(doc);
